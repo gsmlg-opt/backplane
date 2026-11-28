@@ -5,8 +5,9 @@ defmodule Backplane.DiagnosticsClient.Envelope do
 
   @id {:text, 128}
   @label {:text, 128}
-  @sha {:pattern, 64, ~r/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/}
-  @relative_path {:pattern, 512, ~r/\A(?!\/)(?!.*(?:\A|\/)\.\.(?:\/|\z))[^\\:\x00-\x1f]+\z/}
+  @sha {:pattern, 64, ~S"\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z"}
+  @relative_path {:pattern, 512, ~S"\A(?!/)(?!.*(?:\A|/)\.\.(?:/|\z))[^\\:\x00-\x1f]+\z"}
+  @decimal_pattern ~S"\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\z"
   @u53 {:int, 0, 9_007_199_254_740_991}
   @positive_u53 {:int, 1, 9_007_199_254_740_991}
   @error_class {:enum,
@@ -19,8 +20,8 @@ defmodule Backplane.DiagnosticsClient.Envelope do
   @outcome {:enum, ~w(success failure cancelled rejected waiting unknown_outcome)}
   @certainty {:enum, ~w(observed inferred insufficient_evidence unknown)}
   @availability {:enum, ~w(available unavailable truncated redacted)}
-  @trace_id {:pattern, 32, ~r/\A(?!0{32}\z)[0-9a-f]{32}\z/}
-  @span_id {:pattern, 16, ~r/\A(?!0{16}\z)[0-9a-f]{16}\z/}
+  @trace_id {:pattern, 32, ~S"\A(?!0{32}\z)[0-9a-f]{32}\z"}
+  @span_id {:pattern, 16, ~S"\A(?!0{16}\z)[0-9a-f]{16}\z"}
   @frame {:object, [],
           %{
             "module" => @label,
@@ -64,7 +65,7 @@ defmodule Backplane.DiagnosticsClient.Envelope do
                   "release" => @label,
                   "runtime" => @label,
                   "adapter" => @label,
-                  "config_digest" => {:pattern, 64, ~r/\A[0-9a-f]{64}\z/}
+                  "config_digest" => {:pattern, 64, ~S"\A[0-9a-f]{64}\z"}
                 }},
              "subject" =>
                {:object, [],
@@ -221,7 +222,7 @@ defmodule Backplane.DiagnosticsClient.Envelope do
         :binary.match(value, <<0>>) == :nomatch
 
   defp valid?(value, {:pattern, max, pattern}),
-    do: valid?(value, {:text, max}) and Regex.match?(pattern, value)
+    do: valid?(value, {:text, max}) and :re.run(value, pattern, capture: :none) == :match
 
   defp valid?(value, {:int, min, max}), do: is_integer(value) and value >= min and value <= max
   defp valid?(value, {:enum, allowed}), do: value in allowed
@@ -233,7 +234,7 @@ defmodule Backplane.DiagnosticsClient.Envelope do
   defp valid?(value, {:decimal, max}),
     do:
       valid?(value, {:int, -9_007_199_254_740_991, 9_007_199_254_740_991}) or
-        valid?(value, {:pattern, max, ~r/\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\z/})
+        valid?(value, {:pattern, max, @decimal_pattern})
 
   defp valid?(_value, _spec), do: false
 
@@ -257,7 +258,6 @@ defmodule Backplane.DiagnosticsClient.Envelope do
       json_schema({:text, max}),
       "pattern",
       pattern
-      |> Regex.source()
       |> String.replace("\\A", "^")
       |> String.replace("\\z", "$(?![\\s\\S])")
     )
@@ -274,7 +274,7 @@ defmodule Backplane.DiagnosticsClient.Envelope do
     %{
       "anyOf" => [
         json_schema({:int, -9_007_199_254_740_991, 9_007_199_254_740_991}),
-        json_schema({:pattern, max, ~r/\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\z/})
+        json_schema({:pattern, max, @decimal_pattern})
       ]
     }
   end

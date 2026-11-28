@@ -6,14 +6,6 @@ defmodule Backplane.DiagnosticsClient.Redaction do
   @policy_version 1
   @hidden "[REDACTED]"
   @free_text ~w(message summary expected actual)
-  @sensitive_patterns [
-    ~r/\b(?:bearer|basic)\s+[^\s,;]+/iu,
-    ~r/\b(?:authorization|proxy[\s_.-]*authorization|(?:set[\s_.-]*)?cookie|[\w.-]*token|[\w.-]*password|[\w.-]*secret|(?:x[\s_.-]*)?api[\s_.-]*key|credential|private[\s_.-]*key)\s*["']?\s*[:=]/iu,
-    ~r/\b(?:prompt|messages|tool[\s_.-]*(?:arguments|result)|raw[\s_.-]*(?:request|response)|env(?:ironment)?)\s*["']?\s*[:=]/iu,
-    ~r{\b[a-z][a-z0-9+.-]*://[^\s/@]*:[^\s/@]+@}iu,
-    ~r/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u,
-    ~r/\b(?:bp2_|sk-|ghp_|gho_|github_pat_|xox[baprs]-|eyJ[A-Za-z0-9_-]+\.)[A-Za-z0-9_-]{6,}/u
-  ]
 
   def policy_version, do: @policy_version
 
@@ -49,5 +41,16 @@ defmodule Backplane.DiagnosticsClient.Redaction do
       else: :omit
   end
 
-  defp sensitive?(value), do: Enum.any?(@sensitive_patterns, &Regex.match?(&1, value))
+  defp sensitive?(value) do
+    patterns = [
+      ~r/\b(?:bearer|basic)\s+[^\s,;]+/iu,
+      ~r/\b(?:authorization|proxy[\s_.-]*authorization|(?:set[\s_.-]*)?cookie|[\w.-]*token|[\w.-]*password|[\w.-]*secret|(?:x[\s_.-]*)?api[\s_.-]*key|credential|private[\s_.-]*key)\s*["']?\s*[:=]/iu,
+      ~r/\b(?:prompt|messages|tool[\s_.-]*(?:arguments|result)|raw[\s_.-]*(?:request|response)|env(?:ironment)?)\s*["']?\s*[:=]/iu,
+      ~r{\b[a-z][a-z0-9+.-]*://[^\s/@]*:[^\s/@]+@}iu,
+      ~r/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u,
+      ~r/\b(?:bp2_|sk-|ghp_|gho_|github_pat_|xox[baprs]-|eyJ[A-Za-z0-9_-]+\.)[A-Za-z0-9_-]{6,}/u
+    ]
+
+    Enum.any?(patterns, &Regex.match?(&1, value))
+  end
 end
