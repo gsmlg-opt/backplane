@@ -1,7 +1,10 @@
 defmodule Backplane.Admin.SkillConfigLive do
   use Backplane.Admin, :live_view
+
+  import Backplane.Admin.Components.Pagination
+
   alias Backplane.Skills
-  alias Backplane.Skills.SearchCategories
+  alias Backplane.Skills.{LoadingTags, SearchCategories}
 
   @page_size 25
 
@@ -14,7 +17,9 @@ defmodule Backplane.Admin.SkillConfigLive do
        q: "",
        page: 1,
        changes: %{},
-       search_categories: Enum.join(SearchCategories.list(), "\n"),
+       loading_tag_options: nil,
+       loading_tag_error: nil,
+       search_categories: nil,
        category_errors: []
      )
      |> load()}
@@ -25,12 +30,19 @@ defmodule Backplane.Admin.SkillConfigLive do
     {:noreply, socket |> assign(q: q, page: 1) |> load()}
   end
 
-  def handle_event("page", %{"step" => step}, socket) when step in ["1", "-1"] do
-    page = (socket.assigns.page + String.to_integer(step)) |> max(1) |> min(socket.assigns.pages)
-    {:noreply, socket |> assign(:page, page) |> load()}
+  def handle_event("page", %{"page" => page}, socket) when is_binary(page) do
+    case Integer.parse(page) do
+      {page, ""} when page > 0 and page <= socket.assigns.pages ->
+        {:noreply, socket |> assign(:page, page) |> load()}
+
+      _ ->
+        {:noreply, socket}
+    end
   end
 
-  def handle_event("toggle", %{"id" => id}, socket) do
+  def handle_event("page", _params, socket), do: {:noreply, socket}
+
+  def handle_event("toggle", %{"id" => id}, %{assigns: %{loading_tags: nil}} = socket) do
     case Enum.find(socket.assigns.skills, &(&1.id == id)) do
       nil ->
         {:noreply, socket}
@@ -44,7 +56,11 @@ defmodule Backplane.Admin.SkillConfigLive do
     end
   end
 
-  def handle_event("bulk_select", %{"scope" => scope, "selected" => value}, socket)
+  def handle_event(
+        "bulk_select",
+        %{"scope" => scope, "selected" => value},
+        %{assigns: %{loading_tags: nil}} = socket
+      )
       when scope in ["page", "all"] and value in ["true", "false"] do
     selected = value == "true"
 
@@ -62,7 +78,7 @@ defmodule Backplane.Admin.SkillConfigLive do
     {:noreply, socket |> assign(:changes, changes) |> load()}
   end
 
-  def handle_event("save", _, socket) do
+  def handle_event("save", _, %{assigns: %{loading_tags: nil}} = socket) do
     {:ok, :saved} = Skills.set_always_return(socket.assigns.changes)
     Backplane.Admin.Audit.record("skill.always_return_updated", "skill")
 
@@ -73,9 +89,46 @@ defmodule Backplane.Admin.SkillConfigLive do
      |> load()}
   end
 
+  def handle_event(event, _params, socket) when event in ~w(toggle bulk_select save),
+    do: {:noreply, socket}
+
+  def handle_event("edit_loading_tags", _params, socket) do
+    selected = LoadingTags.get()
+    available = Map.new(Skills.list_tags(), &{&1.tag, &1.count})
+    options = Enum.sort(Enum.uniq(Map.keys(available) ++ List.wrap(selected)))
+
+    {:noreply,
+     assign(socket,
+       loading_tags: selected,
+       loading_tag_options: Enum.map(options, &{&1, Map.get(available, &1, 0)}),
+       loading_tag_selection: List.wrap(selected),
+       loading_tag_error: nil
+     )}
+  end
+
+  def handle_event("save_loading_tags", params, socket) do
+    save_loading_tags(socket, Map.get(params, "tags", []))
+  end
+
+  def handle_event("use_individual_loading", _params, socket) do
+    save_loading_tags(socket, nil)
+  end
+
+  def handle_event("edit_search_categories", _params, socket) do
+    {:noreply,
+     assign(socket,
+       search_categories: Enum.join(SearchCategories.list(), "\n"),
+       category_errors: []
+     )}
+  end
+
+  def handle_event("cancel", _params, socket) do
+    {:noreply, socket |> close_search_categories() |> assign(:loading_tag_options, nil)}
+  end
+
   def handle_event("save_search_categories", %{"categories" => text}, socket) do
     case SearchCategories.save(text) do
-      {:ok, categories} ->
+      {:ok, _categories} ->
         Backplane.Admin.Audit.record(
           "skill.search_categories_updated",
           "system_setting",
@@ -84,7 +137,7 @@ defmodule Backplane.Admin.SkillConfigLive do
 
         {:noreply,
          socket
-         |> assign(search_categories: Enum.join(categories, "\n"), category_errors: [])
+         |> close_search_categories()
          |> put_flash(:info, dgettext("admin", "Search categories saved."))}
 
       {:error, reason} ->
@@ -94,6 +147,33 @@ defmodule Backplane.Admin.SkillConfigLive do
          |> assign(search_categories: text, category_errors: [category_error(reason)])}
     end
   end
+
+  defp save_loading_tags(socket, selection) do
+    case LoadingTags.save(selection) do
+      :ok ->
+        Backplane.Admin.Audit.record(
+          "skill.loading_tags_updated",
+          "system_setting",
+          LoadingTags.key()
+        )
+
+        {:noreply,
+         socket
+         |> assign(:loading_tag_options, nil)
+         |> put_flash(:info, dgettext("admin", "Skill loading policy saved."))
+         |> load()}
+
+      {:error, _reason} ->
+        {:noreply,
+         assign(socket,
+           loading_tag_selection: List.wrap(selection),
+           loading_tag_error: dgettext("admin", "Skill loading policy could not be saved.")
+         )}
+    end
+  end
+
+  defp close_search_categories(socket),
+    do: assign(socket, search_categories: nil, category_errors: [])
 
   defp category_error(:too_many_categories),
     do: dgettext("admin", "Enter up to 32 search categories.")
@@ -129,6 +209,7 @@ defmodule Backplane.Admin.SkillConfigLive do
 
     assign(socket,
       skills: skills,
+      loading_tags: LoadingTags.get(),
       library_total: library_total,
       pages: max(1, ceil(total / @page_size))
     )
@@ -140,26 +221,35 @@ defmodule Backplane.Admin.SkillConfigLive do
     <section class="space-y-4">
       <h1 class="text-2xl font-bold">{dgettext("admin", "Skill configuration")}</h1>
       <p>{dgettext("admin", "Choose the skills to return when a session starts. Other published skills remain searchable.")}</p>
-      <.form for={%{}} id="skill-search-categories-form" phx-submit="save_search_categories" class="space-y-3 max-w-2xl min-w-0">
-        <.dm_textarea
-          id="skill-search-categories"
-          name="categories"
-          label={dgettext("admin", "Search categories")}
-          helper={dgettext("admin", "One category per line, up to 32. For example, Android debugging or iOS debugging.")}
-          value={@search_categories}
-          errors={@category_errors}
-          rows={4}
-          maxlength={32768}
-          textarea_class="w-full min-w-0"
-        />
-        <.dm_btn type="submit" variant="outline" phx-disable-with={dgettext("admin", "Saving...")}>
-          {dgettext("admin", "Save search categories")}
+      <div class="flex flex-wrap gap-2">
+        <.dm_btn
+          id="edit-skill-loading-tags"
+          type="button"
+          variant="outline"
+          aria-haspopup="dialog"
+          phx-click={JS.push("edit_loading_tags") |> JS.push_focus()}
+        >
+          {dgettext("admin", "Configure loading tags")}
         </.dm_btn>
-      </.form>
+        <.dm_btn
+          id="edit-skill-search-categories"
+          type="button"
+          variant="outline"
+          aria-haspopup="dialog"
+          phx-click={JS.push("edit_search_categories") |> JS.push_focus()}
+        >
+          {dgettext("admin", "Configure search categories")}
+        </.dm_btn>
+      </div>
+      <p :if={@loading_tags != nil} id="skill-loading-tag-summary" class="break-words text-sm text-on-surface-variant">
+        {if @loading_tags == [],
+          do: dgettext("admin", "All published skills are search-only."),
+          else: dgettext("admin", "Loading tags: %{tags}", tags: Enum.join(@loading_tags, ", "))}
+      </p>
       <.form for={%{}} phx-change="filter" id="skill-config-filter">
         <.dm_input name="q" type="search" label={dgettext("admin", "Search skills")} value={@q} phx-debounce="200" />
       </.form>
-      <div class="flex flex-wrap items-center gap-3">
+      <div :if={is_nil(@loading_tags)} id="skill-config-selection-actions" class="flex flex-wrap items-center gap-3">
         <.dm_btn phx-click="bulk_select" phx-value-scope="page" phx-value-selected="true" disabled={@skills == []}>
           {dgettext("admin", "Select this page (%{count})", count: length(@skills))}
         </.dm_btn>
@@ -172,30 +262,144 @@ defmodule Backplane.Admin.SkillConfigLive do
         <.dm_btn phx-click="bulk_select" phx-value-scope="all" phx-value-selected="false" disabled={@library_total == 0}>
           {dgettext("admin", "Deselect entire library (%{count})", count: @library_total)}
         </.dm_btn>
+        <.dm_btn type="button" variant="primary" phx-click="save" disabled={map_size(@changes) == 0}>
+          {dgettext("admin", "Save")}
+        </.dm_btn>
       </div>
       <div class="overflow-x-auto">
         <table class="table w-full">
           <thead><tr>
-            <th>{dgettext("admin", "Skill")}</th><th>{dgettext("admin", "Status")}</th><th>{dgettext("admin", "Always return")}</th>
+            <th>{dgettext("admin", "Skill")}</th><th>{dgettext("admin", "Status")}</th><th>{dgettext("admin", "Tags")}</th><th>{dgettext("admin", "Always return")}</th>
           </tr></thead>
           <tbody>
             <tr :for={skill <- @skills}>
               <td>{skill.name}</td>
               <td>{if skill.enabled, do: skill.publication_status, else: dgettext("admin", "Disabled")}</td>
-              <td><input type="checkbox" class="checkbox" checked={Map.get(@changes, skill.id, skill.always_return)}
-                aria-label={dgettext("admin", "Always return %{skill}", skill: skill.name)}
-                phx-click="toggle" phx-value-id={skill.id} /></td>
+              <td class="break-words">{Enum.join(skill.tags || [], ", ")}</td>
+              <td>
+                <input :if={is_nil(@loading_tags)} type="checkbox" class="checkbox" checked={Map.get(@changes, skill.id, skill.always_return)}
+                  aria-label={dgettext("admin", "Always return %{skill}", skill: skill.name)}
+                  phx-click="toggle" phx-value-id={skill.id} />
+                <span :if={@loading_tags != nil}>
+                  {if Enum.any?(skill.tags || [], &(&1 in @loading_tags)),
+                    do: dgettext("admin", "Always return"),
+                    else: dgettext("admin", "Search only")}
+                </span>
+              </td>
             </tr>
           </tbody>
         </table>
         <p :if={@skills == []}>{dgettext("admin", "No skills found.")}</p>
       </div>
-      <div class="flex flex-wrap items-center gap-3">
-        <.dm_btn phx-click="page" phx-value-step="-1" disabled={@page == 1}>{dgettext("admin", "Previous")}</.dm_btn>
-        <span>{@page} / {@pages}</span>
-        <.dm_btn phx-click="page" phx-value-step="1" disabled={@page >= @pages}>{dgettext("admin", "Next")}</.dm_btn>
-        <.dm_btn variant="primary" phx-click="save" disabled={map_size(@changes) == 0}>{dgettext("admin", "Save")}</.dm_btn>
-      </div>
+      <.pagination id="skill-config-pagination" page={@page} pages={@pages} />
+
+      <.dm_modal
+        :if={@loading_tag_options != nil}
+        id="skill-loading-tags-modal"
+        size="lg"
+        phx-hook="OpenAIServiceModal"
+        phx-remove={JS.dispatch("click", to: "#skill-loading-tags-modal .dialog-close") |> JS.pop_focus()}
+        close_label={dgettext("common", "Close")}
+        aria-describedby="skill-loading-tags-help"
+      >
+        <:title>{dgettext("admin", "Loading tags")}</:title>
+        <:body class="min-h-0 overscroll-contain">
+          <p id="skill-loading-tags-help" class="mb-4 text-sm text-on-surface-variant">
+            {dgettext("admin", "Skills with any selected tag are returned when a session starts. Other published skills remain searchable.")}
+          </p>
+          <p :if={@loading_tag_error} role="alert" class="mb-3 text-sm text-error">{@loading_tag_error}</p>
+          <.form
+            for={%{}}
+            id="skill-loading-tags-form"
+            phx-submit="save_loading_tags"
+            class="grid gap-2 sm:grid-cols-2"
+          >
+            <p :if={@loading_tag_options == []} class="col-span-full text-sm text-on-surface-variant">
+              {dgettext("admin", "No skill tags are available.")}
+            </p>
+            <.dm_checkbox
+              :for={{{tag, count}, index} <- Enum.with_index(@loading_tag_options)}
+              id={"skill-loading-tag-#{index}"}
+              name="tags[]"
+              value={tag}
+              label={dgettext("admin", "%{tag} (%{count})", tag: tag, count: count)}
+              checked={tag in @loading_tag_selection}
+              hidden_input={false}
+              autofocus={index == 0}
+              checkbox_class="shrink-0"
+              label_class="min-w-0 wrap-anywhere text-sm"
+              class={[
+                "min-w-0 [&>label]:h-full [&>label]:min-h-11 [&>label]:rounded-[var(--radius-sm)]",
+                "[&>label]:border [&>label]:border-outline-variant [&>label]:px-3 [&>label]:py-2",
+                "[&>label:hover]:bg-surface-container",
+                "[&>label:has(:checked)]:border-primary [&>label:has(:checked)]:bg-primary-container",
+                "[&>label:has(:checked)]:text-on-primary-container"
+              ]}
+            />
+          </.form>
+        </:body>
+        <:footer class="flex-col items-stretch border-t border-outline-variant sm:flex-row sm:items-center">
+          <.dm_btn
+            :if={@loading_tags != nil}
+            type="button"
+            variant="outline"
+            phx-click="use_individual_loading"
+            phx-disable-with={dgettext("admin", "Saving...")}
+          >
+            {dgettext("admin", "Use per-skill selections")}
+          </.dm_btn>
+          <div class="ml-auto flex flex-wrap justify-end gap-2">
+            <.dm_btn type="button" variant="ghost" phx-click="cancel">{dgettext("common", "Cancel")}</.dm_btn>
+            <.dm_btn
+              type="submit"
+              form="skill-loading-tags-form"
+              variant="primary"
+              phx-disable-with={dgettext("admin", "Saving...")}
+            >
+              {dgettext("admin", "Save loading tags")}
+            </.dm_btn>
+          </div>
+        </:footer>
+      </.dm_modal>
+
+      <.dm_modal
+        :if={@search_categories != nil}
+        id="skill-search-categories-modal"
+        phx-hook="OpenAIServiceModal"
+        phx-remove={JS.dispatch("click", to: "#skill-search-categories-modal .dialog-close") |> JS.pop_focus()}
+        close_label={dgettext("common", "Close")}
+      >
+        <:title>{dgettext("admin", "Search categories")}</:title>
+        <:body>
+          <.form for={%{}} id="skill-search-categories-form" phx-submit="save_search_categories">
+            <.dm_textarea
+              id="skill-search-categories"
+              name="categories"
+              label={dgettext("admin", "Search categories")}
+              helper={dgettext("admin", "One category per line, up to 32. For example, Android debugging or iOS debugging.")}
+              value={@search_categories}
+              errors={@category_errors}
+              rows={4}
+              maxlength={32768}
+              textarea_class="w-full min-w-0"
+              autofocus
+            />
+          </.form>
+        </:body>
+        <:footer>
+          <.dm_btn id="cancel-skill-search-categories" type="button" variant="ghost" phx-click="cancel">
+            {dgettext("common", "Cancel")}
+          </.dm_btn>
+          <.dm_btn
+            type="submit"
+            form="skill-search-categories-form"
+            variant="primary"
+            phx-disable-with={dgettext("admin", "Saving...")}
+          >
+            {dgettext("admin", "Save search categories")}
+          </.dm_btn>
+        </:footer>
+      </.dm_modal>
     </section>
     """
   end

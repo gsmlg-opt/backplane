@@ -9,6 +9,19 @@ import "@duskmoon-dev/el-alert/register"
 
 const replayShortcutKeys = new Set(["ArrowLeft", "ArrowRight", "Home", "End", " ", "Spacebar"])
 
+const SkillBrowseScroll = {
+  mounted() {
+    this.query = this.el.dataset.query
+  },
+  updated() {
+    const query = this.el.dataset.query
+    if (query !== this.query) {
+      this.el.scrollTop = 0
+      this.query = query
+    }
+  }
+}
+
 function isEditableReplayTarget(target) {
   if (!(target instanceof Element)) return false
 
@@ -266,7 +279,7 @@ const ThemeSegmentControl = {
 let csrfToken = document.querySelector("meta[name='csrf-token']")?.getAttribute("content")
 let liveSocket = new LiveSocket("/live", Socket, {
   params: {_csrf_token: csrfToken},
-  hooks: {...DuskmoonHooks, DuskmoonLeftMenu: SessionLeftMenu, AdminSidebarSession, ReplayKeyboard, ThemeSegmentControl, OpenAIServiceModal}
+  hooks: {...DuskmoonHooks, DuskmoonLeftMenu: SessionLeftMenu, AdminSidebarSession, ReplayKeyboard, ThemeSegmentControl, OpenAIServiceModal, SkillBrowseScroll}
 })
 
 liveSocket.connect()

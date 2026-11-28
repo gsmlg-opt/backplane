@@ -48,7 +48,7 @@ defmodule Backplane.Admin.SkillDraftLive do
         skill_id = params["id"]
 
         case Skills.get(skill_id) do
-          {:ok, skill} ->
+          {:ok, %Skill{source_kind: "database"} = skill} ->
             form = build_edit_form(skill)
 
             {:noreply,
@@ -56,7 +56,7 @@ defmodule Backplane.Admin.SkillDraftLive do
              |> assign(form: form, editing_skill: skill, show_form: true, loading: false)
              |> load_skills()}
 
-          {:error, :not_found} ->
+          _ ->
             {:noreply,
              socket
              |> put_flash(:error, dgettext("errors", "Skill not found"))
@@ -72,11 +72,11 @@ defmodule Backplane.Admin.SkillDraftLive do
 
   def handle_event("edit", %{"id" => id}, socket) do
     case Skills.get(id) do
-      {:ok, skill} ->
+      {:ok, %Skill{source_kind: "database"} = skill} ->
         form = build_edit_form(skill)
         {:noreply, assign(socket, form: form, editing_skill: skill, show_form: true)}
 
-      {:error, :not_found} ->
+      _ ->
         {:noreply, put_flash(socket, :error, dgettext("errors", "Skill not found"))}
     end
   end

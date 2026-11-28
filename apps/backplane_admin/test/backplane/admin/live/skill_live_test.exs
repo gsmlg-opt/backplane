@@ -3,7 +3,9 @@ defmodule Backplane.Admin.SkillLiveTest do
 
   import Backplane.SkillArchiveCase
 
+  alias Backplane.Repo
   alias Backplane.Skills
+  alias Backplane.Skills.{Skill, SkillSources}
 
   @moduletag :tmp_dir
 
@@ -51,6 +53,30 @@ defmodule Backplane.Admin.SkillLiveTest do
       assert html =~ "alpha"
     end
 
+    test "the source column names the owning upstream and falls back for unlinked GitHub skills",
+         %{
+           conn: conn,
+           tmp_dir: tmp_dir
+         } do
+      create_upstream_with_skill("upstream-fixture", %{name: "Browser Tools"})
+      ingest_archive!(tmp_dir, "uploaded-fixture", name: "Uploaded Fixture")
+
+      Repo.insert!(%Skill{
+        id: "github/legacy-fixture",
+        slug: "legacy-fixture",
+        name: "Legacy Fixture",
+        content: "Body",
+        source_kind: "github"
+      })
+
+      {:ok, view, _html} = live(conn, "/skills/browse")
+      source_column = "#skills-browse-table tbody tr > td:nth-child(5)"
+
+      assert has_element?(view, source_column, "upstream:Browser Tools")
+      assert has_element?(view, source_column, "GitHub")
+      assert has_element?(view, source_column, "Archive")
+    end
+
     test "search filters the skills list", %{conn: conn, tmp_dir: tmp_dir} do
       ingest_archive!(tmp_dir, "alpha-skill", name: "Alpha Skill", tags: ["archive", "alpha"])
       ingest_archive!(tmp_dir, "beta-skill", name: "Beta Skill", tags: ["archive", "beta"])
@@ -61,21 +87,228 @@ defmodule Backplane.Admin.SkillLiveTest do
       # When searching, beta may or may not appear depending on full-text match
     end
 
-    test "delete removes a skill and updates the list", %{conn: conn, tmp_dir: tmp_dir} do
-      ingest_archive!(tmp_dir, "delete-skill", name: "Delete Skill")
+    test "the source dropdown filters and paginates skills from the selected upstream", %{
+      conn: conn
+    } do
+      {first, _skill} = create_upstream_with_skill("a-browser", %{name: "Browser Tools"})
+      {second, other_skill} = create_upstream_with_skill("other-browser", %{name: "Other Tools"})
+      now = DateTime.utc_now()
 
-      {:ok, view, html} = live(conn, "/skills/browse")
+      entries =
+        for index <- 1..25 do
+          slug = "browser-" <> String.pad_leading(Integer.to_string(index), 2, "0")
 
-      assert html =~ "Delete Skill"
+          %{
+            id: "github/#{slug}",
+            slug: slug,
+            name: slug,
+            content: "Body",
+            source_kind: "github",
+            meta: %{"github_source_id" => first.id},
+            inserted_at: now,
+            updated_at: now
+          }
+        end
+
+      Repo.insert_all(Skill, entries)
+
+      {:ok, view, _html} = live(conn, "/skills/browse")
+      selection = "upstream:#{first.id}"
+      option = "#skill-browse-source option[value='#{selection}']"
+
+      assert has_element?(view, option, "upstream:Browser Tools")
+
+      assert has_element?(
+               view,
+               "#skill-browse-source option[value='upstream:#{second.id}']",
+               "upstream:Other Tools"
+             )
+
+      view |> form("#skill-browse-filter", %{"source_kind" => selection}) |> render_change()
+      assert_patch(view, "/skills/browse?#{URI.encode_query(%{source_kind: selection})}")
+      assert has_element?(view, option <> "[selected]")
+      refute has_element?(view, "[id='view-skill-#{other_skill.id}']")
+
+      view |> element(~s(#skill-browse-pagination [aria-label="Page 2"])) |> render_click()
+      assert_patch(view, "/skills/browse?#{URI.encode_query(%{page: 2, source_kind: selection})}")
+      assert has_element?(view, option <> "[selected]")
+      assert has_element?(view, "#skills-browse-table tbody tr", "browser-25")
+      refute has_element?(view, "[id='view-skill-#{other_skill.id}']")
+    end
+
+    test "numbered pages keep the filters and show the surrounding range", %{conn: conn} do
+      now = DateTime.utc_now()
+
+      entries =
+        for index <- 1..251 do
+          name = "paginated-" <> String.pad_leading(Integer.to_string(index), 3, "0")
+
+          %{
+            id: "skill/#{name}",
+            slug: name,
+            name: name,
+            content: "Pagination test skill",
+            tags: ["pagination"],
+            inserted_at: now,
+            updated_at: now
+          }
+        end
+
+      Backplane.Repo.insert_all(Skills.Skill, entries)
+
+      {:ok, view, html} = live(conn, "/skills/browse?page=6&tag=pagination")
+      nav = "#skill-browse-pagination"
+
+      page_range =
+        html
+        |> Floki.parse_document!()
+        |> Floki.find(nav <> " .pagination-item, " <> nav <> " .pagination-ellipsis")
+        |> Enum.map(fn node ->
+          if Floki.attribute(node, "class") == ["pagination-ellipsis"],
+            do: :gap,
+            else: node |> Floki.text() |> String.trim()
+        end)
+
+      assert page_range == ["1", :gap, "4", "5", "6", "7", "8", :gap, "11"]
+      assert has_element?(view, nav <> " [aria-current=page]", "6")
+
+      view |> element(nav <> ~s( [aria-label="Page 11"])) |> render_click()
+
+      assert URI.decode_query(URI.parse(assert_patch(view)).query) == %{
+               "page" => "11",
+               "tag" => "pagination"
+             }
+
+      assert has_element?(view, nav <> " [aria-current=page]", "11")
+      assert has_element?(view, nav <> " .pagination-next[disabled]", "Next")
+      assert has_element?(view, "#skills-browse-table tr", "paginated-251")
+
+      view |> element(nav <> ~s( [aria-label="Page 1"])) |> render_click()
+      assert_patch(view, "/skills/browse?tag=pagination")
+      assert has_element?(view, nav <> " .pagination-prev[disabled]", "Previous")
+      assert has_element?(view, nav <> " [aria-current=page]", "1")
+
+      render_patch(view, "/skills/browse?page=99&tag=pagination")
+      assert has_element?(view, nav <> " [aria-current=page]", "11")
+      assert has_element?(view, "#skills-browse-table tr", "paginated-251")
+    end
+
+    test "only the modal confirm action deletes the selected skills", %{
+      conn: conn,
+      tmp_dir: tmp_dir
+    } do
+      first = ingest_archive!(tmp_dir, "delete-one", name: "Delete One")
+      second = ingest_archive!(tmp_dir, "delete-two", name: "Delete Two")
+      keep = ingest_archive!(tmp_dir, "keep-one", name: "Keep One")
+
+      {:ok, view, _html} = live(conn, "/skills/browse")
+      refute has_element?(view, "#delete-selected-skills")
+
+      for skill <- [first, second] do
+        view |> element(~s(input[phx-value-id="#{skill.id}"])) |> render_click()
+      end
+
+      assert has_element?(view, "#delete-selected-skills[command='show-modal']:not([phx-click])")
+      assert has_element?(view, "dialog button[command='close']", "Cancel")
+      assert has_element?(view, "dialog p", "Permanently delete 2 selected skills?")
+      assert {:ok, _} = Skills.get(first.id)
+      assert {:ok, _} = Skills.get(second.id)
 
       view
-      |> element(~s([phx-click=delete][phx-value-id="skill/delete-skill"]))
+      |> element("#delete-selected-skills-confirm[phx-click='bulk-delete']")
       |> render_click()
 
-      assert {:error, :not_found} = Skills.get_by_slug("delete-skill")
+      assert {:error, :not_found} = Skills.get(first.id)
+      assert {:error, :not_found} = Skills.get(second.id)
+      assert {:ok, _} = Skills.get(keep.id)
+      refute has_element?(view, "#delete-selected-skills")
+      assert has_element?(view, "#skills-browse-table tr", "Keep One")
 
-      assert [%{action: "skill.delete", target_id: "skill/delete-skill"}] =
-               Backplane.Admin.Audit.list(%{action: "skill.delete"})
+      assert Backplane.Admin.Audit.list(%{action: "skill.delete"})
+             |> Enum.map(& &1.target_id)
+             |> Enum.sort() ==
+               Enum.sort([first.id, second.id])
+    end
+
+    test "view opens the skill page with original YAML, safe Markdown and additional files", %{
+      conn: conn,
+      tmp_dir: tmp_dir
+    } do
+      archive =
+        create_archive!(tmp_dir, [
+          {"preview-skill/SKILL.md",
+           "---\nname: preview-skill\n\ndescription: Preview fixture\n# original YAML comment\n---\n\n## Read this\n\n```python\nprint(42)\n```\n\n<script>alert('unsafe')</script>\n\n![tracker](https://example.invalid/tracker.png)"},
+          {"preview-skill/references/guide.md", "# Guide\n\n**Nested resource.**"},
+          {"preview-skill/examples/demo.html", "<b>escaped sample</b>"}
+        ])
+
+      assert {:ok, skill} = Skills.ingest_archive(archive, [])
+      {:ok, view, _html} = live(conn, "/skills/browse?q=preview")
+
+      view |> element(~s(a[id="view-skill-#{skill.id}"])) |> render_click()
+      render_async(view)
+
+      assert has_element?(view, "#skill-detail h1", "preview-skill")
+      refute has_element?(view, "#skills-browse-table")
+      assert has_element?(view, "#skill-frontmatter .language-yaml", "# original YAML comment")
+
+      assert has_element?(
+               view,
+               "#skill-frontmatter [data-line-number='2'] [aria-hidden=true]",
+               "2"
+             )
+
+      assert has_element?(
+               view,
+               "#skill-frontmatter [data-line-number='3'] span[style]",
+               "description"
+             )
+
+      assert has_element?(
+               view,
+               "#skill-frontmatter [data-line-number='4'] span[style]",
+               "# original YAML comment"
+             )
+
+      refute has_element?(view, "#skill-frontmatter [data-line-number='5']")
+      assert has_element?(view, "#skill-markdown h2", "Read this")
+      assert has_element?(view, "#skill-markdown pre code span[style]", "print")
+      refute has_element?(view, "#skill-markdown script")
+      refute has_element?(view, "#skill-markdown img")
+
+      view |> element(~s(button[phx-value-path="references/guide.md"])) |> render_click()
+      assert has_element?(view, "#skill-markdown h1", "Guide")
+      assert has_element?(view, "#skill-markdown strong", "Nested resource.")
+
+      view |> element(~s(button[phx-value-path="examples/demo.html"])) |> render_click()
+      assert has_element?(view, "#skill-file-preview code", "<b>escaped sample</b>")
+      assert has_element?(view, "#skill-file-preview code span[style]")
+      refute has_element?(view, "#skill-file-preview b")
+
+      view |> element(~s(#skill-detail a[href="/skills/browse?q=preview"])) |> render_click()
+      assert has_element?(view, "#skills-browse-table tr", "preview-skill")
+    end
+
+    test "details show stored metadata and render the body for skills without archives", %{
+      conn: conn
+    } do
+      skill =
+        Backplane.Repo.insert!(%Backplane.Skills.Skill{
+          id: "legacy-preview",
+          slug: "legacy-preview",
+          name: "legacy-preview",
+          description: "Legacy description",
+          content: "## Legacy body",
+          tags: ["legacy"]
+        })
+
+      {:ok, view, _html} = live(conn, "/skills/browse/#{skill.id}")
+      render_async(view)
+
+      assert has_element?(view, "#skill-detail h3", "Stored metadata (YAML)")
+      assert has_element?(view, "#skill-frontmatter code", "Legacy description")
+      assert has_element?(view, "#skill-markdown h2", "Legacy body")
+      refute has_element?(view, "#skill-detail [phx-click=view-skill-file]")
     end
   end
 
@@ -89,7 +322,7 @@ defmodule Backplane.Admin.SkillLiveTest do
     view |> element(~s(input[phx-value-id="#{a.id}"])) |> render_click()
     view |> form("#skill-config-filter", %{"q" => "Beta"}) |> render_change()
     {:ok, _} = Skills.set_always_return(%{b.id => true})
-    view |> element("button[phx-click=save]") |> render_click()
+    view |> element("#skill-config-selection-actions button[phx-click=save]") |> render_click()
     assert {:ok, %{always_return: true}} = Skills.get(a.id)
     assert {:ok, %{always_return: true}} = Skills.get(b.id)
     {:ok, fresh, _} = live(conn, "/skills/config")
@@ -122,12 +355,13 @@ defmodule Backplane.Admin.SkillLiveTest do
     page_deselect = "button[phx-value-scope=page][phx-value-selected=false]"
     all_select = "button[phx-value-scope=all][phx-value-selected=true]"
     all_deselect = "button[phx-value-scope=all][phx-value-selected=false]"
-    save = "button[phx-click=save]"
+    save = "#skill-config-selection-actions button[phx-click=save]"
     filter = fn q -> view |> form("#skill-config-filter", %{"q" => q}) |> render_change() end
 
     filter.("Batch")
     view |> element(page_select, "Select this page (25)") |> render_click()
-    view |> element("button[phx-value-step='1']") |> render_click()
+    view |> element(~s(#skill-config-pagination [aria-label="Page 2"])) |> render_click()
+    assert has_element?(view, "#skill-config-pagination [aria-current=page]", "2")
     refute has_element?(view, "tbody input[checked]")
     view |> element(page_select, "Select this page (1)") |> render_click()
     assert has_element?(view, "tbody input[checked]")
@@ -140,6 +374,7 @@ defmodule Backplane.Admin.SkillLiveTest do
     assert {:ok, %{always_return: false}} = Skills.get(other.id)
 
     filter.("nonmatching")
+    refute has_element?(view, "#skill-config-pagination")
     assert has_element?(view, page_select <> "[disabled]")
     assert has_element?(view, page_deselect <> "[disabled]")
     view |> element(all_select) |> render_click()
@@ -157,12 +392,71 @@ defmodule Backplane.Admin.SkillLiveTest do
   end
 
   describe "Metadata page" do
-    test "/skills/metadata renders tags and categories", %{conn: conn} do
-      {:ok, _view, html} = live(conn, "/skills/metadata")
+    test "switches between tag and category tables", %{conn: conn, tmp_dir: tmp_dir} do
+      skill = ingest_archive!(tmp_dir, "metadata-skill", tags: ["metadata-tag"])
+      assert {:ok, _} = Skills.update(skill, %{category: "Metadata category"})
+      {:ok, view, _} = live_with_sandbox(conn, "/skills/metadata")
 
-      assert html =~ "Metadata"
-      assert html =~ "Tags"
-      assert html =~ "Categories"
+      assert has_element?(view, ~s([role="tab"][aria-selected="true"]), "Tags")
+      assert has_element?(view, "#skill-tags-table tbody td", "metadata-tag")
+      refute has_element?(view, "#skill-categories-table")
+      refute has_element?(view, "#add-skill-category")
+
+      view |> element(~s([role="tab"]), "Categories") |> render_click()
+      assert_patch(view, "/skills/metadata?tab=categories")
+      assert has_element?(view, ~s([role="tab"][aria-selected="true"]), "Categories")
+      assert has_element?(view, "#skill-categories-table tbody td", "Metadata category")
+      refute has_element?(view, "#skill-tags-table")
+
+      view
+      |> element(~s(button[phx-click="edit-category"][phx-value-category="Metadata category"]))
+      |> render_click()
+
+      view
+      |> form(~s(#skill-categories-table form[phx-submit="rename-category"]), %{
+        "new_name" => "Renamed category"
+      })
+      |> render_submit()
+
+      assert has_element?(view, "#skill-categories-table tbody td", "Renamed category")
+
+      view |> element(~s([role="tab"]), "Tags") |> render_click()
+      assert_patch(view, "/skills/metadata")
+      assert has_element?(view, "#skill-tags-table tbody td", "metadata-tag")
+    end
+
+    test "opens an empty categories table directly", %{conn: conn} do
+      Backplane.Repo.update_all(Backplane.Skills.Skill, set: [category: nil])
+      {:ok, view, html} = live_with_sandbox(conn, "/skills/metadata?tab=categories")
+
+      assert has_element?(view, ~s([role="tab"][aria-selected="true"]), "Categories")
+      assert has_element?(view, "#skill-categories-table th", "Category")
+      assert html =~ "No categories defined yet."
+    end
+
+    test "opens the category form in a modal and clears it when dismissed", %{conn: conn} do
+      {:ok, view, _} = live_with_sandbox(conn, "/skills/metadata?tab=categories")
+
+      refute has_element?(view, "form[phx-submit='create-category']")
+      view |> element("#add-skill-category") |> render_click()
+      assert has_element?(view, "dialog#skill-category-modal #new-skill-category")
+
+      view |> form("#new-skill-category-form", %{"category" => "  "}) |> render_submit()
+      assert has_element?(view, "#skill-category-modal", "Name is required")
+
+      view |> element("#cancel-skill-category") |> render_click()
+      refute has_element?(view, "#skill-category-modal")
+
+      view |> element("#add-skill-category") |> render_click()
+      refute has_element?(view, "#skill-category-modal", "Name is required")
+
+      html =
+        view
+        |> form("#new-skill-category-form", %{"category" => "New category example"})
+        |> render_submit()
+
+      refute has_element?(view, "#skill-category-modal")
+      assert html =~ "will appear when assigned to skills"
     end
   end
 
@@ -172,6 +466,199 @@ defmodule Backplane.Admin.SkillLiveTest do
 
       assert html =~ "Upstream Sources"
     end
+
+    test "sync all repairs tags and attempts every source even after leaving the page", %{
+      conn: conn
+    } do
+      {failed, stale_skill} =
+        create_upstream_with_skill("a-failing", %{sync_tags: ["failed-tag"]})
+
+      assert {:ok, working} =
+               SkillSources.create(%{
+                 name: "z-working",
+                 url: "https://github.com/example/working",
+                 sync_tags: ["working-tag"]
+               })
+
+      previous_adapter = Application.get_env(:backplane_skills, :github_http_adapter)
+      Application.put_env(:backplane_skills, :github_http_adapter, {HTTP.Test, __MODULE__})
+      HTTP.Test.verify_on_exit!()
+
+      on_exit(fn ->
+        if previous_adapter do
+          Application.put_env(:backplane_skills, :github_http_adapter, previous_adapter)
+        else
+          Application.delete_env(:backplane_skills, :github_http_adapter)
+        end
+      end)
+
+      test = self()
+      sha = String.duplicate("a", 40)
+
+      documents =
+        Map.new(
+          ~w(working-one working-two),
+          &{&1, "---\nname: #{&1}\ndescription: Sync fixture\n---\n\nBody"}
+        )
+
+      HTTP.Test.stub(__MODULE__, fn request ->
+        case URI.parse(to_string(request.url)).path do
+          "/repos/example/a-failing/commits/main" ->
+            send(test, {:upstream_request_started, self()})
+
+            receive do
+              :finish_upstream_request -> HTTP.Test.response(404, "Unavailable")
+            after
+              5_000 -> raise "Timed out waiting to release the upstream fixture"
+            end
+
+          "/repos/example/working/commits/main" ->
+            HTTP.Test.json(%{"sha" => sha})
+
+          "/repos/example/working/git/trees/" <> ^sha ->
+            tree =
+              for {slug, document} <- documents do
+                %{
+                  "path" => "skills/#{slug}/SKILL.md",
+                  "type" => "blob",
+                  "mode" => "100644",
+                  "size" => byte_size(document)
+                }
+              end
+
+            HTTP.Test.json(%{"tree" => tree, "truncated" => false})
+
+          path ->
+            slug = path |> Path.dirname() |> Path.basename()
+            HTTP.Test.response(200, Map.fetch!(documents, slug))
+        end
+      end)
+
+      {:ok, view, _html} = live(conn, "/skills/upstream")
+      :ok = HTTP.Test.allow(__MODULE__, test, view.pid)
+      render_click(element(view, "#select-source-#{failed.id}"))
+      render_click(element(view, "[phx-click='sync-all']"))
+      assert_receive {:upstream_request_started, request_process}, 1_000
+      assert has_element?(view, "[phx-click='sync-all'][disabled]")
+
+      [worker] = Task.Supervisor.children(Backplane.Skills.SyncSupervisor)
+      :ok = HTTP.Test.allow(__MODULE__, test, worker)
+      ref = Process.monitor(worker)
+      :ok = GenServer.stop(view.pid)
+      send(request_process, :finish_upstream_request)
+
+      assert_receive {:DOWN, ^ref, :process, ^worker, :normal}, 5_000
+      assert {:ok, %{last_sync_status: "failed"}} = SkillSources.get(failed.id)
+      assert {:ok, %{tags: ["failed-tag"]}} = Skills.get(stale_skill.id)
+
+      assert {:ok, %{last_sync_status: "success", sync_metadata: %{"last_synced_count" => 2}}} =
+               SkillSources.get(working.id)
+
+      for slug <- Map.keys(documents) do
+        assert {:ok, %{tags: ["working-tag"], publication_status: "ready"}} =
+                 Skills.get("github/#{slug}")
+      end
+    end
+
+    test "an upstream is configured without a per-skill selector", %{conn: conn} do
+      assert {:ok, source} =
+               SkillSources.create(%{
+                 name: "Example upstream",
+                 url: "https://github.com/example/skills"
+               })
+
+      {:ok, list, html} = live(conn, "/skills/upstream")
+      assert has_element?(list, "#sync-skill-upstream-#{source.id}")
+      refute html =~ "Selected skills"
+
+      {:ok, edit, html} = live(conn, "/skills/upstream/#{source.id}/edit")
+      assert has_element?(edit, "#edit-skill-source-form")
+      refute has_element?(edit, "[phx-click='refresh-remote']")
+      refute html =~ "Skills to Sync"
+
+      edit
+      |> form("#edit-skill-source-form",
+        skill_source: %{sync_tags_input: "mobile", category: "Testing"}
+      )
+      |> render_submit()
+
+      assert_redirect(edit, "/skills/upstream")
+      assert {:ok, %{sync_tags: ["mobile"], category: "Testing"}} = SkillSources.get(source.id)
+    end
+
+    test "bulk category and deletion apply to selected sources and their managed skills", %{
+      conn: conn
+    } do
+      {first, first_skill} = create_upstream_with_skill("first")
+      {second, second_skill} = create_upstream_with_skill("second")
+      {third, third_skill} = create_upstream_with_skill("third")
+
+      {:ok, view, _html} = live(conn, "/skills/upstream")
+      refute has_element?(view, "#delete-selected-sources")
+      render_click(element(view, "#select-all-upstreams"))
+      assert has_element?(view, "#select-source-#{third.id}[checked]")
+      render_click(element(view, "#select-source-#{third.id}"))
+      render_click(element(view, "#set-selected-source-category"))
+      assert has_element?(view, "#upstream-category-modal")
+
+      view
+      |> form("#upstream-category-form", %{"category" => "Browser Tools"})
+      |> render_submit()
+
+      refute has_element?(view, "#upstream-category-modal")
+      assert {:ok, %{category: "Browser Tools"}} = SkillSources.get(first.id)
+      assert {:ok, %{category: "Browser Tools"}} = SkillSources.get(second.id)
+      assert {:ok, %{category: "Browser Tools"}} = Skills.get(first_skill.id)
+      assert {:ok, %{category: "Browser Tools"}} = Skills.get(second_skill.id)
+      assert {:ok, %{category: nil}} = Skills.get(third_skill.id)
+
+      assert has_element?(view, "#select-source-#{first.id}[checked]")
+      assert has_element?(view, "#select-source-#{second.id}[checked]")
+      assert has_element?(view, "#delete-selected-sources[command='show-modal']:not([phx-click])")
+      assert {:ok, _} = SkillSources.get(first.id)
+
+      render_click(
+        element(view, "#delete-selected-sources-confirm[phx-click='bulk-delete-sources']")
+      )
+
+      assert {:error, :not_found} = SkillSources.get(first.id)
+      assert {:error, :not_found} = SkillSources.get(second.id)
+      assert {:error, :not_found} = Skills.get(first_skill.id)
+      assert {:error, :not_found} = Skills.get(second_skill.id)
+      assert {:ok, _} = SkillSources.get(third.id)
+      assert {:ok, _} = Skills.get(third_skill.id)
+    end
+
+    test "upstream skills are viewable without bulk mutation controls", %{conn: conn} do
+      {_source, skill} = create_upstream_with_skill("readonly")
+      {:ok, view, _html} = live(conn, "/skills/browse?source_kind=github")
+
+      assert has_element?(view, "a[id='view-skill-#{skill.id}']")
+      refute has_element?(view, "[phx-click='toggle-select'][phx-value-id='#{skill.id}']")
+      assert has_element?(view, "[phx-click='toggle-select-all'][disabled]")
+      render_click(view, "toggle-select", %{"id" => skill.id})
+      refute has_element?(view, "#delete-selected-skills")
+    end
+  end
+
+  defp create_upstream_with_skill(slug, attrs \\ %{}) do
+    assert {:ok, source} =
+             SkillSources.create(
+               Map.merge(%{name: slug, url: "https://github.com/example/#{slug}"}, attrs)
+             )
+
+    skill =
+      Repo.insert!(%Skill{
+        id: "github/#{slug}",
+        name: slug,
+        slug: slug,
+        content: "Body",
+        source_kind: "github",
+        source_uri: source.url,
+        meta: %{"github_source_id" => source.id}
+      })
+
+    {source, skill}
   end
 
   describe "Draft page" do

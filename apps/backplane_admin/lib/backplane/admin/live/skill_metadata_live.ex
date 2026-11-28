@@ -1,7 +1,7 @@
 defmodule Backplane.Admin.SkillMetadataLive do
   @moduledoc """
   Manage skill metadata: tags and categories as first-class entities.
-  Supports rename and delete operations across all skills.
+  Supports rename and delete operations for locally managed skills.
   """
 
   use Backplane.Admin, :live_view
@@ -14,19 +14,30 @@ defmodule Backplane.Admin.SkillMetadataLive do
      assign(socket,
        current_path: "/skills/metadata",
        loading: true,
+       active_tab: "tags",
        tags: [],
        categories: [],
        editing_tag: nil,
        editing_category: nil,
        new_tag_name: "",
        new_category_name: "",
-       new_category: ""
+       category_form: nil
      )}
   end
 
   @impl true
-  def handle_params(_params, _uri, socket) do
-    {:noreply, load_metadata(socket)}
+  def handle_params(params, _uri, socket) do
+    active_tab = if params["tab"] == "categories", do: "categories", else: "tags"
+
+    {:noreply,
+     socket
+     |> assign(
+       active_tab: active_tab,
+       editing_tag: nil,
+       editing_category: nil,
+       category_form: nil
+     )
+     |> load_metadata()}
   end
 
   @impl true
@@ -49,7 +60,10 @@ defmodule Backplane.Admin.SkillMetadataLive do
 
       {:noreply,
        socket
-       |> put_flash(:info, dgettext("admin", "Renamed tag '%{old}' → '%{new}'", old: old_tag, new: new_name))
+       |> put_flash(
+         :info,
+         dgettext("admin", "Renamed tag '%{old}' → '%{new}'", old: old_tag, new: new_name)
+       )
        |> assign(editing_tag: nil, new_tag_name: "")
        |> load_metadata()}
     else
@@ -64,7 +78,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
 
     {:noreply,
      socket
-     |> put_flash(:info, dgettext("admin", "Removed tag '%{tag}' from all skills", tag: tag))
+     |> put_flash(:info, dgettext("admin", "Removed tag '%{tag}' from local skills", tag: tag))
      |> load_metadata()}
   end
 
@@ -86,7 +100,10 @@ defmodule Backplane.Admin.SkillMetadataLive do
 
       {:noreply,
        socket
-       |> put_flash(:info, dgettext("admin", "Renamed category '%{old}' → '%{new}'", old: old_cat, new: new_name))
+       |> put_flash(
+         :info,
+         dgettext("admin", "Renamed category '%{old}' → '%{new}'", old: old_cat, new: new_name)
+       )
        |> assign(editing_category: nil, new_category_name: "")
        |> load_metadata()}
     else
@@ -100,22 +117,43 @@ defmodule Backplane.Admin.SkillMetadataLive do
 
     {:noreply,
      socket
-     |> put_flash(:info, dgettext("admin", "Removed category '%{category}' from all skills", category: category))
+     |> put_flash(
+       :info,
+       dgettext("admin", "Removed category '%{category}' from local skills", category: category)
+     )
      |> load_metadata()}
   end
 
-  def handle_event("create-category", %{"category" => category}, socket) do
-    # Categories are created implicitly by assigning them to skills.
-    # This is a no-op placeholder if the user enters a category name here.
-    category = String.trim(category)
+  def handle_event("add-category", _params, socket) do
+    {:noreply, assign(socket, category_form: to_form(%{"category" => ""}))}
+  end
 
-    if category != "" do
-      {:noreply,
-       socket
-       |> put_flash(:info, dgettext("admin", "Category '%{category}' will appear when assigned to skills", category: category))
-       |> assign(new_category: "")}
-    else
-      {:noreply, socket}
+  def handle_event("cancel", _params, socket) do
+    {:noreply, assign(socket, category_form: nil)}
+  end
+
+  def handle_event("create-category", %{"category" => category}, socket) do
+    # Categories appear in Metadata once they are assigned to skills.
+    case String.trim(category) do
+      "" ->
+        form =
+          to_form(%{"category" => category},
+            errors: [category: {dgettext("errors", "Name is required"), []}],
+            action: :validate
+          )
+
+        {:noreply, assign(socket, category_form: form)}
+
+      name ->
+        {:noreply,
+         socket
+         |> put_flash(
+           :info,
+           dgettext("admin", "Category '%{category}' will appear when assigned to skills",
+             category: name
+           )
+         )
+         |> assign(category_form: nil)}
     end
   end
 
@@ -143,253 +181,291 @@ defmodule Backplane.Admin.SkillMetadataLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div>
-      <div class="mb-6">
-        <h1 class="text-2xl font-bold">{dgettext("navigation", "Metadata")}</h1>
-        <p class="text-sm text-on-surface-variant mt-1">
-          {dgettext("admin", "Manage tags and categories used across all skills.")}
-        </p>
+    <div class="space-y-6">
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 class="text-2xl font-bold">{dgettext("navigation", "Metadata")}</h1>
+          <p class="text-sm text-on-surface-variant mt-1">
+            {dgettext("admin", "Manage tags and categories used across all skills.")}
+          </p>
+        </div>
+        <.dm_btn
+          :if={@active_tab == "categories"}
+          id="add-skill-category"
+          type="button"
+          variant="primary"
+          aria-haspopup="dialog"
+          phx-click={JS.push("add-category") |> JS.push_focus()}
+        >
+          {dgettext("admin", "Add category")}
+        </.dm_btn>
       </div>
 
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <%!-- Tags section --%>
-        <.dm_card variant="bordered">
-          <:title>
-            <div class="flex items-center gap-2">
-              <span>{dgettext("admin", "Tags")}</span>
-              <.dm_badge variant="neutral" size="sm">{length(@tags)}</.dm_badge>
-            </div>
-          </:title>
+      <.dm_tab id="skill-metadata-tabs" active_tab_name={@active_tab} variant="lifted" content_class="pt-4">
+        <:tab name="tags" class="gap-2" phx_click={JS.patch(~p"/skills/metadata")}>
+          {dgettext("admin", "Tags")}
+          <.dm_badge variant="neutral" size="sm">{length(@tags)}</.dm_badge>
+        </:tab>
+        <:tab name="categories" class="gap-2" phx_click={JS.patch(~p"/skills/metadata?tab=categories")}>
+          {dgettext("admin", "Categories")}
+          <.dm_badge variant="neutral" size="sm">{length(@categories)}</.dm_badge>
+        </:tab>
+        <:tab_content name="tags">
+          <.tags_table tags={@tags} editing_tag={@editing_tag} new_tag_name={@new_tag_name} />
+        </:tab_content>
+        <:tab_content name="categories">
+          <.categories_table
+            categories={@categories}
+            editing_category={@editing_category}
+            new_category_name={@new_category_name}
+          />
+        </:tab_content>
+      </.dm_tab>
 
-          <div :if={@tags == []} class="text-on-surface-variant text-sm py-4">
-            {dgettext("admin", "No tags defined yet.")}
+      <.dm_modal
+        :if={@category_form}
+        id="skill-category-modal"
+        size="sm"
+        phx-hook="OpenAIServiceModal"
+        phx-remove={JS.dispatch("click", to: "#skill-category-modal .dialog-close") |> JS.pop_focus()}
+        close_label={dgettext("common", "Close")}
+      >
+        <:title>{dgettext("admin", "New Category")}</:title>
+        <:body>
+          <.form for={@category_form} id="new-skill-category-form" phx-submit="create-category">
+            <.dm_input
+              id="new-skill-category"
+              field={@category_form[:category]}
+              label={dgettext("common", "Name")}
+              helper={dgettext("admin", "A category appears in the table when assigned to a skill.")}
+              autofocus
+              required
+            />
+          </.form>
+        </:body>
+        <:footer>
+          <.dm_btn id="cancel-skill-category" type="button" variant="ghost" phx-click="cancel">
+            {dgettext("common", "Cancel")}
+          </.dm_btn>
+          <.dm_btn
+            type="submit"
+            form="new-skill-category-form"
+            variant="primary"
+            phx-disable-with={dgettext("admin", "Saving...")}
+          >
+            {dgettext("common", "Save")}
+          </.dm_btn>
+        </:footer>
+      </.dm_modal>
+    </div>
+    """
+  end
+
+  defp tags_table(assigns) do
+    ~H"""
+    <div class="overflow-x-auto">
+      <.dm_table id="skill-tags-table" data={@tags} hover zebra>
+        <:col :let={tag_info} label={dgettext("admin", "Tag")}>
+          <span :if={@editing_tag != tag_info.tag} class="font-medium wrap-anywhere">{tag_info.tag}</span>
+          <.form
+            :if={@editing_tag == tag_info.tag}
+            for={%{}}
+            id={metadata_row_id("tag", tag_info.tag) <> "-form"}
+            phx-submit="rename-tag"
+          >
+            <input
+              type="text"
+              name="new_name"
+              aria-label={dgettext("common", "Name")}
+              value={@new_tag_name}
+              class="input input-bordered input-sm w-full"
+              autofocus
+            />
+          </.form>
+        </:col>
+        <:col :let={tag_info} label={dgettext("admin", "Skills")}>
+          {tag_info.count}
+        </:col>
+        <:col :let={tag_info} label={dgettext("common", "Actions")} class="w-px">
+          <% row_id = metadata_row_id("tag", tag_info.tag) %>
+          <div :if={@editing_tag == tag_info.tag} class="flex gap-1">
+            <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-save"} content={dgettext("common", "Save")} position="bottom">
+              <.dm_btn {tooltip_attrs}
+                id={row_id <> "-save"}
+                type="submit"
+                form={row_id <> "-form"}
+                size="xs"
+                variant="primary"
+                shape="circle"
+                aria-label={dgettext("admin", "Save %{name} tag name", name: tag_info.tag)}
+              >
+                <.dm_mdi name="check" class="w-4 h-4" />
+              </.dm_btn>
+            </.dm_tooltip>
+            <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-cancel"} content={dgettext("common", "Cancel")} position="bottom">
+              <.dm_btn {tooltip_attrs}
+                id={row_id <> "-cancel"}
+                type="button"
+                size="xs"
+                shape="circle"
+                aria-label={dgettext("admin", "Cancel renaming %{name} tag", name: tag_info.tag)}
+                phx-click="cancel-edit-tag"
+              >
+                <.dm_mdi name="close" class="w-4 h-4" />
+              </.dm_btn>
+            </.dm_tooltip>
           </div>
-
-          <div :if={@tags != []} class="divide-y divide-outline-variant/40">
-            <div :for={tag_info <- @tags} class="flex items-center justify-between py-2">
-              <div :if={@editing_tag != tag_info.tag} class="flex items-center gap-2">
-                <.dm_badge variant="ghost" size="sm">{tag_info.tag}</.dm_badge>
-                <span class="text-xs text-on-surface-variant">
-                  {dngettext("admin", "used by %{count} skill", "used by %{count} skills", tag_info.count)}
-                </span>
-              </div>
-
-              <div :if={@editing_tag == tag_info.tag} class="flex-1">
-                <.form
-                  for={%{}}
-                  as={:rename}
-                  phx-submit="rename-tag"
-                  class="flex items-center gap-2"
-                >
-                  <input
-                    type="text"
-                    name="new_name"
-                    value={@new_tag_name}
-                    class="input input-bordered input-sm flex-1"
-                    autofocus
-                  />
-                  <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Save")} position="bottom">
-                    <.dm_btn {tooltip_attrs}
-                      type="submit"
-                      size="xs"
-                      variant="primary"
-                      shape="circle"
-                      aria-label={dgettext("admin", "Save %{name} tag name", name: tag_info.tag)}
-                    >
-                      <.dm_mdi name="check" class="w-4 h-4" />
-                    </.dm_btn>
-                  </.dm_tooltip>
-                  <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Cancel")} position="bottom">
-                    <.dm_btn {tooltip_attrs}
-                      type="button"
-                      size="xs"
-                      shape="circle"
-                      aria-label={dgettext("admin", "Cancel renaming %{name} tag", name: tag_info.tag)}
-                      phx-click="cancel-edit-tag"
-                    >
-                      <.dm_mdi name="close" class="w-4 h-4" />
-                    </.dm_btn>
-                  </.dm_tooltip>
-                </.form>
-              </div>
-
-              <div :if={@editing_tag != tag_info.tag} class="flex gap-1">
-                <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Rename")} position="bottom">
-                  <.dm_btn {tooltip_attrs}
-                    type="button"
-                    size="xs"
-                    shape="circle"
-                    variant="outline"
-                    aria-label={dgettext("admin", "Rename %{name} tag", name: tag_info.tag)}
-                    phx-click="edit-tag"
-                    phx-value-tag={tag_info.tag}
-                  >
-                    <.dm_mdi name="pencil" class="w-4 h-4" />
-                  </.dm_btn>
-                </.dm_tooltip>
-                <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Delete")} position="bottom">
-                  <.dm_btn {tooltip_attrs}
-                    type="button"
-                    size="xs"
-                    shape="circle"
-                    variant="error"
-                    aria-label={dgettext("admin", "Delete %{name} tag", name: tag_info.tag)}
-                    data-confirm={
-                      dngettext(
-                        "admin",
-                        "Remove tag '%{tag}' from %{count} skill?",
-                        "Remove tag '%{tag}' from all %{count} skills?",
-                        tag_info.count,
-                        tag: tag_info.tag
-                      )
-                    }
-                    phx-click="delete-tag"
-                    phx-value-tag={tag_info.tag}
-                  >
-                    <.dm_mdi name="delete" class="w-4 h-4" />
-                  </.dm_btn>
-                </.dm_tooltip>
-              </div>
-            </div>
+          <div :if={tag_info.editable? && @editing_tag != tag_info.tag} class="flex gap-1">
+            <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-rename"} content={dgettext("common", "Rename")} position="bottom">
+              <.dm_btn {tooltip_attrs}
+                id={row_id <> "-rename"}
+                type="button"
+                size="xs"
+                shape="circle"
+                variant="outline"
+                aria-label={dgettext("admin", "Rename %{name} tag", name: tag_info.tag)}
+                phx-click="edit-tag"
+                phx-value-tag={tag_info.tag}
+              >
+                <.dm_mdi name="pencil" class="w-4 h-4" />
+              </.dm_btn>
+            </.dm_tooltip>
+            <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-delete"} content={dgettext("common", "Delete")} position="bottom">
+              <.dm_btn {tooltip_attrs}
+                id={row_id <> "-delete"}
+                type="button"
+                size="xs"
+                shape="circle"
+                variant="error"
+                aria-label={dgettext("admin", "Delete %{name} tag", name: tag_info.tag)}
+                data-confirm={
+                  dngettext(
+                    "admin",
+                    "Remove tag '%{tag}' from %{count} skill?",
+                    "Remove tag '%{tag}' from all %{count} skills?",
+                    tag_info.count,
+                    tag: tag_info.tag
+                  )
+                }
+                phx-click="delete-tag"
+                phx-value-tag={tag_info.tag}
+              >
+                <.dm_mdi name="delete" class="w-4 h-4" />
+              </.dm_btn>
+            </.dm_tooltip>
           </div>
-        </.dm_card>
-
-        <%!-- Categories section --%>
-        <.dm_card variant="bordered">
-          <:title>
-            <div class="flex items-center gap-2">
-              <span>{dgettext("admin", "Categories")}</span>
-              <.dm_badge variant="neutral" size="sm">{length(@categories)}</.dm_badge>
-            </div>
-          </:title>
-
-          <div :if={@categories == []} class="text-on-surface-variant text-sm py-4">
-            {dgettext("admin", "No categories defined yet. Assign a category to a skill to create one.")}
-          </div>
-
-          <div :if={@categories != []} class="divide-y divide-outline-variant/40">
-            <div :for={cat_info <- @categories} class="flex items-center justify-between py-2">
-              <div :if={@editing_category != cat_info.category} class="flex items-center gap-2">
-                <span class="text-sm font-medium">{cat_info.category}</span>
-                <span class="text-xs text-on-surface-variant">
-                  {dngettext("admin", "%{count} skill", "%{count} skills", cat_info.count)}
-                </span>
-              </div>
-
-              <div :if={@editing_category == cat_info.category} class="flex-1">
-                <.form
-                  for={%{}}
-                  as={:rename}
-                  phx-submit="rename-category"
-                  class="flex items-center gap-2"
-                >
-                  <input
-                    type="text"
-                    name="new_name"
-                    value={@new_category_name}
-                    class="input input-bordered input-sm flex-1"
-                    autofocus
-                  />
-                  <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Save")} position="bottom">
-                    <.dm_btn {tooltip_attrs}
-                      type="submit"
-                      size="xs"
-                      variant="primary"
-                      shape="circle"
-                      aria-label={dgettext("admin", "Save %{name} category name", name: cat_info.category)}
-                    >
-                      <.dm_mdi name="check" class="w-4 h-4" />
-                    </.dm_btn>
-                  </.dm_tooltip>
-                  <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Cancel")} position="bottom">
-                    <.dm_btn {tooltip_attrs}
-                      type="button"
-                      size="xs"
-                      shape="circle"
-                      aria-label={
-                        dgettext("admin", "Cancel renaming %{name} category", name: cat_info.category)
-                      }
-                      phx-click="cancel-edit-category"
-                    >
-                      <.dm_mdi name="close" class="w-4 h-4" />
-                    </.dm_btn>
-                  </.dm_tooltip>
-                </.form>
-              </div>
-
-              <div :if={@editing_category != cat_info.category} class="flex gap-1">
-                <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Rename")} position="bottom">
-                  <.dm_btn {tooltip_attrs}
-                    type="button"
-                    size="xs"
-                    shape="circle"
-                    variant="outline"
-                    aria-label={dgettext("admin", "Rename %{name} category", name: cat_info.category)}
-                    phx-click="edit-category"
-                    phx-value-category={cat_info.category}
-                  >
-                    <.dm_mdi name="pencil" class="w-4 h-4" />
-                  </.dm_btn>
-                </.dm_tooltip>
-                <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Delete")} position="bottom">
-                  <.dm_btn {tooltip_attrs}
-                    type="button"
-                    size="xs"
-                    shape="circle"
-                    variant="error"
-                    aria-label={dgettext("admin", "Delete %{name} category", name: cat_info.category)}
-                    data-confirm={
-                      dngettext(
-                        "admin",
-                        "Remove category '%{category}' from %{count} skill?",
-                        "Remove category '%{category}' from all %{count} skills?",
-                        cat_info.count,
-                        category: cat_info.category
-                      )
-                    }
-                    phx-click="delete-category"
-                    phx-value-category={cat_info.category}
-                  >
-                    <.dm_mdi name="delete" class="w-4 h-4" />
-                  </.dm_btn>
-                </.dm_tooltip>
-              </div>
-            </div>
-          </div>
-
-          <div class="mt-4 border-t border-outline-variant pt-3">
-            <.form
-              for={%{}}
-              as={:new_cat}
-              phx-submit="create-category"
-              class="flex items-end gap-2"
-            >
-              <div class="flex-1">
-                <label class="block text-xs font-medium mb-1">{dgettext("admin", "New Category")}</label>
-                <input
-                  type="text"
-                  name="category"
-                  value={@new_category}
-                  placeholder={dgettext("admin", "Enter category name")}
-                  class="input input-bordered input-sm w-full"
-                />
-              </div>
-              <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Add")} position="bottom">
-                <.dm_btn {tooltip_attrs}
-                  type="submit"
-                  size="sm"
-                  variant="primary"
-                  shape="circle"
-                  aria-label={dgettext("admin", "Add category")}
-                >
-                  <.dm_mdi name="plus" class="w-4 h-4" />
-                </.dm_btn>
-              </.dm_tooltip>
-            </.form>
-          </div>
-        </.dm_card>
+        </:col>
+      </.dm_table>
+      <div :if={@tags == []} class="text-on-surface-variant text-sm px-4 py-3">
+        {dgettext("admin", "No tags defined yet.")}
       </div>
     </div>
     """
   end
+
+  defp categories_table(assigns) do
+    ~H"""
+    <div class="overflow-x-auto">
+      <.dm_table id="skill-categories-table" data={@categories} hover zebra>
+        <:col :let={cat_info} label={dgettext("admin", "Category")}>
+          <span :if={@editing_category != cat_info.category} class="font-medium wrap-anywhere">{cat_info.category}</span>
+          <.form
+            :if={@editing_category == cat_info.category}
+            for={%{}}
+            id={metadata_row_id("category", cat_info.category) <> "-form"}
+            phx-submit="rename-category"
+          >
+            <input
+              type="text"
+              name="new_name"
+              aria-label={dgettext("common", "Name")}
+              value={@new_category_name}
+              class="input input-bordered input-sm w-full"
+              autofocus
+            />
+          </.form>
+        </:col>
+        <:col :let={cat_info} label={dgettext("admin", "Skills")}>
+          {cat_info.count}
+        </:col>
+        <:col :let={cat_info} label={dgettext("common", "Actions")} class="w-px">
+          <% row_id = metadata_row_id("category", cat_info.category) %>
+          <div :if={@editing_category == cat_info.category} class="flex gap-1">
+            <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-save"} content={dgettext("common", "Save")} position="bottom">
+              <.dm_btn {tooltip_attrs}
+                id={row_id <> "-save"}
+                type="submit"
+                form={row_id <> "-form"}
+                size="xs"
+                variant="primary"
+                shape="circle"
+                aria-label={dgettext("admin", "Save %{name} category name", name: cat_info.category)}
+              >
+                <.dm_mdi name="check" class="w-4 h-4" />
+              </.dm_btn>
+            </.dm_tooltip>
+            <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-cancel"} content={dgettext("common", "Cancel")} position="bottom">
+              <.dm_btn {tooltip_attrs}
+                id={row_id <> "-cancel"}
+                type="button"
+                size="xs"
+                shape="circle"
+                aria-label={
+                  dgettext("admin", "Cancel renaming %{name} category", name: cat_info.category)
+                }
+                phx-click="cancel-edit-category"
+              >
+                <.dm_mdi name="close" class="w-4 h-4" />
+              </.dm_btn>
+            </.dm_tooltip>
+          </div>
+          <div :if={cat_info.editable? && @editing_category != cat_info.category} class="flex gap-1">
+            <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-rename"} content={dgettext("common", "Rename")} position="bottom">
+              <.dm_btn {tooltip_attrs}
+                id={row_id <> "-rename"}
+                type="button"
+                size="xs"
+                shape="circle"
+                variant="outline"
+                aria-label={dgettext("admin", "Rename %{name} category", name: cat_info.category)}
+                phx-click="edit-category"
+                phx-value-category={cat_info.category}
+              >
+                <.dm_mdi name="pencil" class="w-4 h-4" />
+              </.dm_btn>
+            </.dm_tooltip>
+            <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-delete"} content={dgettext("common", "Delete")} position="bottom">
+              <.dm_btn {tooltip_attrs}
+                id={row_id <> "-delete"}
+                type="button"
+                size="xs"
+                shape="circle"
+                variant="error"
+                aria-label={dgettext("admin", "Delete %{name} category", name: cat_info.category)}
+                data-confirm={
+                  dngettext(
+                    "admin",
+                    "Remove category '%{category}' from %{count} skill?",
+                    "Remove category '%{category}' from all %{count} skills?",
+                    cat_info.count,
+                    category: cat_info.category
+                  )
+                }
+                phx-click="delete-category"
+                phx-value-category={cat_info.category}
+              >
+                <.dm_mdi name="delete" class="w-4 h-4" />
+              </.dm_btn>
+            </.dm_tooltip>
+          </div>
+        </:col>
+      </.dm_table>
+      <div :if={@categories == []} class="text-on-surface-variant text-sm px-4 py-3">
+        {dgettext("admin", "No categories defined yet. Assign a category to a skill to create one.")}
+      </div>
+    </div>
+    """
+  end
+
+  defp metadata_row_id(kind, name), do: "skill-#{kind}-#{Base.url_encode64(name, padding: false)}"
 end

@@ -3,7 +3,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
   Manage upstream skill sync sources (e.g. GitHub repos).
   - Index: lists sources with [Sync] and [Edit] actions.
   - New: standalone page with creation form.
-  - Edit: full edit form, remote skill selector, sync tags, delete.
+  - Edit: source settings, sync tags, category, and delete.
   """
 
   use Backplane.Admin, :live_view
@@ -19,13 +19,12 @@ defmodule Backplane.Admin.SkillUpstreamLive do
        current_path: "/skills/upstream",
        loading: true,
        sources: [],
+       selected: MapSet.new(),
+       category_form: nil,
        form: nil,
        editing_source: nil,
-       remote_skills: [],
-       remote_loading: false,
-       remote_error: nil,
-       selected_skills: MapSet.new(),
        syncing_id: nil,
+       sync_task: nil,
        tag_input: "",
        show_import: false
      )
@@ -45,9 +44,6 @@ defmodule Backplane.Admin.SkillUpstreamLive do
          |> assign(
            form: nil,
            editing_source: nil,
-           remote_skills: [],
-           remote_loading: false,
-           remote_error: nil,
            current_path: "/skills/upstream"
          )
          |> load_sources()}
@@ -86,21 +82,14 @@ defmodule Backplane.Admin.SkillUpstreamLive do
         case SkillSources.get(params["id"]) do
           {:ok, source} ->
             changeset = SkillSource.changeset(source, %{})
-            selected = MapSet.new(source.selected_skills || [])
 
             {:noreply,
-             socket
-             |> assign(
+             assign(socket,
                editing_source: source,
                form: to_form(changeset, as: :skill_source),
-               selected_skills: selected,
                tag_input: Enum.join(source.sync_tags || [], ", "),
-               remote_skills: [],
-               remote_loading: true,
-               remote_error: nil,
                current_path: "/skills/upstream"
-             )
-             |> tap(fn _ -> send(self(), {:fetch_remote_for_edit, source}) end)}
+             )}
 
           {:error, :not_found} ->
             {:noreply,
@@ -115,7 +104,9 @@ defmodule Backplane.Admin.SkillUpstreamLive do
 
   @impl true
   def handle_event("save-source", %{"skill_source" => params}, socket) do
-    tags = parse_tags(socket.assigns.tag_input)
+    input = Map.get(params, "sync_tags_input", socket.assigns.tag_input)
+    socket = assign(socket, :tag_input, input)
+    tags = parse_tags(input)
     params = Map.put(params, "sync_tags", tags)
 
     case SkillSources.create(params) do
@@ -135,14 +126,10 @@ defmodule Backplane.Admin.SkillUpstreamLive do
   def handle_event("update-source", %{"skill_source" => params}, socket) do
     source = socket.assigns.editing_source
 
-    # Merge selected_skills and sync_tags from live assigns
-    selected = socket.assigns.selected_skills |> MapSet.to_list()
-    tags = parse_tags(socket.assigns.tag_input)
-
-    attrs =
-      params
-      |> Map.put("selected_skills", selected)
-      |> Map.put("sync_tags", tags)
+    input = Map.get(params, "sync_tags_input", socket.assigns.tag_input)
+    socket = assign(socket, :tag_input, input)
+    tags = parse_tags(input)
+    attrs = Map.put(params, "sync_tags", tags)
 
     case SkillSources.update(source, attrs) do
       {:ok, updated} ->
@@ -166,7 +153,11 @@ defmodule Backplane.Admin.SkillUpstreamLive do
       |> SkillSource.changeset(params)
       |> Map.put(:action, :validate)
 
-    {:noreply, assign(socket, form: to_form(changeset, as: :skill_source))}
+    {:noreply,
+     assign(socket,
+       form: to_form(changeset, as: :skill_source),
+       tag_input: Map.get(params, "sync_tags_input", socket.assigns.tag_input)
+     )}
   end
 
   def handle_event("delete-source", %{"id" => id}, socket) do
@@ -190,22 +181,82 @@ defmodule Backplane.Admin.SkillUpstreamLive do
     end
   end
 
-  def handle_event("sync-source", %{"id" => id}, socket) do
-    case SkillSources.get(id) do
-      {:ok, source} ->
-        socket = assign(socket, syncing_id: id)
-        send(self(), {:do_sync, source})
-        {:noreply, socket}
+  def handle_event("toggle-source", %{"id" => id}, socket) do
+    if Enum.any?(socket.assigns.sources, &(&1.id == id)) do
+      selected = socket.assigns.selected
 
-      {:error, :not_found} ->
-        {:noreply, put_flash(socket, :error, dgettext("errors", "Source not found"))}
+      selected =
+        if MapSet.member?(selected, id),
+          do: MapSet.delete(selected, id),
+          else: MapSet.put(selected, id)
+
+      {:noreply, assign(socket, selected: selected)}
+    else
+      {:noreply, socket}
     end
   end
 
+  def handle_event("toggle-all-sources", _params, socket) do
+    all = source_ids(socket.assigns.sources)
+    selected = if socket.assigns.selected == all, do: MapSet.new(), else: all
+    {:noreply, assign(socket, selected: selected)}
+  end
+
+  def handle_event("open-bulk-category", _params, socket) do
+    {:noreply, assign(socket, category_form: to_form(%{"category" => ""}))}
+  end
+
+  def handle_event("cancel", _params, socket) do
+    {:noreply, assign(socket, category_form: nil)}
+  end
+
+  def handle_event("bulk-set-category", %{"category" => category}, socket) do
+    sources = selected_sources(socket)
+
+    updated =
+      for source <- sources,
+          {:ok, saved} <- [SkillSources.update(source, %{category: category})] do
+        Backplane.Admin.Audit.record("skill_source.update", "skill_source", saved.id)
+        saved
+      end
+
+    {:noreply,
+     socket
+     |> assign(category_form: nil)
+     |> put_bulk_result(
+       sources,
+       updated,
+       dgettext("admin", "Updated category on %{count} source(s)", count: length(updated))
+     )
+     |> load_sources()}
+  end
+
+  def handle_event("bulk-delete-sources", _params, socket) do
+    sources = selected_sources(socket)
+
+    deleted =
+      for source <- sources, {:ok, removed} <- [SkillSources.delete(source)] do
+        Backplane.Admin.Audit.record("skill_source.delete", "skill_source", removed.id)
+        removed
+      end
+
+    {:noreply,
+     socket
+     |> assign(selected: MapSet.new())
+     |> put_bulk_result(
+       sources,
+       deleted,
+       dgettext("admin", "Deleted %{count} source(s)", count: length(deleted))
+     )
+     |> load_sources()}
+  end
+
+  def handle_event("sync-source", %{"id" => id}, socket) do
+    {:noreply, start_sync(socket, id)}
+  end
+
   def handle_event("sync-all", _params, socket) do
-    socket = assign(socket, syncing_id: :all)
-    send(self(), :do_sync_all)
-    {:noreply, socket}
+    {:noreply, start_sync(socket, :all)}
   end
 
   def handle_event("export-sources", _params, socket) do
@@ -220,7 +271,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
           branch: s.branch,
           path_prefix: s.path_prefix,
           enabled: s.enabled,
-          selected_skills: s.selected_skills,
+          category: s.category,
           sync_tags: s.sync_tags
         }
       end)
@@ -259,7 +310,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
               "branch" => entry["branch"] || "main",
               "path_prefix" => entry["path_prefix"] || "skills/",
               "enabled" => Map.get(entry, "enabled", true),
-              "selected_skills" => entry["selected_skills"] || [],
+              "category" => entry["category"],
               "sync_tags" => entry["sync_tags"] || []
             }
 
@@ -309,133 +360,139 @@ defmodule Backplane.Admin.SkillUpstreamLive do
     {:noreply, socket}
   end
 
-  def handle_event("toggle-skill", %{"slug" => slug}, socket) do
-    selected =
-      if MapSet.member?(socket.assigns.selected_skills, slug) do
-        MapSet.delete(socket.assigns.selected_skills, slug)
-      else
-        MapSet.put(socket.assigns.selected_skills, slug)
-      end
-
-    {:noreply, assign(socket, selected_skills: selected)}
-  end
-
-  def handle_event("select-all-skills", _params, socket) do
-    all = socket.assigns.remote_skills |> Enum.map(& &1[:slug]) |> MapSet.new()
-    {:noreply, assign(socket, selected_skills: all)}
-  end
-
-  def handle_event("clear-skills", _params, socket) do
-    {:noreply, assign(socket, selected_skills: MapSet.new())}
-  end
-
-  def handle_event("update-tags", %{"value" => value}, socket) do
-    {:noreply, assign(socket, tag_input: value)}
-  end
-
-  def handle_event("refresh-remote", _params, socket) do
-    source = socket.assigns.editing_source
-
-    if source do
-      socket = assign(socket, remote_loading: true, remote_error: nil)
-      send(self(), {:fetch_remote_for_edit, source})
-      {:noreply, socket}
-    else
-      {:noreply, socket}
-    end
-  end
-
   # ── Info handlers ───────────────────────────────────────────────────────────
 
   @impl true
-  def handle_info({:do_sync, source}, socket) do
-    case SkillSources.sync_from_source(source) do
-      {:ok, result} ->
-        Backplane.Admin.Audit.record("skill_source.sync", "skill_source", source.id)
+  def handle_info({:upstream_sync_progress, pid}, %{assigns: %{sync_task: {pid, _ref}}} = socket) do
+    {:noreply, load_sources(socket)}
+  end
 
-        {:noreply,
-         socket
-         |> put_flash(:info, dgettext("admin", "Synced %{count} skill(s)", count: result.synced))
-         |> assign(syncing_id: nil)
-         |> load_sources()}
+  def handle_info(
+        {:upstream_sync_finished, pid, result},
+        %{assigns: %{sync_task: {pid, ref}}} = socket
+      ) do
+    Process.demonitor(ref, [:flush])
+    {kind, message} = sync_flash(socket.assigns.syncing_id, result)
 
-      {:error, reason} ->
-        {:noreply,
-         socket
-         |> put_flash(
-           :error,
-           dgettext("errors", "Sync failed: %{reason}", reason: inspect(reason))
-         )
-         |> assign(syncing_id: nil)
-         |> load_sources()}
+    {:noreply, socket |> put_flash(kind, message) |> clear_sync() |> load_sources()}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, pid, _reason},
+        %{assigns: %{sync_task: {pid, ref}}} = socket
+      ) do
+    {:noreply,
+     socket
+     |> put_flash(:error, dgettext("errors", "Upstream sync stopped before completion."))
+     |> clear_sync()
+     |> load_sources()}
+  end
+
+  defp start_sync(%{assigns: %{sync_task: {_pid, _ref}}} = socket, _scope), do: socket
+
+  defp start_sync(socket, scope) do
+    listener = self()
+
+    case Task.Supervisor.start_child(Backplane.Skills.SyncSupervisor, fn ->
+           result = run_sync(scope, listener)
+           send(listener, {:upstream_sync_finished, self(), result})
+         end) do
+      {:ok, pid} ->
+        assign(socket, syncing_id: scope, sync_task: {pid, Process.monitor(pid)})
+
+      {:error, :max_children} ->
+        put_flash(socket, :error, dgettext("errors", "An upstream sync is already running."))
+
+      {:error, _reason} ->
+        put_flash(socket, :error, dgettext("errors", "Could not start upstream sync."))
     end
   end
 
-  def handle_info(:do_sync_all, socket) do
-    sources = socket.assigns.sources
-    results = Enum.map(sources, &SkillSources.sync_from_source/1)
+  defp clear_sync(socket), do: assign(socket, syncing_id: nil, sync_task: nil)
+
+  defp run_sync(:all, listener) do
+    results =
+      Enum.map(SkillSources.list(), fn source ->
+        result = SkillSources.sync_from_source(source)
+        send(listener, {:upstream_sync_progress, self()})
+        result
+      end)
 
     if Enum.any?(results, &match?({:ok, _}, &1)),
       do: Backplane.Admin.Audit.record("skill_source.sync_all", "skill_source")
 
-    total =
-      results
-      |> Enum.filter(&match?({:ok, _}, &1))
-      |> Enum.map(fn {:ok, r} -> r.synced end)
-      |> Enum.sum()
-
-    errors = Enum.count(results, &match?({:error, _}, &1))
-
-    msg =
-      if errors > 0,
-        do:
-          dgettext(
-            "admin",
-            "Synced %{total} skill(s) from %{sources} source(s), %{errors} failed",
-            total: total,
-            sources: length(sources),
-            errors: errors
-          ),
-        else:
-          dgettext("admin", "Synced %{total} skill(s) from %{sources} source(s)",
-            total: total,
-            sources: length(sources)
-          )
-
-    flash = if errors > 0, do: :error, else: :info
-
-    {:noreply,
-     socket
-     |> put_flash(flash, msg)
-     |> assign(syncing_id: nil)
-     |> load_sources()}
+    results
   end
 
-  def handle_info({:fetch_remote_for_edit, source}, socket) do
-    case SkillSources.list_remote_skills(source) do
-      {:ok, skills} ->
-        {:noreply,
-         assign(socket,
-           remote_skills: skills,
-           remote_loading: false,
-           remote_error: nil
-         )}
-
-      {:error, reason} ->
-        {:noreply,
-         assign(socket,
-           remote_skills: [],
-           remote_loading: false,
-           remote_error: inspect(reason)
-         )}
+  defp run_sync(id, _listener) do
+    with {:ok, source} <- SkillSources.get(id),
+         {:ok, _} = result <- SkillSources.sync_from_source(source) do
+      Backplane.Admin.Audit.record("skill_source.sync", "skill_source", source.id)
+      result
     end
+  end
+
+  defp sync_flash(:all, results) do
+    total = Enum.sum(for {:ok, result} <- results, do: result.synced)
+    errors = Enum.count(results, &(not match?({:ok, %{errors: []}}, &1)))
+
+    if errors == 0 do
+      {:info,
+       dgettext("admin", "Synced %{total} skill(s) from %{sources} source(s)",
+         total: total,
+         sources: length(results)
+       )}
+    else
+      {:error,
+       dgettext("admin", "Synced %{total} skill(s) from %{sources} source(s), %{errors} failed",
+         total: total,
+         sources: length(results),
+         errors: errors
+       )}
+    end
+  end
+
+  defp sync_flash(_id, {:ok, %{errors: [], synced: count}}) do
+    {:info, dgettext("admin", "Synced %{count} skill(s)", count: count)}
+  end
+
+  defp sync_flash(_id, {:ok, %{errors: errors, synced: count}}) do
+    {:error,
+     dgettext("admin", "Synced %{count} skill(s), %{failed} failed",
+       count: count,
+       failed: length(errors)
+     )}
+  end
+
+  defp sync_flash(_id, {:error, reason}) do
+    {:error, dgettext("errors", "Sync failed: %{reason}", reason: inspect(reason))}
   end
 
   # ── Private ─────────────────────────────────────────────────────────────────
 
   defp load_sources(socket) do
     sources = safe_call(fn -> SkillSources.list() end, [])
-    assign(socket, sources: sources, loading: false)
+    selected = MapSet.intersection(socket.assigns.selected, source_ids(sources))
+    assign(socket, sources: sources, selected: selected, loading: false)
+  end
+
+  defp source_ids(sources), do: MapSet.new(sources, & &1.id)
+
+  defp selected_sources(socket),
+    do: Enum.filter(socket.assigns.sources, &MapSet.member?(socket.assigns.selected, &1.id))
+
+  defp put_bulk_result(socket, sources, completed, message) do
+    failed = length(sources) - length(completed)
+
+    if failed == 0 do
+      put_flash(socket, :info, message)
+    else
+      put_flash(
+        socket,
+        :error,
+        dgettext("admin", "%{result}. %{count} source(s) failed.", result: message, count: failed)
+      )
+    end
   end
 
   defp safe_call(fun, default) do
@@ -494,9 +551,9 @@ defmodule Backplane.Admin.SkillUpstreamLive do
 
   defp render_index(assigns) do
     ~H"""
-    <div class="mb-6 flex items-center justify-between">
+    <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-2xl font-bold">{dgettext("admin", "Upstream Sources")}</h1>
+        <h1 id="skill-upstream-heading" class="text-2xl font-bold">{dgettext("admin", "Upstream Sources")}</h1>
         <p class="text-sm text-on-surface-variant mt-1">
           {dgettext("admin", "Configure GitHub repositories to sync skills from.")}
         </p>
@@ -528,7 +585,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             shape="circle"
             aria-label={dgettext("admin", "Sync all skill sources")}
             phx-click="sync-all"
-            disabled={@syncing_id == :all}
+            disabled={@syncing_id != nil}
           >
             <.dm_mdi name="sync" class={["w-5 h-5", @syncing_id == :all && "animate-spin"]} />
           </.dm_btn>
@@ -579,82 +636,169 @@ defmodule Backplane.Admin.SkillUpstreamLive do
       {dgettext("admin", "No upstream sources configured yet.")}
     </div>
 
-    <div :if={@sources != []} class="space-y-4">
-      <.dm_card :for={source <- @sources} variant="bordered">
-        <:title>
-          <div class="flex w-full items-center justify-between gap-4">
-            <div class="flex items-center gap-3">
-              <span class="font-medium">{source.name}</span>
-              <.dm_badge variant="ghost" size="sm">{source.source_type}</.dm_badge>
-              <.dm_badge
-                :if={source.last_sync_status}
-                variant={status_variant(source.last_sync_status)}
-                size="sm"
-              >
-                {source.last_sync_status}
-              </.dm_badge>
-            </div>
-            <div class="flex items-center gap-1">
-              <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Edit")} position="bottom">
-                <.dm_btn {tooltip_attrs}
-                  navigate={~p"/skills/upstream/#{source.id}/edit"}
-                  size="xs"
-                  shape="circle"
-                  variant="outline"
-                  aria-label={dgettext("admin", "Edit %{name} source", name: source.name)}
-                >
-                  <.dm_mdi name="pencil" class="w-4 h-4" />
-                </.dm_btn>
-              </.dm_tooltip>
-              <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Sync")} position="bottom">
-                <.dm_btn {tooltip_attrs}
-                  size="xs"
-                  shape="circle"
-                  variant="primary"
-                  aria-label={dgettext("admin", "Sync %{name} source", name: source.name)}
-                  phx-click="sync-source"
-                  phx-value-id={source.id}
-                  disabled={@syncing_id == source.id}
-                >
-                  <.dm_mdi name="sync" class={["w-4 h-4", @syncing_id == source.id && "animate-spin"]} />
-                </.dm_btn>
-              </.dm_tooltip>
-            </div>
-          </div>
-        </:title>
-        <div class="text-sm text-on-surface-variant space-y-1">
-          <div>
-            <span class="font-medium">{dgettext("admin", "URL:")}</span>
-            <a href={source.url} target="_blank" class="ml-1">{source.url}</a>
-          </div>
-          <div>
-            <span class="font-medium">{dgettext("admin", "Branch:")}</span>
-            <span class="ml-1 font-mono">{source.branch}</span>
-            <span class="ml-3 font-medium">{dgettext("admin", "Path:")}</span>
-            <span class="ml-1 font-mono">{source.path_prefix}</span>
-          </div>
-          <div class="flex items-center gap-4">
-            <div>
-              <span class="font-medium">{dgettext("admin", "Last synced:")}</span>
-              <span class="ml-1">{format_dt(source.last_synced_at)}</span>
-            </div>
-            <div :if={source.selected_skills != []}>
-              <span class="font-medium">{dgettext("admin", "Selected:")}</span>
-              <span class="ml-1">
-                {dgettext("admin", "%{count} skill(s)", count: length(source.selected_skills))}
-              </span>
-            </div>
-            <div :if={source.sync_tags != []}>
-              <span class="font-medium">{dgettext("admin", "Tags:")}</span>
-              <span class="ml-1">{tags_to_string(source.sync_tags)}</span>
-            </div>
-          </div>
-          <div :if={source.last_sync_error} class="text-error text-xs">
-            {dgettext("errors", "Error: %{error}", error: source.last_sync_error)}
-          </div>
-        </div>
-      </.dm_card>
+    <div :if={MapSet.size(@selected) > 0} class="mb-3 flex flex-wrap items-center gap-2">
+      <span class="text-sm font-medium">{dgettext("admin", "%{count} selected", count: MapSet.size(@selected))}</span>
+      <.dm_tooltip :let={attrs} content={dgettext("admin", "Set category")} position="bottom">
+        <.dm_btn {attrs}
+          id="set-selected-source-category"
+          type="button"
+          size="xs"
+          shape="circle"
+          aria-label={dgettext("admin", "Set category on selected sources")}
+          aria-haspopup="dialog"
+          phx-click={JS.push("open-bulk-category") |> JS.push_focus()}
+        >
+          <.dm_mdi name="shape" class="w-4 h-4" />
+        </.dm_btn>
+      </.dm_tooltip>
+      <.dm_tooltip :let={attrs} content={dgettext("common", "Delete")} position="bottom">
+        <.dm_btn {attrs}
+          id="delete-selected-sources"
+          type="button"
+          size="xs"
+          shape="circle"
+          variant="error"
+          aria-label={dgettext("admin", "Delete selected sources")}
+          confirm_title={dgettext("admin", "Delete selected sources")}
+          confirm={dgettext("admin", "Delete the selected upstream sources and all skills managed by them?")}
+          confirm_text={dgettext("common", "Delete")}
+          confirm_class="btn-error"
+          cancel_text={dgettext("common", "Cancel")}
+          phx-click="bulk-delete-sources"
+          phx-disable-with={dgettext("common", "Deleting…")}
+        >
+          <.dm_mdi name="delete" class="w-4 h-4" />
+        </.dm_btn>
+      </.dm_tooltip>
     </div>
+
+    <.dm_modal
+      :if={@category_form}
+      id="upstream-category-modal"
+      size="sm"
+      phx-hook="OpenAIServiceModal"
+      phx-remove={JS.pop_focus()}
+      close_label={dgettext("common", "Close")}
+    >
+      <:title>{dgettext("admin", "Set category on selected sources")}</:title>
+      <:body>
+        <.form for={@category_form} id="upstream-category-form" phx-submit="bulk-set-category">
+          <.dm_input
+            field={@category_form[:category]}
+            label={dgettext("admin", "Category")}
+            helper={dgettext("admin", "Leave blank to use each skill's own category.")}
+            autofocus
+          />
+        </.form>
+      </:body>
+      <:footer>
+        <.dm_btn type="button" variant="ghost" phx-click="cancel">{dgettext("common", "Cancel")}</.dm_btn>
+        <.dm_btn type="submit" form="upstream-category-form" variant="primary" phx-disable-with={dgettext("admin", "Saving...")}>
+          {dgettext("common", "Save")}
+        </.dm_btn>
+      </:footer>
+    </.dm_modal>
+
+    <div
+      :if={@sources != []}
+      id="skill-upstream-table-scroll"
+      class="min-w-0 w-full overflow-x-auto"
+      role="region"
+      aria-labelledby="skill-upstream-heading"
+      tabindex="0"
+    >
+      <.dm_table id="skill-upstream-table" data={@sources} style="min-width: 55rem" compact hover zebra>
+        <:col :let={source} label={dgettext("admin", "Select")} header={select_sources_header(assigns)} class="w-px">
+          <input
+            id={"select-source-#{source.id}"}
+            type="checkbox"
+            class="checkbox checkbox-sm"
+            checked={MapSet.member?(@selected, source.id)}
+            aria-label={dgettext("admin", "Select %{name} source", name: source.name)}
+            phx-click="toggle-source"
+            phx-value-id={source.id}
+          />
+        </:col>
+        <:col :let={source} label={dgettext("admin", "Source")}>
+          <div class="flex flex-wrap items-center gap-2 break-all">
+            <span class="font-medium">{source.name}</span>
+            <.dm_badge variant="ghost" size="sm">{source.source_type}</.dm_badge>
+          </div>
+          <a href={source.url} target="_blank" rel="noopener noreferrer" class="break-all text-sm text-primary hover:underline">
+            {source.url}
+          </a>
+        </:col>
+        <:col :let={source} label={dgettext("admin", "Branch / path")}>
+          <div class="break-all font-mono text-sm">{source.branch}</div>
+          <div :if={source.path_prefix not in [nil, ""]} class="break-all font-mono text-xs text-on-surface-variant">
+            {source.path_prefix}
+          </div>
+        </:col>
+        <:col :let={source} label={dgettext("admin", "Sync Tags")} class="break-words">
+          {if source.sync_tags in [nil, []], do: "—", else: tags_to_string(source.sync_tags)}
+        </:col>
+        <:col :let={source} label={dgettext("admin", "Category")} class="wrap-anywhere">
+          {source.category || "—"}
+        </:col>
+        <:col :let={source} label={dgettext("admin", "Last synced")} class="whitespace-nowrap">
+          {format_dt(source.last_synced_at)}
+        </:col>
+        <:col :let={source} label={dgettext("common", "Status")}>
+          <.dm_badge :if={source.last_sync_status} variant={status_variant(source.last_sync_status)} size="sm">
+            {source.last_sync_status}
+          </.dm_badge>
+          <span :if={!source.last_sync_status}>—</span>
+          <details :if={source.last_sync_error} class="mt-1 max-w-xs text-xs text-error">
+            <summary class="cursor-pointer">{dgettext("admin", "Sync error")}</summary>
+            <p class="mt-1 break-all">{source.last_sync_error}</p>
+          </details>
+        </:col>
+        <:col :let={source} label={dgettext("common", "Actions")}>
+          <div class="flex items-center gap-1">
+            <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Edit")} position="bottom">
+              <.dm_btn {tooltip_attrs}
+                id={"edit-skill-upstream-#{source.id}"}
+                navigate={~p"/skills/upstream/#{source.id}/edit"}
+                size="xs"
+                shape="circle"
+                variant="outline"
+                aria-label={dgettext("admin", "Edit %{name} source", name: source.name)}
+              >
+                <.dm_mdi name="pencil" class="w-4 h-4" />
+              </.dm_btn>
+            </.dm_tooltip>
+            <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Sync")} position="bottom">
+              <.dm_btn {tooltip_attrs}
+                id={"sync-skill-upstream-#{source.id}"}
+                type="button"
+                size="xs"
+                shape="circle"
+                variant="outline"
+                aria-label={dgettext("admin", "Sync %{name} source", name: source.name)}
+                phx-click="sync-source"
+                phx-value-id={source.id}
+                disabled={@syncing_id != nil}
+              >
+                <.dm_mdi name="sync" class={["w-4 h-4", (@syncing_id == source.id or @syncing_id == :all) && "animate-spin"]} />
+              </.dm_btn>
+            </.dm_tooltip>
+          </div>
+        </:col>
+      </.dm_table>
+    </div>
+    """
+  end
+
+  defp select_sources_header(assigns) do
+    ~H"""
+    <input
+      id="select-all-upstreams"
+      type="checkbox"
+      class="checkbox checkbox-sm"
+      checked={@selected == source_ids(@sources)}
+      aria-label={dgettext("admin", "Select all upstream sources")}
+      phx-click="toggle-all-sources"
+    />
     """
   end
 
@@ -707,21 +851,19 @@ defmodule Backplane.Admin.SkillUpstreamLive do
           </div>
         </div>
 
-        <%!-- Sync Tags --%>
-        <div>
-          <label class="block text-sm font-medium mb-1">{dgettext("admin", "Sync Tags")}</label>
-          <input
-            type="text"
-            value={@tag_input}
-            phx-blur="update-tags"
-            phx-keyup="update-tags"
-            placeholder="tag1, tag2, tag3"
-            class="input input-bordered w-full"
-          />
-          <p class="mt-1 text-xs text-on-surface-variant">
-            {dgettext("admin", "Comma-separated. These tags will be applied to all synced skills from this source.")}
-          </p>
-        </div>
+        <.dm_input
+          field={@form[:category]}
+          label={dgettext("admin", "Category")}
+          helper={dgettext("admin", "Leave blank to use each skill's own category.")}
+        />
+
+        <.dm_input
+          id="skill-source-sync-tags"
+          name="skill_source[sync_tags_input]"
+          label={dgettext("admin", "Sync Tags")}
+          value={@tag_input}
+          helper={dgettext("admin", "Comma-separated. These tags will be applied to all synced skills from this source.")}
+        />
 
         <div class="flex gap-2 pt-2">
           <.dm_btn type="submit" variant="primary" size="sm">{dgettext("common", "Create")}</.dm_btn>
@@ -743,7 +885,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
     <%!-- Edit form --%>
     <.dm_card variant="bordered" class="mb-6">
       <:title>{dgettext("admin", "Edit Source")}</:title>
-      <.form for={@form} phx-submit="update-source" phx-change="validate-source" class="space-y-4">
+      <.form id="edit-skill-source-form" for={@form} phx-submit="update-source" phx-change="validate-source" class="space-y-4">
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <.dm_input
@@ -782,108 +924,25 @@ defmodule Backplane.Admin.SkillUpstreamLive do
           </div>
         </div>
 
-        <%!-- Sync Tags --%>
-        <div>
-          <label class="block text-sm font-medium mb-1">{dgettext("admin", "Sync Tags")}</label>
-          <input
-            type="text"
-            value={@tag_input}
-            phx-blur="update-tags"
-            phx-keyup="update-tags"
-            placeholder="tag1, tag2, tag3"
-            class="input input-bordered w-full"
-          />
-          <p class="mt-1 text-xs text-on-surface-variant">
-            {dgettext("admin", "Comma-separated. These tags will be applied to all synced skills from this source.")}
-          </p>
-        </div>
+        <.dm_input
+          field={@form[:category]}
+          label={dgettext("admin", "Category")}
+          helper={dgettext("admin", "Leave blank to use each skill's own category.")}
+        />
+
+        <.dm_input
+          id="skill-source-sync-tags"
+          name="skill_source[sync_tags_input]"
+          label={dgettext("admin", "Sync Tags")}
+          value={@tag_input}
+          helper={dgettext("admin", "Comma-separated. Saving updates all synced skills from this source.")}
+        />
 
         <div class="flex gap-2 pt-2">
           <.dm_btn type="submit" variant="primary" size="sm">{dgettext("common", "Save")}</.dm_btn>
           <.dm_btn navigate={~p"/skills/upstream"} size="sm" class="no-underline">{dgettext("common", "Cancel")}</.dm_btn>
         </div>
       </.form>
-    </.dm_card>
-
-    <%!-- Skill Selector --%>
-    <.dm_card variant="bordered" class="mb-6">
-      <:title>
-        <div class="flex items-center justify-between w-full">
-          <div class="flex items-center gap-2">
-            <span>{dgettext("admin", "Skills to Sync")}</span>
-            <.dm_badge :if={@remote_skills != []} variant="neutral" size="sm">
-              {dgettext("admin", "%{selected}/%{total} selected",
-                selected: MapSet.size(@selected_skills),
-                total: length(@remote_skills)
-              )}
-            </.dm_badge>
-          </div>
-          <div class="flex items-center gap-2">
-            <.dm_btn
-              :if={@remote_skills != []}
-              size="xs"
-              phx-click="select-all-skills"
-            >
-              {dgettext("admin", "Select All")}
-            </.dm_btn>
-            <.dm_btn
-              :if={MapSet.size(@selected_skills) > 0}
-              size="xs"
-              phx-click="clear-skills"
-            >
-              {dgettext("common", "Clear")}
-            </.dm_btn>
-            <.dm_btn
-              size="xs"
-              variant="ghost"
-              phx-click="refresh-remote"
-              disabled={@remote_loading}
-            >
-              {if @remote_loading, do: dgettext("common", "Loading…"), else: dgettext("common", "Refresh")}
-            </.dm_btn>
-          </div>
-        </div>
-      </:title>
-
-      <div :if={@remote_loading} class="text-center py-6 text-on-surface-variant">
-        <div class="text-sm">{dgettext("admin", "Fetching skills from upstream source…")}</div>
-      </div>
-
-      <div :if={@remote_error} class="py-4">
-        <div class="text-sm text-error">
-          {dgettext("errors", "Failed to fetch remote skills: %{error}", error: @remote_error)}
-        </div>
-      </div>
-
-      <div :if={@remote_skills == [] and not @remote_loading and not is_binary(@remote_error)} class="text-center py-6 text-on-surface-variant text-sm">
-        {dgettext("admin", "No remote skills found. Click Refresh to fetch from the upstream source.")}
-      </div>
-
-      <div :if={@remote_skills != [] and not @remote_loading} class="divide-y divide-outline-variant/40">
-        <div
-          :for={skill <- @remote_skills}
-          class="flex items-center gap-3 py-2 px-1 hover:bg-surface-container-high/50 rounded"
-        >
-          <input
-            type="checkbox"
-            checked={MapSet.member?(@selected_skills, skill[:slug])}
-            phx-click="toggle-skill"
-            phx-value-slug={skill[:slug]}
-            class="checkbox checkbox-sm"
-          />
-          <div class="min-w-0 flex-1">
-            <div class="font-medium text-sm">{skill[:name]}</div>
-            <div class="text-xs text-on-surface-variant truncate">
-              {skill[:description] || skill[:slug]}
-            </div>
-          </div>
-          <div class="flex flex-wrap gap-1">
-            <.dm_badge :for={tag <- skill[:tags] || []} variant="ghost" size="sm">
-              {tag}
-            </.dm_badge>
-          </div>
-        </div>
-      </div>
     </.dm_card>
 
     <%!-- Danger zone --%>
@@ -895,17 +954,23 @@ defmodule Backplane.Admin.SkillUpstreamLive do
         <div>
           <div class="text-sm font-medium">{dgettext("admin", "Delete this source")}</div>
           <div class="text-xs text-on-surface-variant">
-            {dgettext("admin", "This will remove the upstream source configuration. Previously synced skills will not be deleted.")}
+            {dgettext("admin", "This removes the upstream source and all skills managed by it.")}
           </div>
         </div>
         <.dm_btn
+          id="delete-upstream-source"
+          type="button"
           size="sm"
           variant="error"
-          data-confirm={
-            dgettext("admin", "Delete source %{name}? This cannot be undone.",
+          confirm_title={dgettext("admin", "Delete Source")}
+          confirm={
+            dgettext("admin", "Delete source %{name} and all skills managed by it?",
               name: @editing_source.name
             )
           }
+          confirm_text={dgettext("common", "Delete")}
+          confirm_class="btn-error"
+          cancel_text={dgettext("common", "Cancel")}
           phx-click="delete-source"
           phx-value-id={@editing_source.id}
         >

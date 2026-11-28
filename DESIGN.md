@@ -38,7 +38,7 @@ Top-level navigation represents existing business domains; specific features liv
 
 - A page presents, in order: a title and short description, primary actions, filters (if any), then the list or main content. Each page has one `h1`, and the title names the business object.
 - The primary action on a list page is **Add**, placed in the title area; the active surface has only one primary action. Once a modal is open, Save is the primary action inside it.
-- Use the shared layout's `max-w-7xl` content bounds, responsive padding, and `min-w-0`. Content groups usually use `space-y-6`, with `gap-2` / `gap-4` inside groups. Avoid redundant nested containers and meaningless cards.
+- Use the shared layout's responsive padding and `min-w-0`. The default content bound is `max-w-7xl`. All Skills pages use 100% of the available width beside the sidebar, with the shared responsive padding. Content groups usually use `space-y-6`, with `gap-2` / `gap-4` inside groups. Avoid redundant nested containers and meaningless cards.
 - Reuse the existing fonts. Page titles are usually `text-3xl font-bold`; descriptions use `text-sm text-on-surface-variant`; metadata uses `text-xs`; model IDs, paths, and protocol fields use a monospace font.
 - Use DuskMoon semantic tokens: pages use `bg-surface text-on-surface`, cards use surface containers, and descriptions use `text-on-surface-variant`. Backgrounds and foregrounds must be paired.
 - Primary actions use `primary`, ordinary actions use `outline` / `ghost`, and destructive actions use `error`. `success`, `warning`, `error`, and `info` express status only.
@@ -58,6 +58,7 @@ Top-level navigation represents existing business domains; specific features liv
 - Delete uses destructive styling and requires confirmation. The confirmation states the object and the impact; cancelling must not trigger a write.
 - Row actions keep stable, unique DOM IDs. Asynchronous actions need a visible in-progress state and must prevent duplicate submission; a failed request must never appear successful.
 - An empty list states that nothing is configured yet and points to Add. "No search results" and "nothing configured yet" get different messages; when pagination or filters exist, their state must remain understandable.
+- Lists with a known page count use the shared `Backplane.Admin.Components.Pagination` below the list. Center the outlined **Previous**, numbered pages, and **Next** controls. Fill the current page and mark it with `aria-current="page"`. Keep the first page, last page, and up to two neighbors on either side of the current page visible, using ellipses for omitted ranges. Disable navigation at the first and last page, hide the control for a single page or empty results, and let controls wrap on narrow screens. Cursor-based lists use their existing continuation controls.
 
 Icon button example (adjust the accessible name to the business object):
 

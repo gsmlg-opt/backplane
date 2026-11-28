@@ -3,23 +3,74 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
 
   alias Backplane.{Repo, Settings}
   alias Backplane.Settings.Setting
-  alias Backplane.Skills.{SearchCategories, Skill}
+  alias Backplane.Skills.{LoadingTags, SearchCategories, Skill}
 
   setup do
-    key = SearchCategories.key()
-    previous = :ets.lookup(:backplane_settings, key)
-    :ok = Settings.set(key, [])
+    for {key, value} <- [{SearchCategories.key(), []}, {LoadingTags.key(), nil}] do
+      previous = :ets.lookup(:backplane_settings, key)
+      :ok = Settings.set(key, value)
 
-    on_exit(fn ->
-      :ets.delete(:backplane_settings, key)
-      :ets.insert(:backplane_settings, previous)
-    end)
+      on_exit(fn ->
+        :ets.delete(:backplane_settings, key)
+        :ets.insert(:backplane_settings, previous)
+      end)
+    end
 
     :ok
   end
 
+  test "loading tags determine the mode for tagged skills and preserve individual selections", %{
+    conn: conn
+  } do
+    skill =
+      Repo.insert!(%Skill{
+        id: "tagged",
+        slug: "tagged",
+        name: "Tagged",
+        content: "Body",
+        tags: ["mobile"]
+      })
+
+    {:ok, view, _html} = live(conn, "/skills/config")
+    refute has_element?(view, "#skill-loading-tags-form")
+    view |> element("#edit-skill-loading-tags") |> render_click()
+    assert has_element?(view, "#skill-loading-tags-form input[name='tags[]'][value=mobile]")
+    view |> element("#skill-loading-tags-modal button[phx-click=cancel]") |> render_click()
+    assert LoadingTags.get() == nil
+    refute has_element?(view, "#skill-loading-tags-modal")
+
+    view |> element("#edit-skill-loading-tags") |> render_click()
+    view |> form("#skill-loading-tags-form", tags: ["mobile"]) |> render_submit()
+
+    assert LoadingTags.get() == ["mobile"]
+    assert has_element?(view, "#skill-loading-tag-summary", "Loading tags: mobile")
+    refute has_element?(view, ~s(input[phx-value-id="#{skill.id}"]))
+    refute Repo.get!(Skill, skill.id).always_return
+    refute has_element?(view, "#skill-loading-tags-modal")
+
+    view |> element("#edit-skill-loading-tags") |> render_click()
+    assert has_element?(view, "#skill-loading-tags-form input[value=mobile][checked]")
+
+    view
+    |> element("#skill-loading-tags-modal button[phx-click=use_individual_loading]")
+    |> render_click()
+
+    assert LoadingTags.get() == nil
+    assert has_element?(view, ~s(input[phx-value-id="#{skill.id}"]))
+  end
+
   test "labels the multiline category setting and restores it when reopened", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/skills/config")
+    assert has_element?(view, "button#edit-skill-search-categories[aria-haspopup=dialog]")
+    refute has_element?(view, "#skill-search-categories-form")
+
+    view |> element("#edit-skill-search-categories") |> render_click()
+
+    assert has_element?(
+             view,
+             "dialog#skill-search-categories-modal #skill-search-categories-form"
+           )
+
     assert has_element?(view, "label[for=skill-search-categories]", "Search categories")
 
     assert has_element?(
@@ -38,10 +89,11 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
            }
 
     assert render(view) =~ "Search categories saved."
+    refute has_element?(view, "#skill-search-categories-modal")
 
-    {:ok, fresh, _html} = live(conn, "/skills/config")
+    view |> element("#edit-skill-search-categories") |> render_click()
 
-    assert fresh
+    assert view
            |> render()
            |> Floki.parse_document!()
            |> Floki.find("#skill-search-categories")
@@ -68,6 +120,7 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
 
     {:ok, view, _html} = live(conn, "/skills/config")
     view |> element(~s(input[phx-value-id="#{skill.id}"])) |> render_click()
+    view |> element("#edit-skill-search-categories") |> render_click()
     too_long = String.duplicate("x", 513)
 
     view |> form("#skill-search-categories-form", categories: too_long) |> render_submit()
@@ -83,6 +136,14 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
     assert SearchCategories.list() == []
     assert Repo.get!(Skill, skill.id).always_return == false
 
+    view |> element("#cancel-skill-search-categories") |> render_click()
+    refute has_element?(view, "#skill-search-categories-modal")
+    assert SearchCategories.list() == []
+
+    view |> element("#edit-skill-search-categories") |> render_click()
+    refute has_element?(view, "#skill-search-categories-errors")
+    refute has_element?(view, "#skill-search-categories", too_long)
+
     view
     |> form("#skill-search-categories-form", categories: "Android debugging")
     |> render_submit()
@@ -92,6 +153,7 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
     assert Repo.get!(Skill, skill.id).enabled
     assert Repo.get!(Skill, skill.id).always_return == false
 
+    view |> element("#edit-skill-search-categories") |> render_click()
     view |> form("#skill-search-categories-form", categories: "") |> render_submit()
     assert SearchCategories.list() == []
   end
