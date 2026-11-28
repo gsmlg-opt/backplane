@@ -342,6 +342,25 @@ defmodule Backplane.Skills.ApiRouterTest do
     end
   end
 
+  test "upstream skill metadata stays readable and rejects update and delete requests" do
+    skill = insert_source_skill("upstream", "github", "# Upstream", %{})
+    assert api_request(:get, "/skills/upstream").status == 200
+
+    updated =
+      api_request(:put, "/skills/upstream", Formata.JSON.encode!(%{"category" => "local"}), [
+        {"content-type", "application/json"}
+      ])
+
+    deleted = api_request(:delete, "/skills/upstream")
+
+    for conn <- [updated, deleted] do
+      assert conn.status == 409
+      assert %{"error" => "upstream skills are read-only"} = json_body(conn)
+    end
+
+    assert {:ok, ^skill} = Skills.get(skill.id)
+  end
+
   describe "PUT /skills/:slug" do
     test "updates existing skill attributes and refreshes registry", %{tmp_dir: tmp_dir} do
       ingest_archive!(tmp_dir, "put-skill",

@@ -205,8 +205,12 @@ defmodule Backplane.Skills.Sources.GitHub do
       {:ok, %Response{status: 200, body: %{"truncated" => true}}} ->
         {:error, :incomplete_tree}
 
-      {:ok, %Response{status: 200, body: %{"tree" => tree}}} ->
-        {:ok, tree}
+      {:ok, %Response{status: 200, body: %{"tree" => tree, "truncated" => false}}}
+      when is_list(tree) ->
+        if Enum.all?(tree, &tree_entry?/1), do: {:ok, tree}, else: {:error, :invalid_tree}
+
+      {:ok, %Response{status: 200}} ->
+        {:error, :invalid_tree}
 
       {:ok, %Response{status: 404}} ->
         {:error, :repo_not_found}
@@ -221,6 +225,12 @@ defmodule Backplane.Skills.Sources.GitHub do
         {:error, {:request_failed, reason}}
     end
   end
+
+  defp tree_entry?(%{"path" => path, "type" => type})
+       when is_binary(path) and is_binary(type),
+       do: true
+
+  defp tree_entry?(_), do: false
 
   defp fetch_and_parse_skill(owner, repo, branch, path) do
     url = raw_url(owner, repo, branch, path)

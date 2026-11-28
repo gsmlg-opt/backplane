@@ -22,14 +22,14 @@ defmodule Backplane.Skills.SkillSource do
     field(:last_sync_status, :string)
     field(:last_sync_error, :string)
     field(:sync_metadata, :map, default: %{})
-    field(:selected_skills, {:array, :string}, default: [])
     field(:sync_tags, {:array, :string}, default: [])
+    field(:category, :string)
 
     timestamps()
   end
 
   @required_fields ~w(name url)a
-  @optional_fields ~w(source_type branch path_prefix enabled last_synced_at last_sync_status last_sync_error sync_metadata selected_skills sync_tags)a
+  @optional_fields ~w(source_type branch path_prefix enabled last_synced_at last_sync_status last_sync_error sync_metadata sync_tags category)a
 
   @spec changeset(t() | Ecto.Changeset.t(), map()) :: Ecto.Changeset.t()
   def changeset(source, attrs) do
@@ -37,6 +37,7 @@ defmodule Backplane.Skills.SkillSource do
     |> cast(attrs, @required_fields ++ @optional_fields)
     |> validate_required(@required_fields)
     |> validate_inclusion(:source_type, ~w(github git))
+    |> update_change(:category, fn value -> if is_binary(value), do: String.trim(value) end)
     |> validate_url_by_type()
     |> unique_constraint([:url, :branch])
   end
@@ -48,7 +49,9 @@ defmodule Backplane.Skills.SkillSource do
     case source_type do
       "git" ->
         # Git requires full URL
-        validate_format(changeset, :url, ~r/^https?:\/\//, message: "must be a full HTTP(S) URL for git sources")
+        validate_format(changeset, :url, ~r/^https?:\/\//,
+          message: "must be a full HTTP(S) URL for git sources"
+        )
 
       "github" ->
         # GitHub allows full URL or org/repo shorthand
@@ -57,7 +60,11 @@ defmodule Backplane.Skills.SkillSource do
             # Expand org/repo to full GitHub URL
             put_change(changeset, :url, "https://github.com/#{url}")
           else
-            add_error(changeset, :url, "must be a GitHub URL or org/repo shorthand (e.g. owner/repo)")
+            add_error(
+              changeset,
+              :url,
+              "must be a GitHub URL or org/repo shorthand (e.g. owner/repo)"
+            )
           end
         else
           changeset

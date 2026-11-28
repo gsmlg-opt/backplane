@@ -6,6 +6,7 @@ defmodule Backplane.Skills do
   import Ecto.Query
 
   alias Backplane.Repo
+  alias Backplane.SkillProtocol.Bundle
   alias Backplane.Skills.Archive
   alias Backplane.Skills.Blob
   alias Backplane.Skills.Export
@@ -78,18 +79,46 @@ defmodule Backplane.Skills do
 
   @doc "Delete a skill by ID or struct."
   @spec delete(String.t() | Skill.t()) ::
-          {:ok, Skill.t()} | {:error, :not_found | Ecto.Changeset.t()}
+          {:ok, Skill.t()} | {:error, :not_found | :upstream_skill_read_only | Ecto.Changeset.t()}
   def delete(skill, opts \\ [])
 
+  def delete(%Skill{source_kind: "github"}, _opts), do: {:error, :upstream_skill_read_only}
+
   def delete(%Skill{} = skill, opts) do
+    case delete_record(skill, opts) do
+      {:ok, _deleted} = result ->
+        Registry.refresh()
+        result
+
+      error ->
+        error
+    end
+  end
+
+  def delete(id, opts) when is_binary(id) do
+    with {:ok, skill} <- get(id) do
+      delete(skill, opts)
+    end
+  end
+
+  @doc "Delete selected skills and return only the records that were deleted."
+  @spec delete_many([String.t()]) :: [Skill.t()]
+  def delete_many(ids) when is_list(ids) do
+    skills = Skill |> where([s], s.id in ^ids) |> locally_managed() |> Repo.all()
+    deleted = for skill <- skills, {:ok, record} <- [delete_record(skill, [])], do: record
+
+    if deleted != [], do: Registry.refresh()
+    deleted
+  end
+
+  defp delete_record(skill, opts) do
     metadata = %{action: "delete", skill_id: skill.id, slug: skill.slug}
 
     :telemetry.span([:backplane, :skills, :access], metadata, fn ->
       result =
-        case Repo.delete(skill) do
+        case Repo.delete(skill, stale_error_field: :id) do
           {:ok, deleted} ->
             cleanup_archive_blob(deleted, Keyword.get(opts, :blob, []))
-            Registry.refresh()
             {:ok, deleted}
 
           {:error, changeset} ->
@@ -106,14 +135,11 @@ defmodule Backplane.Skills do
     end)
   end
 
-  def delete(id, opts) when is_binary(id) do
-    with {:ok, skill} <- get(id) do
-      delete(skill, opts)
-    end
-  end
-
   @doc "Update an existing skill."
-  @spec update(Skill.t(), map()) :: {:ok, Skill.t()} | {:error, Ecto.Changeset.t()}
+  @spec update(Skill.t(), map()) ::
+          {:ok, Skill.t()} | {:error, :upstream_skill_read_only | Ecto.Changeset.t()}
+  def update(%Skill{source_kind: "github"}, _attrs), do: {:error, :upstream_skill_read_only}
+
   def update(%Skill{} = skill, attrs) do
     metadata = %{action: "update", skill_id: skill.id, slug: skill.slug}
 
@@ -191,12 +217,24 @@ defmodule Backplane.Skills do
   @doc "List files contained in a stored skill archive."
   @spec archive_files(String.t() | Skill.t()) :: {:ok, [String.t()]} | {:error, term()}
   def archive_files(skill_or_id) do
+    with_local_archive(skill_or_id, fn path ->
+      with {:ok, inspected} <- Archive.inspect(path), do: {:ok, inspected.files}
+    end)
+  end
+
+  @doc "Read the validated document and relative files from the stored skill archive."
+  @spec inspect_bundle(Skill.t()) :: {:ok, Bundle.t()} | {:error, term()}
+  def inspect_bundle(%Skill{} = skill) do
+    with_local_archive(skill, fn path ->
+      Bundle.inspect(path, validation_profile: :legacy, validate_directory_name: false)
+    end)
+  end
+
+  defp with_local_archive(skill_or_id, callback) do
     with {:ok, stream} <- archive_stream(skill_or_id),
          {:ok, path} <- write_stream_to_temp(stream) do
       try do
-        with {:ok, inspected} <- Archive.inspect(path) do
-          {:ok, inspected.files}
-        end
+        callback.(path)
       after
         File.rm(path)
       end
@@ -260,6 +298,7 @@ defmodule Backplane.Skills do
     per_page = Keyword.get(opts, :per_page, 25)
     q = Keyword.get(opts, :q, "")
     source_kind = Keyword.get(opts, :source_kind)
+    upstream_id = Keyword.get(opts, :upstream_id)
     category = Keyword.get(opts, :category)
     tag = Keyword.get(opts, :tag)
     include_disabled? = Keyword.get(opts, :include_disabled, false)
@@ -268,6 +307,7 @@ defmodule Backplane.Skills do
       Skill
       |> maybe_enabled_filter(include_disabled?)
       |> maybe_source_kind_filter(source_kind)
+      |> maybe_upstream_filter(upstream_id)
       |> maybe_category_filter(category)
       |> maybe_tag_filter(tag)
       |> maybe_text_filter(q)
@@ -333,24 +373,32 @@ defmodule Backplane.Skills do
   end
 
   @doc "List all unique tags across skills."
-  @spec list_tags() :: [%{tag: String.t(), count: non_neg_integer()}]
+  @spec list_tags() :: [%{tag: String.t(), count: non_neg_integer(), editable?: boolean()}]
   def list_tags do
     Skill
-    |> select([s], s.tags)
+    |> select([s], {s.tags, fragment("? IS DISTINCT FROM 'github'", s.source_kind)})
     |> Repo.all()
-    |> List.flatten()
-    |> Enum.frequencies()
-    |> Enum.map(fn {tag, count} -> %{tag: tag, count: count} end)
+    |> Enum.flat_map(fn {tags, editable?} -> Enum.map(tags, &{&1, editable?}) end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.map(fn {tag, flags} ->
+      %{tag: tag, count: length(flags), editable?: Enum.any?(flags)}
+    end)
     |> Enum.sort_by(& &1.count, :desc)
   end
 
   @doc "List all unique categories across skills."
-  @spec list_categories() :: [%{category: String.t(), count: non_neg_integer()}]
+  @spec list_categories() :: [
+          %{category: String.t(), count: non_neg_integer(), editable?: boolean()}
+        ]
   def list_categories do
     Skill
     |> where([s], not is_nil(s.category) and s.category != "")
     |> group_by([s], s.category)
-    |> select([s], %{category: s.category, count: count(s.id)})
+    |> select([s], %{
+      category: s.category,
+      count: count(s.id),
+      editable?: fragment("bool_or(? IS DISTINCT FROM 'github')", s.source_kind)
+    })
     |> order_by([s], desc: count(s.id))
     |> Repo.all()
   end
@@ -359,6 +407,7 @@ defmodule Backplane.Skills do
   @spec bulk_update_tags([String.t()], [String.t()]) :: {non_neg_integer(), nil}
   def bulk_update_tags(skill_ids, tags) when is_list(skill_ids) and is_list(tags) do
     from(s in Skill, where: s.id in ^skill_ids)
+    |> locally_managed()
     |> Repo.update_all(
       set: [
         tags: tags,
@@ -373,6 +422,7 @@ defmodule Backplane.Skills do
   @spec bulk_update_category([String.t()], String.t() | nil) :: {non_neg_integer(), nil}
   def bulk_update_category(skill_ids, category) when is_list(skill_ids) do
     from(s in Skill, where: s.id in ^skill_ids)
+    |> locally_managed()
     |> Repo.update_all(set: [category: category, updated_at: DateTime.utc_now()])
   end
 
@@ -382,6 +432,7 @@ defmodule Backplane.Skills do
     skills =
       Skill
       |> where([s], ^old_tag in s.tags)
+      |> locally_managed()
       |> Repo.all()
 
     Enum.each(skills, fn skill ->
@@ -404,6 +455,7 @@ defmodule Backplane.Skills do
     skills =
       Skill
       |> where([s], ^tag in s.tags)
+      |> locally_managed()
       |> Repo.all()
 
     Enum.each(skills, fn skill ->
@@ -421,6 +473,7 @@ defmodule Backplane.Skills do
   @spec rename_category(String.t(), String.t()) :: {non_neg_integer(), nil}
   def rename_category(old_category, new_category) do
     from(s in Skill, where: s.category == ^old_category)
+    |> locally_managed()
     |> Repo.update_all(set: [category: new_category, updated_at: DateTime.utc_now()])
   end
 
@@ -428,6 +481,7 @@ defmodule Backplane.Skills do
   @spec delete_category(String.t()) :: {non_neg_integer(), nil}
   def delete_category(category) do
     from(s in Skill, where: s.category == ^category)
+    |> locally_managed()
     |> Repo.update_all(set: [category: nil, updated_at: DateTime.utc_now()])
   end
 
@@ -440,9 +494,22 @@ defmodule Backplane.Skills do
     |> Repo.all()
   end
 
+  defp locally_managed(query),
+    do: where(query, [s], fragment("? IS DISTINCT FROM 'github'", s.source_kind))
+
   defp maybe_source_kind_filter(query, nil), do: query
   defp maybe_source_kind_filter(query, ""), do: query
   defp maybe_source_kind_filter(query, kind), do: where(query, [s], s.source_kind == ^kind)
+
+  defp maybe_upstream_filter(query, nil), do: query
+
+  defp maybe_upstream_filter(query, id) do
+    where(
+      query,
+      [s],
+      s.source_kind == "github" and fragment("?->>'github_source_id'", s.meta) == ^id
+    )
+  end
 
   defp maybe_category_filter(query, nil), do: query
   defp maybe_category_filter(query, ""), do: query

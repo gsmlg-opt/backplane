@@ -5,10 +5,21 @@ defmodule Backplane.Api.SkillProtocolEventsTest do
 
   alias Backplane.Repo
   alias Backplane.{Clients, Settings}
+  alias Backplane.Settings.Setting
   alias Backplane.SkillProtocol.{Client, Directory}
   alias Backplane.SkillProtocol.Source.Backplane, as: BackplaneSource
   alias Backplane.Skills
-  alias Backplane.Skills.{ProtocolChanges, Revision, SearchCategories, Skill}
+
+  alias Backplane.Skills.{
+    LoadingTags,
+    ProtocolChanges,
+    Revision,
+    SearchCategories,
+    Skill,
+    SkillSources
+  }
+
+  alias Backplane.Skills.Sources.Database, as: DatabaseSource
   alias HTTP.{ClientCompletion, WebSocket}
   alias HTTP.WebSocket.Event
 
@@ -279,6 +290,164 @@ defmodule Backplane.Api.SkillProtocolEventsTest do
                "generation" => second["generation"],
                "search_categories" => []
              }
+  end
+
+  @tag :committed
+  test "editing upstream tags sends a delta for its synced skill" do
+    previous = LoadingTags.get()
+    assert :ok = LoadingTags.save(["upstream-mobile"])
+
+    {:ok, client, token} =
+      Clients.issue_client(%{name: "upstream-tag-reader", scopes: ["skill::read"]})
+
+    {:ok, source} =
+      SkillSources.create(%{
+        name: "event-upstream",
+        url: "https://github.com/example/event-skills"
+      })
+
+    imported_id = "events/skill-1"
+
+    on_exit(fn ->
+      Repo.delete_all(from(s in Skill, where: s.id in ["events/skill-1", "events/skill-2"]))
+      SkillSources.delete(source)
+      Clients.delete_client(client)
+      :ok = LoadingTags.save(previous)
+    end)
+
+    assert {:ok, _} =
+             Repo.transaction(fn ->
+               insert_skills(2)
+
+               from(s in Skill, where: s.id == ^imported_id)
+               |> Repo.update_all(
+                 set: [
+                   source_kind: "github",
+                   source_uri: source.url,
+                   meta: %{"github_source_id" => source.id}
+                 ]
+               )
+             end)
+
+    socket = connect(start_endpoint(), token)
+    on_exit(fn -> cleanup(socket) end)
+    assert_receive {WebSocket, ^socket, %Event.Open{}}, 5_000
+    assert_receive {WebSocket, ^socket, %Event.Message{data: bytes}}, 5_000
+
+    assert %{"type" => "snapshot", "generation" => generation, "catalog" => %{"data" => []}} =
+             JSON.decode!(bytes)
+
+    assert {:ok, _} = SkillSources.update(source, %{sync_tags: ["upstream-mobile"]})
+    assert_receive {WebSocket, ^socket, %Event.Message{data: updated}}, 5_000
+
+    assert %{
+             "type" => "changed",
+             "previous_generation" => ^generation,
+             "skill_ids" => [^imported_id]
+           } = JSON.decode!(updated)
+  end
+
+  @tag :tmp_dir
+  @tag :committed
+  test "loading tags update only matching catalog entries and apply to future publications", %{
+    tmp_dir: tmp_dir
+  } do
+    key = LoadingTags.key()
+    previous = Repo.get(Setting, key)
+    blob_key = "skills.blob.local_root"
+    previous_blob = :ets.lookup(:backplane_settings, blob_key)
+    :ets.insert(:backplane_settings, {blob_key, tmp_dir})
+
+    {:ok, client_record, token} =
+      Clients.issue_client(%{name: "loading-tags-reader", scopes: ["skill::read"]})
+
+    on_exit(fn ->
+      Repo.delete_all(
+        from(s in Skill,
+          where: s.slug in ^~w(tag-policy-mobile tag-policy-manual tag-policy-future)
+        )
+      )
+
+      Clients.delete_client(client_record)
+      :ok = LoadingTags.save(previous && previous.value["v"])
+      :ets.delete(:backplane_settings, blob_key)
+      :ets.insert(:backplane_settings, previous_blob)
+    end)
+
+    assert :ok = LoadingTags.save(nil)
+    tagged = publish_tagged_skill!("tag-policy-mobile", ["other", "mobile"])
+    manual = publish_tagged_skill!("tag-policy-manual", ["manual"])
+    assert {:ok, :saved} = Skills.set_always_return(%{tagged.id => true, manual.id => true})
+
+    url = start_endpoint()
+    socket = connect(url, token)
+    on_exit(fn -> cleanup(socket) end)
+
+    client =
+      Client.new!(
+        endpoint: url |> URI.parse() |> then(&URI.to_string(%{&1 | scheme: "http", path: nil})),
+        source_id: "loading-tags",
+        access_context_id: "loading-tags-reader",
+        credential_supplier: fn -> token end
+      )
+
+    assert_receive {WebSocket, ^socket, %Event.Open{}}, 5_000
+    assert_receive {WebSocket, ^socket, %Event.Message{data: bytes}}, 5_000
+
+    assert %{"type" => "snapshot", "generation" => before, "catalog" => %{"data" => initial}} =
+             JSON.decode!(bytes)
+
+    assert Enum.sort_by(initial, & &1["skill_id"]) |> Enum.map(& &1["skill_id"]) ==
+             Enum.sort([tagged.id, manual.id])
+
+    assert :ok = LoadingTags.save(["mobile"])
+    assert_receive {WebSocket, ^socket, %Event.Message{data: bytes}}, 5_000
+
+    assert %{
+             "type" => "changed",
+             "previous_generation" => ^before,
+             "generation" => generation,
+             "skill_ids" => [id]
+           } = JSON.decode!(bytes)
+
+    assert id == manual.id
+    assert {:ok, %{data: [%{ref: %{skill_id: id}}]}} = Client.catalog(client, view: :always)
+    assert id == tagged.id
+    assert {:ok, nil} = Client.catalog_entry(client, manual.id)
+    assert {:ok, %{data: [%{ref: %{skill_id: ^id}}]}} = Client.search(client, q: tagged.slug)
+    assert {:ok, %{data: [%{ref: %{skill_id: id}}]}} = Client.search(client, q: manual.slug)
+    assert id == manual.id
+
+    assert :ok = LoadingTags.save(["mobile", "unmatched"])
+    assert {:ok, ^generation} = ProtocolChanges.current()
+
+    future = publish_tagged_skill!("tag-policy-future", ["mobile"])
+    assert_receive {WebSocket, ^socket, %Event.Message{data: bytes}}, 5_000
+
+    assert %{"type" => "changed", "previous_generation" => ^generation, "skill_ids" => [id]} =
+             JSON.decode!(bytes)
+
+    assert id == future.id
+    assert {:ok, %{ref: %{skill_id: ^id}}} = Client.catalog_entry(client, future.id)
+
+    assert :ok = LoadingTags.save([])
+    assert {:ok, %{data: []}} = Client.catalog(client, view: :always)
+    assert :ok = LoadingTags.save(nil)
+    assert {:ok, %{data: restored}} = Client.catalog(client, view: :always)
+    assert Enum.map(restored, & &1.ref.skill_id) == Enum.sort([tagged.id, manual.id])
+  end
+
+  defp publish_tagged_skill!(slug, tags) do
+    assert {:ok, %Skill{publication_status: "ready"} = skill} =
+             DatabaseSource.create(%{
+               slug: slug,
+               name: slug,
+               description: "Loading policy test",
+               content: "Body",
+               tags: tags
+             })
+
+    skill
   end
 
   test "search category edits publish metadata and reconnect includes it without a skill change" do

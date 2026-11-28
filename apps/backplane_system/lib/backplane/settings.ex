@@ -73,6 +73,11 @@ defmodule Backplane.Settings do
       desc: "Providers whose models are exposed without a provider namespace"
     },
     # Skills Hub
+    "skills.always_return_tags" => %{
+      value: nil,
+      type: "json",
+      desc: "Tags that include skills in the startup directory; nil uses individual selections"
+    },
     "skills.archive.max_bytes" => %{
       value: 20_000_000,
       type: "integer",

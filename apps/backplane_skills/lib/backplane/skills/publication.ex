@@ -4,8 +4,9 @@ defmodule Backplane.Skills.Publication do
   import Ecto.Query
 
   alias Backplane.Repo
+  alias Backplane.Settings.Setting
   alias Backplane.SkillProtocol.{Bundle, BundleManifest, Error, SkillRef, Wire}
-  alias Backplane.Skills.{Blob, Revision, Skill}
+  alias Backplane.Skills.{Blob, LoadingTags, Revision, Skill, SkillSource, SkillSources}
 
   @source_id "backplane"
 
@@ -110,9 +111,9 @@ defmodule Backplane.Skills.Publication do
     do: is_binary(name) and Regex.match?(~r/^[a-z0-9]+(?:-[a-z0-9]+)*$/, name)
 
   @doc "Publish a verified, complete GitHub skill bundle without changing operator selections."
-  def publish_github(attrs, bundle) do
+  def publish_github(attrs, bundle, sync_token \\ nil, unique_slug? \\ true) do
     with {:ok, blob_ref} <- Blob.put_file(bundle.archive_path) do
-      publish_generated_locked(attrs, bundle, blob_ref)
+      publish_generated_locked(attrs, bundle, blob_ref, {sync_token, unique_slug?})
     end
   end
 
@@ -185,8 +186,15 @@ defmodule Backplane.Skills.Publication do
     }
   end
 
-  defp filter_catalog_view(query, "always"),
-    do: where(query, [s], s.always_return and s.publication_status == "ready")
+  defp filter_catalog_view(query, "always") do
+    query
+    |> join(:left, [], p in Setting, as: :loading_policy, on: p.key == ^LoadingTags.key())
+    |> where(
+      [s, loading_policy: p],
+      s.publication_status == "ready" and
+        fragment("skill_returns_at_start(?, ?, ?)", s.tags, s.always_return, p.value)
+    )
+  end
 
   defp filter_catalog_view(query, _), do: query
 
@@ -214,7 +222,7 @@ defmodule Backplane.Skills.Publication do
     from(s in Skill,
       join: r in Revision,
       on: r.skill_id == s.id and r.revision == s.current_revision,
-      where: s.enabled and s.always_return and s.publication_status == "ready",
+      where: s.enabled,
       order_by: [asc: s.id],
       select: {
         %{id: s.id, publication_status: s.publication_status},
@@ -233,6 +241,7 @@ defmodule Backplane.Skills.Publication do
         }
       }
     )
+    |> filter_catalog_view("always")
   end
 
   defp always_catalog(rows) do
@@ -356,12 +365,14 @@ defmodule Backplane.Skills.Publication do
     end)
   end
 
-  defp publish_generated_locked(attrs, bundle, blob_ref) do
+  defp publish_generated_locked(attrs, bundle, blob_ref, sync_options \\ {nil, true}) do
     Repo.transact(fn ->
+      {sync_token, unique_slug?} = sync_options
+      attrs = apply_current_source_metadata(attrs, sync_token)
+      lock_skill_identity(fetch(attrs, :id), fetch(attrs, :slug))
+      attrs = if sync_token, do: assign_github_identity(attrs, unique_slug?), else: attrs
       id = fetch(attrs, :id)
       slug = fetch(attrs, :slug)
-      lock_skill_id(id)
-      lock_skill_id("slug:" <> slug)
 
       skill =
         case Repo.get_by(Skill, slug: slug) do
@@ -382,14 +393,76 @@ defmodule Backplane.Skills.Publication do
     end)
   end
 
+  defp lock_skill_identity(id, slug) do
+    lock_skill_id(id)
+    lock_skill_id("slug:" <> slug)
+  end
+
+  defp assign_github_identity(attrs, unique_slug?) do
+    %{"github_source_id" => source_id, "github_source_path" => path} = attrs.meta
+
+    existing =
+      Repo.one(
+        from(s in Skill,
+          where: s.source_kind == "github",
+          where: fragment("?->>'github_source_id'", s.meta) == ^source_id,
+          where: fragment("?->>'github_source_path'", s.meta) == ^path,
+          order_by: s.id,
+          limit: 1
+        )
+      )
+
+    case existing || Repo.get_by(Skill, slug: attrs.slug) do
+      nil ->
+        attrs
+
+      skill ->
+        if existing || (unique_slug? and not github_source_conflict?(skill, attrs)) do
+          lock_skill_identity(skill.id, skill.slug)
+          %{attrs | id: skill.id, slug: skill.slug}
+        else
+          reserve_github_alias(attrs, source_id, path)
+        end
+    end
+  end
+
+  defp reserve_github_alias(attrs, source_id, path) do
+    suffix =
+      :crypto.hash(:sha256, [source_id, path]) |> binary_part(0, 8) |> Base.encode16(case: :lower)
+
+    slug = attrs.slug <> "-" <> suffix
+    id = "github/" <> slug
+    lock_skill_identity(id, slug)
+
+    if Repo.exists?(from(s in Skill, where: s.id == ^id or s.slug == ^slug)) do
+      Repo.rollback(:reserved_slug_conflict)
+    end
+
+    %{attrs | id: id, slug: slug}
+  end
+
+  defp apply_current_source_metadata(
+         %{source_kind: "github", meta: %{"github_source_id" => id}} = attrs,
+         token
+       ) do
+    # The source editor takes its row lock before touching skills. Use the same lock order.
+    current = Repo.one(from(s in SkillSource, where: s.id == ^id, lock: "FOR SHARE"))
+
+    case SkillSources.check_sync_token(current, token) do
+      {:ok, source} -> SkillSources.put_inherited_metadata(attrs, source)
+      {:error, reason} -> Repo.rollback(reason)
+    end
+  end
+
+  defp apply_current_source_metadata(attrs, _token), do: attrs
+
   defp github_source_conflict?(skill, attrs) do
     case (skill.meta || %{})["github_source_id"] do
       nil ->
         skill.source_kind != "github" or skill.source_uri != attrs.source_uri
 
       id ->
-        id != attrs.meta["github_source_id"] or
-          skill.meta["github_source_path"] != attrs.meta["github_source_path"]
+        id != attrs.meta["github_source_id"]
     end
   end
 
@@ -609,7 +682,8 @@ defmodule Backplane.Skills.Publication do
     do:
       where(
         query,
-        [_s, r],
-        fragment("jsonb_exists(?->'document_metadata'->'tags', ?)", r.manifest, ^value)
+        [s, r],
+        ^value in s.tags or
+          fragment("jsonb_exists(?->'document_metadata'->'tags', ?)", r.manifest, ^value)
       )
 end

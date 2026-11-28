@@ -114,6 +114,9 @@ defmodule Backplane.Skills.ApiRouter do
       {:error, :generated_skill_read_only} ->
         json(conn, 409, %{error: "generated skills are read-only"})
 
+      {:error, :upstream_skill_read_only} ->
+        json(conn, 409, %{error: "upstream skills are read-only"})
+
       {:error, %Ecto.Changeset{} = changeset} ->
         json(conn, 422, %{errors: format_changeset_errors(changeset)})
     end
@@ -130,6 +133,9 @@ defmodule Backplane.Skills.ApiRouter do
 
       {:error, :generated_skill_read_only} ->
         json(conn, 409, %{error: "generated skills are read-only"})
+
+      {:error, :upstream_skill_read_only} ->
+        json(conn, 409, %{error: "upstream skills are read-only"})
 
       {:error, reason} ->
         json(conn, 500, %{error: format_reason(reason)})

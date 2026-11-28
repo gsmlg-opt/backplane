@@ -49,6 +49,7 @@ defmodule Backplane.Skills.Skill do
     |> validate_required(@required_fields)
     |> validate_archive_ref()
     |> unique_constraint(:slug)
+    |> enable_github_skill()
     |> mark_publication_pending()
   end
 
@@ -56,6 +57,7 @@ defmodule Backplane.Skills.Skill do
   def update_changeset(skill, attrs) do
     skill
     |> cast(attrs, ~w(content content_hash description tags category enabled)a)
+    |> enable_github_skill()
     |> mark_publication_pending()
   end
 
@@ -64,6 +66,13 @@ defmodule Backplane.Skills.Skill do
     skill
     |> cast(attrs, ~w(current_revision publication_status publication_diagnostic)a)
     |> validate_inclusion(:publication_status, ~w(ready invalid pending withdrawn))
+  end
+
+  defp enable_github_skill(changeset) do
+    case get_field(changeset, :source_kind) do
+      "github" -> put_change(changeset, :enabled, true)
+      _ -> changeset
+    end
   end
 
   defp mark_publication_pending(changeset) do

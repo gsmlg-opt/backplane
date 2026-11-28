@@ -6,8 +6,8 @@ defmodule Mix.Tasks.Backplane.Skills.Publish do
   @shortdoc "Preview or publish skills for one configured source"
   @moduledoc """
   Preview pending database skills with `mix backplane.skills.publish --database`, or
-  preview the selected skills of one GitHub source with `--source UUID`.
-  Pass `--apply` to publish the listed records. Disabled skills keep their state.
+  preview all skills under the configured path of one GitHub source with `--source UUID`.
+  Pass `--apply` to publish the listed records. GitHub skills are always enabled.
   """
   @requirements ["app.start"]
 
@@ -43,22 +43,36 @@ defmodule Mix.Tasks.Backplane.Skills.Publish do
 
   defp github(id, apply?) do
     with {:ok, id} <- Ecto.UUID.cast(id),
-         {:ok, source} <- SkillSources.get(id),
-         {:ok, entries} <- SkillSources.preview_sync(source) do
-      if apply? do
-        {:ok, result} = SkillSources.sync_skills(source, entries, source.sync_tags || [])
+         {:ok, source} <- SkillSources.get(id) do
+      github_source(source, apply?)
+    else
+      _ -> Mix.raise("Cannot preview configured GitHub source")
+    end
+  end
+
+  defp github_source(source, true) do
+    case SkillSources.sync_from_source(source) do
+      {:ok, result} ->
         success = Enum.map(result.published, &{&1.id, &1.revision})
         failed = Enum.map(result.errors, fn {slug, _} -> {slug, :failed} end)
         report(success ++ failed)
-      else
+
+      {:error, reason} ->
+        Mix.raise("Cannot sync configured GitHub source: #{inspect(reason)}")
+    end
+  end
+
+  defp github_source(source, _preview) do
+    case SkillSources.preview_sync(source) do
+      {:ok, entries} ->
         report(
           Enum.map(entries, fn entry ->
             {entry.slug, if(entry[:error], do: :failed, else: :preview)}
           end)
         )
-      end
-    else
-      _ -> Mix.raise("Cannot preview configured GitHub source")
+
+      {:error, reason} ->
+        Mix.raise("Cannot preview configured GitHub source: #{inspect(reason)}")
     end
   end
 

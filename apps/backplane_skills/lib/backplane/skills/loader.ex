@@ -30,6 +30,7 @@ defmodule Backplane.Skills.Loader do
         name: name,
         description: description,
         tags: normalize_list(Map.get(meta, "tags", [])),
+        category: optional_string(Map.get(meta, "category")),
         tools: normalize_list(Map.get(meta, "tools", [])),
         model: optional_string(Map.get(meta, "model")),
         version: version_string(Map.get(meta, "version", "1.0.0")),

@@ -85,6 +85,9 @@ defmodule Backplane.Skills.Sources.Database do
         nil ->
           {:error, :not_found}
 
+        %Skill{source_kind: "github"} ->
+          {:error, :upstream_skill_read_only}
+
         skill ->
           attrs = Map.new(attrs, fn {key, value} -> {to_string(key), value} end)
 
