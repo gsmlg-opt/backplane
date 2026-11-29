@@ -3,7 +3,7 @@ defmodule Backplane.Auth.ResourceOwners do
 
   @behaviour Backplane.Oauth.ResourceOwners
 
-  alias Backplane.Auth.{Accounts, RBAC}
+  alias Backplane.Auth.{Accounts, OAuth}
   alias Backplane.Auth.Schemas.User
   alias Backplane.Oauth.Ecto.OauthMapper
   alias Backplane.Oauth.ResourceOwner
@@ -25,19 +25,21 @@ defmodule Backplane.Auth.ResourceOwners do
 
   @impl true
   def authorized_scopes(%ResourceOwner{sub: sub}) do
-    with %User{} = user <- Accounts.get_user(sub) do
-      user
-      |> RBAC.effective_scope_names()
-      |> Backplane.Oauth.Ecto.Admin.get_scopes_by_names()
-      |> Enum.map(&OauthMapper.to_oauth_schema/1)
-    else
-      _missing -> []
+    case Accounts.get_user(sub) do
+      %User{active: true} -> Enum.map(OAuth.list_scopes(), &OauthMapper.to_oauth_schema/1)
+      _ -> []
     end
   end
 
   @impl true
-  def claims(%ResourceOwner{extra_claims: claims}, _scope) do
-    Map.put_new(claims || %{}, "email_verified", true)
+  def claims(%ResourceOwner{extra_claims: claims}, scope) do
+    allowed = String.split(scope || "")
+
+    fields =
+      if("email" in allowed, do: ["email", "email_verified"], else: []) ++
+        if "profile" in allowed, do: ["name"], else: []
+
+    Map.take(claims || %{}, fields)
   end
 
   defp to_result(%User{active: true} = user), do: {:ok, from_user(user)}
@@ -52,7 +54,7 @@ defmodule Backplane.Auth.ResourceOwners do
       last_login_at: user.last_login_at,
       extra_claims: %{
         "email" => user.email,
-        "email_verified" => true,
+        "email_verified" => not is_nil(user.email_verified_at),
         "name" => user.name
       }
     }

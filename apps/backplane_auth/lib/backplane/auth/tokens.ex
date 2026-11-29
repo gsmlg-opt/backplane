@@ -13,11 +13,11 @@ defmodule Backplane.Auth.Tokens do
   import Ecto.Changeset
   import Ecto.Query
 
-  alias Backplane.Auth.{Accounts, Audit, OAuth, Resources, TokenResources}
+  alias Backplane.Auth.{Accounts, Grants, OAuth, Resources, TokenResources}
   alias Backplane.Auth.Schemas.{SigningKey, User}
   alias Backplane.Repo
   alias Backplane.Settings.Encryption
-  alias Backplane.Oauth.Ecto.{Client, Token}
+  alias Backplane.Oauth.Ecto.{Client, QueryOptions, Token}
 
   @alg "RS256"
   @access_token_ttl 3_600
@@ -29,7 +29,7 @@ defmodule Backplane.Auth.Tokens do
     |> where(active: true)
     |> order_by(desc: :inserted_at)
     |> limit(1)
-    |> Repo.one()
+    |> Repo.one(QueryOptions.credentials())
     |> case do
       %SigningKey{} = key -> {:ok, key}
       nil -> create_signing_key()
@@ -41,7 +41,7 @@ defmodule Backplane.Auth.Tokens do
       SigningKey
       |> where([key], key.active == true or not is_nil(key.retired_at))
       |> order_by(desc: :active, desc: :inserted_at)
-      |> Repo.all()
+      |> Repo.all(QueryOptions.credentials())
       |> Enum.map(& &1.public_jwk)
 
     %{"keys" => keys}
@@ -59,10 +59,12 @@ defmodule Backplane.Auth.Tokens do
     now = System.system_time(:second)
     ttl = token.access_token_ttl || @access_token_ttl
 
+    public_id = Backplane.Oauth.Client.protocol_id(OAuth.get_client(client_id))
+
     audience =
       case TokenResources.resource_for_lineage(token) do
         {:ok, resource} -> Resources.uri(resource)
-        :unbound -> client_id
+        :unbound -> public_id
         {:error, :lineage_not_found} -> raise TokenResources.LineageError
       end
 
@@ -70,7 +72,7 @@ defmodule Backplane.Auth.Tokens do
       "iss" => Backplane.Oauth.Config.issuer(),
       "sub" => sub,
       "aud" => audience,
-      "client_id" => client_id,
+      "client_id" => public_id,
       "scope" => scope || "",
       "iat" => now,
       "exp" => now + ttl,
@@ -82,10 +84,26 @@ defmodule Backplane.Auth.Tokens do
 
   def verify_access_token(token) when is_binary(token) do
     with {:ok, claims} <- verify_jwt(token),
+         :ok <- validate_issuer(claims),
+         :ok <- validate_not_before(claims),
          :ok <- validate_expiration(claims),
          {:ok, token_record} <- active_access_token(token),
+         true <- claims["scope"] == token_record.scope and claims["sub"] == token_record.sub,
+         %Client{} = client <- OAuth.get_client(token_record.client_id),
+         true <- claims["client_id"] == Backplane.Oauth.Client.protocol_id(client),
+         true <- claims["aud"] == token_audience(token_record, client),
          :ok <- validate_token_principals(token_record) do
       {:ok, claims}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_token}
+    end
+  end
+
+  defp token_audience(token, client) do
+    case TokenResources.resource_for_token(token) do
+      {:ok, resource} -> Resources.uri(resource)
+      :unbound -> Backplane.Oauth.Client.protocol_id(client)
     end
   end
 
@@ -100,7 +118,7 @@ defmodule Backplane.Auth.Tokens do
              {:ok, token} <- active_access_token(encoded),
              {:ok, ^resource} <- TokenResources.resource_for_token(token),
              true <- claims["aud"] == Resources.uri(resource),
-             true <- claims["client_id"] == token.client_id,
+             {:ok, _} <- Grants.validate(token.id, token.client_id, token.sub, token.scope),
              true <- claims["sub"] == token.sub,
              true <- claims["scope"] == token.scope,
              true <- is_binary(claims["scope"]),
@@ -108,6 +126,7 @@ defmodule Backplane.Auth.Tokens do
              %User{active: true} = user <- Accounts.get_user(token.sub),
              true <- is_binary(token.client_id),
              %Client{} = client <- OAuth.get_client(token.client_id),
+             true <- claims["client_id"] == Backplane.Oauth.Client.protocol_id(client),
              true <- OAuth.client_enabled?(client),
              true <- OAuth.client_allows_resource?(client, resource) do
           {:ok,
@@ -129,27 +148,6 @@ defmodule Backplane.Auth.Tokens do
 
   def find_active_access_token(token) when is_binary(token), do: active_access_token(token)
 
-  ## Refresh token reuse detection
-
-  @doc """
-  Checks whether a failed refresh grant presented an already-rotated refresh
-  token. On reuse, audits the event and revokes every token the client holds
-  for that subject. Called from the token endpoint error path.
-  """
-  def detect_refresh_token_reuse(refresh_token, client_id)
-      when is_binary(refresh_token) and is_binary(client_id) do
-    with {:ok, _uuid} <- Ecto.UUID.cast(client_id),
-         %Token{} = token <- get_reused_refresh_token(refresh_token, client_id) do
-      audit_refresh_reuse(token)
-      revoke_family(token)
-      :reuse_detected
-    else
-      _no_reuse -> :ok
-    end
-  end
-
-  def detect_refresh_token_reuse(_refresh_token, _client_id), do: :ok
-
   ## Admin token management
 
   def list_tokens(limit \\ 100) when is_integer(limit) and limit > 0 do
@@ -157,11 +155,11 @@ defmodule Backplane.Auth.Tokens do
     |> preload(:client)
     |> order_by(desc: :inserted_at)
     |> limit(^limit)
-    |> Repo.all()
+    |> Repo.all(QueryOptions.credentials())
   end
 
   def revoke_token_by_id(id) when is_binary(id) do
-    case Repo.get(Token, id) do
+    case Repo.get(Token, id, QueryOptions.credentials()) do
       %Token{} = token -> revoke_token(token)
       nil -> {:error, :not_found}
     end
@@ -186,7 +184,7 @@ defmodule Backplane.Auth.Tokens do
       public_jwk: public_jwk,
       active: true
     })
-    |> Repo.insert()
+    |> Repo.insert(QueryOptions.credentials())
   end
 
   defp sign_jwt!(%SigningKey{} = key, claims) do
@@ -254,7 +252,7 @@ defmodule Backplane.Auth.Tokens do
   defp validate_not_before(_claims), do: :ok
 
   defp active_access_token(token) do
-    case Repo.get_by(Token, type: "access_token", value: token) do
+    case Repo.get_by(Token, [type: "access_token", value: token], QueryOptions.credentials()) do
       %Token{} = token ->
         if active_token?(token), do: {:ok, token}, else: {:error, :invalid_token}
 
@@ -264,7 +262,8 @@ defmodule Backplane.Auth.Tokens do
   end
 
   defp validate_token_principals(%Token{} = token) do
-    with %User{} = user <- Accounts.get_user(token.sub),
+    with {:ok, _} <- Grants.validate(token.id, token.client_id, token.sub, token.scope),
+         %User{} = user <- Accounts.get_user(token.sub),
          :ok <- validate_active_user(user),
          %Client{} = client <- OAuth.get_client(token.client_id),
          :ok <- validate_active_client(client) do
@@ -288,44 +287,6 @@ defmodule Backplane.Auth.Tokens do
 
   defp active_token?(%Token{}), do: false
 
-  defp get_reused_refresh_token(refresh_token, client_id) do
-    Token
-    |> where([token], token.client_id == ^client_id)
-    |> where([token], token.refresh_token == ^refresh_token)
-    |> where([token], not is_nil(token.refresh_token_revoked_at))
-    |> Repo.one()
-  end
-
-  defp audit_refresh_reuse(%Token{} = token) do
-    Audit.record(
-      "token.refresh_reuse_detected",
-      %{actor_type: "oauth_client", actor_id: token.client_id},
-      %{
-        target_type: "oauth_token",
-        target_id: token.id,
-        severity: "error",
-        metadata: %{"sub" => token.sub}
-      }
-    )
-  end
-
-  defp revoke_family(%Token{client_id: client_id, sub: sub}) do
-    now = now()
-
-    tokens =
-      Token
-      |> where([candidate], candidate.client_id == ^client_id)
-      |> where([candidate], candidate.sub == ^sub)
-      |> Repo.all()
-
-    Token
-    |> where([candidate], candidate.client_id == ^client_id)
-    |> where([candidate], candidate.sub == ^sub)
-    |> Repo.update_all(set: [revoked_at: now, refresh_token_revoked_at: now, updated_at: now])
-
-    Enum.each(tokens, &invalidate_boruta_cache/1)
-  end
-
   defp revoke_token(%Token{} = token) do
     result =
       token
@@ -338,9 +299,7 @@ defmodule Backplane.Auth.Tokens do
     end
   end
 
-  # Boruta serves token lookups from its Nebulex cache; direct Repo writes
-  # must invalidate the corresponding entries or revocation is delayed until
-  # the cache entry expires.
+  # Clear the optional OAuth cache for consumers that enable it.
   defp invalidate_boruta_cache(%Token{type: type, value: value, refresh_token: refresh_token}) do
     Backplane.Oauth.Ecto.TokenStore.invalidate(%Backplane.Oauth.Token{
       type: type,
@@ -356,7 +315,7 @@ defmodule Backplane.Auth.Tokens do
          {:ok, private_jwk} <- Formata.JSON.decode(raw_jwk) do
       private_jwk
     else
-      _error -> raise "could not decrypt auth signing key #{inspect(encrypted)}"
+      _error -> raise "could not decrypt auth signing key"
     end
   end
 end

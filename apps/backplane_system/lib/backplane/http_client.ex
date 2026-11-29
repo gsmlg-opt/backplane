@@ -11,6 +11,8 @@ defmodule Backplane.HTTPClient do
     * exactly one of `:json`, `:form` or `:body`
     * `:receive_timeout` (total request deadline, default 15 s) and
       `:connect_options` (`:timeout`, `:proxy`, `:proxy_headers`)
+    * `:connect_address` — dial a caller-validated IP with the original URL
+      authority and TLS identity. Requires `redirect: false`.
     * `:proxy` — an explicit `{scheme, host, port, opts}` tuple, or `:env` to
       resolve `HTTP(S)_PROXY`/`ALL_PROXY`/`NO_PROXY` (see `Proxy`)
     * `:redirect` (default `true`), `:decode_body` (default `true`), `:raw`
@@ -215,6 +217,7 @@ defmodule Backplane.HTTPClient do
       http1_reuse: Keyword.get(opts, :http1_reuse, true)
     ]
     |> put_proxy(opts, connect, url)
+    |> put_if(:connect_address, Keyword.get(opts, :connect_address))
     |> put_if(:adapter, Keyword.get(opts, :adapter))
     |> put_if(:prefer_ipv6, if(Keyword.get(opts, :inet6, false), do: true))
   end

@@ -18,6 +18,13 @@ defmodule Backplane.Auth.Schemas.Session do
     field :revoked_at, :utc_datetime_usec
     field :metadata, :map, default: %{}
 
+    field :primary_authenticated_at, :utc_datetime_usec
+    field :authenticated_at, :utc_datetime_usec
+    field :last_seen_at, :utc_datetime_usec
+    field :mfa_verified_at, :utc_datetime_usec
+    field :amr, {:array, :string}, default: []
+    field :security_version, :integer
+
     belongs_to :user, User
 
     timestamps()
@@ -25,7 +32,21 @@ defmodule Backplane.Auth.Schemas.Session do
 
   def changeset(session, attrs) do
     session
-    |> cast(attrs, [:user_id, :token_hash, :user_agent, :ip, :expires_at, :revoked_at, :metadata])
+    |> cast(attrs, [
+      :user_id,
+      :token_hash,
+      :user_agent,
+      :ip,
+      :expires_at,
+      :revoked_at,
+      :metadata,
+      :primary_authenticated_at,
+      :authenticated_at,
+      :last_seen_at,
+      :mfa_verified_at,
+      :amr,
+      :security_version
+    ])
     |> validate_required([:user_id, :token_hash, :expires_at])
     |> foreign_key_constraint(:user_id)
     |> unique_constraint(:token_hash)

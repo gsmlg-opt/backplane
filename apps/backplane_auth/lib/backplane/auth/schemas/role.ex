@@ -1,5 +1,5 @@
 defmodule Backplane.Auth.Schemas.Role do
-  @moduledoc "Reusable role that grants Backplane Auth OAuth scopes."
+  @moduledoc "A role used to group public Backplane user accounts."
 
   use Ecto.Schema
   import Ecto.Changeset

@@ -1,5 +1,7 @@
 import Config
 
+config :backplane_auth, resource_auth_mode: :development
+
 config :backplane, env: :dev
 config :backplane_auth, allow_insecure_resource_origins: true
 

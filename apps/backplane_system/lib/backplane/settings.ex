@@ -23,6 +23,67 @@ defmodule Backplane.Settings do
   # --- Defaults ---
 
   @defaults %{
+    "auth.ttl.transaction" => %{
+      value: 600,
+      type: "integer",
+      desc: "Login and authorization transaction lifetime in seconds"
+    },
+    "auth.ttl.mfa_challenge" => %{
+      value: 300,
+      type: "integer",
+      desc: "MFA challenge lifetime in seconds"
+    },
+    "auth.ttl.enrollment" => %{
+      value: 600,
+      type: "integer",
+      desc: "Pending TOTP enrollment lifetime in seconds"
+    },
+    "auth.ttl.recent" => %{
+      value: 300,
+      type: "integer",
+      desc: "Recent authentication window in seconds"
+    },
+    "auth.ttl.verify" => %{
+      value: 86400,
+      type: "integer",
+      desc: "Email confirmation lifetime in seconds"
+    },
+    "auth.ttl.reset" => %{
+      value: 1200,
+      type: "integer",
+      desc: "Password reset lifetime in seconds"
+    },
+    "auth.ttl.invite" => %{
+      value: 259_200,
+      type: "integer",
+      desc: "Invitation lifetime in seconds"
+    },
+    "auth.ttl.session" => %{
+      value: 86400,
+      type: "integer",
+      desc: "Browser session absolute lifetime in seconds"
+    },
+    "auth.ttl.idle" => %{
+      value: 43200,
+      type: "integer",
+      desc: "Browser session idle lifetime in seconds"
+    },
+    "auth.oauth.cimd_sources" => %{
+      value: %{},
+      type: "json",
+      desc: "Approved OAuth client metadata documents and local scope/resource policy"
+    },
+    "auth.registration.open" => %{
+      value: false,
+      type: "boolean",
+      desc: "Allow public account registration"
+    },
+    "auth.mail.from" => %{value: nil, type: "string", desc: "Verified Postmark sender address"},
+    "auth.mail.postmark_credential" => %{
+      value: nil,
+      type: "string",
+      desc: "Vault name for the Postmark server token"
+    },
     "clients.auth_bypass.enabled" => %{
       value: false,
       type: "boolean",

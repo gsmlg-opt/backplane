@@ -178,7 +178,7 @@ defmodule Backplane.Transport.McpPlug do
       {:mcp_notification, notification} ->
         chunk_data = SSE.encode("message", notification)
 
-        case Plug.Conn.chunk(conn, chunk_data) do
+        case authorized_chunk(conn, chunk_data) do
           {:ok, conn} -> sse_loop(conn, keepalive_at)
           {:error, _} -> conn
         end
@@ -187,7 +187,7 @@ defmodule Backplane.Transport.McpPlug do
         case Backplane.McpProtocol.SSE.Streaming.poll_connection(conn) do
           {kind, conn} when kind in [:pending, :more] ->
             if System.monotonic_time(:millisecond) >= keepalive_at do
-              case Plug.Conn.chunk(conn, ": keepalive\n\n") do
+              case authorized_chunk(conn, ": keepalive\n\n") do
                 {:ok, conn} -> sse_loop(conn)
                 {:error, _} -> conn
               end
@@ -199,6 +199,14 @@ defmodule Backplane.Transport.McpPlug do
             conn
         end
     end
+  end
+
+  defp authorized_chunk(conn, data) do
+    if Backplane.Auth.ResourceAuthPlug.stream_allowed?(conn) == true,
+      do: Plug.Conn.chunk(conn, data),
+      else: {:error, :authorization_changed}
+  rescue
+    _ in [Postgrex.Error, DBConnection.ConnectionError] -> {:error, :authorization_unavailable}
   end
 
   @doc false

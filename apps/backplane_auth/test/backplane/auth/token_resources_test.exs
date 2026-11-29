@@ -8,12 +8,6 @@ defmodule Backplane.Auth.TokenResourcesTest do
   alias Backplane.Repo
   alias Backplane.Oauth.Ecto.Token
 
-  setup do
-    clear_boruta_cache()
-    on_exit(&clear_boruta_cache/0)
-    :ok
-  end
-
   test "endpoint resources persist and resolve" do
     client = oauth_client_fixture!()
     token = insert_token!(client_id: client.id, type: "code", value: unique("endpoint-bind"))
@@ -363,7 +357,7 @@ defmodule Backplane.Auth.TokenResourcesTest do
     assert :unbound = TokenResources.resource_for_lineage(token)
   end
 
-  test "binding failure revokes the issued token and invalidates both Boruta cache keys" do
+  test "binding failure revokes the issued token without publishing credentials to cache" do
     user = auth_user_fixture!()
     client = oauth_client_fixture!()
 
@@ -378,8 +372,11 @@ defmodule Backplane.Auth.TokenResourcesTest do
       )
 
     assert %Backplane.Oauth.Token{} = Backplane.Oauth.Ecto.AccessTokens.get_by(value: token.value)
-    assert {:ok, _cached} = Backplane.Oauth.Ecto.TokenStore.get(value: token.value)
-    assert {:ok, _cached} = Backplane.Oauth.Ecto.TokenStore.get(refresh_token: token.refresh_token)
+    assert {:ok, _} = Backplane.Oauth.Authorization.AccessToken.authorize(value: token.value)
+    assert {:error, "Not cached."} = Backplane.Oauth.Ecto.TokenStore.get(value: token.value)
+
+    assert {:error, "Not cached."} =
+             Backplane.Oauth.Ecto.TokenStore.get(refresh_token: token.refresh_token)
 
     assert {:ok, _binding} =
              TokenResources.bind_issued("access_token", client.id, token.value, :mcp)
@@ -390,6 +387,10 @@ defmodule Backplane.Auth.TokenResourcesTest do
     revoked = Repo.reload!(token)
     assert %DateTime{} = revoked.revoked_at
     assert %DateTime{} = revoked.refresh_token_revoked_at
+
+    assert {:error, %Backplane.Oauth.Error{error: :invalid_access_token}} =
+             Backplane.Oauth.Authorization.AccessToken.authorize(value: token.value)
+
     assert {:error, "Not cached."} = Backplane.Oauth.Ecto.TokenStore.get(value: token.value)
 
     assert {:error, "Not cached."} =
@@ -437,11 +438,6 @@ defmodule Backplane.Auth.TokenResourcesTest do
     %Token{}
     |> Ecto.Changeset.change(attrs)
     |> Repo.insert!()
-  end
-
-  defp clear_boruta_cache do
-    _ = Backplane.Oauth.Cache.delete_all()
-    :ok
   end
 
   defp unique(prefix), do: "#{prefix}-#{System.unique_integer([:positive, :monotonic])}"

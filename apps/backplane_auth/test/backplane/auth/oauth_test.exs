@@ -81,6 +81,122 @@ defmodule Backplane.Auth.OAuthTest do
       assert ["openid"] = scope_names(client.authorized_scopes)
     end
 
+    test "resolves configured static identifiers without exposing an alias client's internal UUID" do
+      protocol_id = "opaque-client-id"
+
+      assert {:ok, %Client{id: id, public_identifier: ^protocol_id}} =
+               Auth.OAuth.create_client(client_attrs(client_id: protocol_id))
+
+      assert id != protocol_id
+      assert %Client{id: ^id} = Auth.OAuth.resolve_protocol_client(protocol_id)
+      assert %Backplane.Oauth.Client{id: ^id} = BorutaClients.resolve_protocol_client(protocol_id)
+      refute Auth.OAuth.resolve_protocol_client(id)
+      refute BorutaClients.resolve_protocol_client(id)
+
+      assert {:error, changeset} =
+               Auth.OAuth.create_client(
+                 client_attrs(client_id: protocol_id, scopes: ["unassigned-on-duplicate"])
+               )
+
+      assert %{client_id: [_message]} = errors_on(changeset)
+      refute Auth.OAuth.get_scope("unassigned-on-duplicate")
+    end
+
+    test "reserves UUID and CIMD identifiers in their respective namespaces" do
+      uuid = Ecto.UUID.generate()
+
+      assert {:ok, %Client{id: ^uuid, public_identifier: nil}} =
+               Auth.OAuth.create_client(client_attrs(client_id: uuid))
+
+      assert %Client{id: ^uuid} = Auth.OAuth.resolve_protocol_client(uuid)
+
+      assert {:error, changeset} = Auth.OAuth.create_client(client_attrs(client_id: uuid))
+      assert %{client_id: [_message]} = errors_on(changeset)
+
+      assert {:error, changeset} =
+               Auth.OAuth.create_client(
+                 client_attrs(client_id: "https://app.example.test/client.json")
+               )
+
+      assert %{client_id: [_message]} = errors_on(changeset)
+    end
+
+    test "edits static client settings while retaining the secret on a blank edit" do
+      assert {:ok, %{client: %Client{id: id} = client, secret: "known-client-secret"}} =
+               Auth.OAuth.create_client(
+                 client_attrs(
+                   client_id: "my-confidential-app",
+                   client_secret: "known-client-secret",
+                   confidential: true,
+                   resources: [:mcp],
+                   metadata: %{"tenant" => "alpha"}
+                 )
+               )
+
+      callback = "https://app.example.test/new-callback"
+
+      assert {:ok, %Client{id: ^id} = updated} =
+               Auth.OAuth.update_client(client, %{
+                 name: "Renamed App",
+                 redirect_uris: [callback],
+                 scopes: ["profile"],
+                 resources: [:v1],
+                 client_secret: "",
+                 metadata: %{"tenant" => "ignored", "trusted_first_party" => true}
+               })
+
+      assert updated.name == "Renamed App"
+      assert updated.redirect_uris == [callback]
+      assert updated.secret == "known-client-secret"
+      assert updated.metadata["tenant"] == "alpha"
+      refute updated.metadata["trusted_first_party"]
+      assert Auth.OAuth.client_resources(updated) == [:v1]
+      assert scope_names(updated.authorized_scopes) == ["profile"]
+
+      assert {:error, changeset} =
+               Auth.OAuth.update_client(updated, %{client_id: "changed-identifier"})
+
+      assert %{client_id: [_message]} = errors_on(changeset)
+
+      assert {:error, changeset} =
+               Auth.OAuth.update_client(updated, %{redirect_uris: ["https://*.example.test/new"]})
+
+      assert %{redirect_uris: [_message]} = errors_on(changeset)
+
+      assert {:ok, rotated} =
+               Auth.OAuth.update_client(updated, %{client_secret: "replacement-secret"})
+
+      assert rotated.secret == "replacement-secret"
+      assert rotated.redirect_uris == [callback]
+      assert Auth.OAuth.resolve_protocol_client("my-confidential-app").id == id
+    end
+
+    test "restricts DCR client operations to scopes and resources and preserves profile metadata" do
+      profile_id = Ecto.UUID.generate()
+
+      assert {:ok, %Client{} = client} =
+               Auth.OAuth.create_client(
+                 client_attrs(
+                   metadata: %{"dcr_profile_id" => profile_id},
+                   supported_grant_types: ["authorization_code"],
+                   token_endpoint_auth_methods: ["none"]
+                 )
+               )
+
+      assert client.supported_grant_types == ["authorization_code"]
+      assert client.token_endpoint_auth_methods == ["none"]
+      assert {:error, :managed_client} = Auth.OAuth.update_client(client, %{name: "Different App"})
+
+      assert {:ok, updated} =
+               Auth.OAuth.update_client(client, %{scopes: ["openid"], resources: [:mcp]})
+
+      assert updated.name == client.name
+      assert updated.redirect_uris == client.redirect_uris
+      assert updated.metadata["dcr_profile_id"] == profile_id
+      assert scope_names(updated.authorized_scopes) == ["openid"]
+      assert Auth.OAuth.client_resources(updated) == [:mcp]
+    end
+
     test "requires PKCE for public clients" do
       assert {:error, changeset} =
                Auth.OAuth.create_client(%{
@@ -292,7 +408,7 @@ defmodule Backplane.Auth.OAuthTest do
       refute Auth.OAuth.enabled_client_for_resource?(:v1)
     end
 
-    test "updates resources while preserving metadata, disabled state, scopes, and cache coherence" do
+    test "updates resources while preserving metadata, disabled state, scopes, and authoritative reads" do
       created =
         oauth_client!(
           scopes: ["openid", "github::*"],
@@ -300,7 +416,7 @@ defmodule Backplane.Auth.OAuthTest do
           metadata: %{"tenant" => "alpha", "disabled" => true}
         )
 
-      assert prime_client_cache(created.id).metadata["backplane_resources"] == ["mcp"]
+      assert BorutaClients.get_client(created.id).metadata["backplane_resources"] == ["mcp"]
 
       client = Auth.OAuth.get_client(created.id)
       assert {:ok, updated} = Auth.OAuth.update_client_resources(client, [:v1, :mcp])
@@ -310,14 +426,14 @@ defmodule Backplane.Auth.OAuthTest do
       assert Auth.OAuth.client_disabled?(updated)
       assert scope_names(updated.authorized_scopes) == ["github::*", "openid"]
 
-      cached = BorutaClients.get_client(updated.id)
-      assert cached.metadata["backplane_resources"] == ["mcp", "v1"]
-      assert cached.metadata["tenant"] == "alpha"
-      assert cached.metadata["disabled"]
-      assert scope_names(cached.authorized_scopes) == ["github::*", "openid"]
+      reloaded = BorutaClients.get_client(updated.id)
+      assert reloaded.metadata["backplane_resources"] == ["mcp", "v1"]
+      assert reloaded.metadata["tenant"] == "alpha"
+      assert reloaded.metadata["disabled"]
+      assert scope_names(reloaded.authorized_scopes) == ["github::*", "openid"]
     end
 
-    test "disabling a client preserves resources, metadata, scopes, and cache coherence" do
+    test "disabling a client preserves resources, metadata, scopes, and authoritative reads" do
       client =
         oauth_client!(
           scopes: ["openid", "github::*"],
@@ -325,8 +441,8 @@ defmodule Backplane.Auth.OAuthTest do
           metadata: %{"tenant" => "alpha"}
         )
 
-      cached_before = prime_client_cache(client.id)
-      refute cached_before.metadata["disabled"]
+      previous_client = BorutaClients.get_client(client.id)
+      refute previous_client.metadata["disabled"]
 
       assert {:ok, disabled} = Auth.OAuth.disable_client(client)
       assert Auth.OAuth.client_disabled?(disabled)
@@ -334,11 +450,11 @@ defmodule Backplane.Auth.OAuthTest do
       assert disabled.metadata["tenant"] == "alpha"
       assert scope_names(disabled.authorized_scopes) == ["github::*", "openid"]
 
-      cached = BorutaClients.get_client(disabled.id)
-      assert cached.metadata["disabled"]
-      assert cached.metadata["backplane_resources"] == ["mcp", "v1"]
-      assert cached.metadata["tenant"] == "alpha"
-      assert scope_names(cached.authorized_scopes) == ["github::*", "openid"]
+      reloaded = BorutaClients.get_client(disabled.id)
+      assert reloaded.metadata["disabled"]
+      assert reloaded.metadata["backplane_resources"] == ["mcp", "v1"]
+      assert reloaded.metadata["tenant"] == "alpha"
+      assert scope_names(reloaded.authorized_scopes) == ["github::*", "openid"]
     end
 
     test "resource updates preserve state changed after the caller snapshot" do
@@ -350,7 +466,7 @@ defmodule Backplane.Auth.OAuthTest do
         )
         |> then(&Auth.OAuth.get_client(&1.id))
 
-      _cached_stale = prime_client_cache(stale.id)
+      _previous_client = BorutaClients.get_client(stale.id)
       concurrent_scope = scope!("github::*")
       current = Auth.OAuth.get_client(stale.id)
 
@@ -372,13 +488,13 @@ defmodule Backplane.Auth.OAuthTest do
       assert Auth.OAuth.client_disabled?(updated)
       assert scope_names(updated.authorized_scopes) == ["github::*"]
 
-      _cached = BorutaClients.get_client(updated.id)
-      assert {:ok, cached} = ClientStore.get_client(updated.id)
-      assert cached.metadata["backplane_resources"] == ["v1"]
-      assert cached.metadata["tenant"] == "current"
-      assert cached.metadata["concurrent"] == "kept"
-      assert cached.metadata["disabled"]
-      assert scope_names(cached.authorized_scopes) == ["github::*"]
+      reloaded = BorutaClients.get_client(updated.id)
+      assert {:error, "Client not cached."} = ClientStore.get_client(updated.id)
+      assert reloaded.metadata["backplane_resources"] == ["v1"]
+      assert reloaded.metadata["tenant"] == "current"
+      assert reloaded.metadata["concurrent"] == "kept"
+      assert reloaded.metadata["disabled"]
+      assert scope_names(reloaded.authorized_scopes) == ["github::*"]
     end
 
     test "disabling preserves state changed after the caller snapshot" do
@@ -390,7 +506,7 @@ defmodule Backplane.Auth.OAuthTest do
         )
         |> then(&Auth.OAuth.get_client(&1.id))
 
-      _cached_stale = prime_client_cache(stale.id)
+      _previous_client = BorutaClients.get_client(stale.id)
       concurrent_scope = scope!("github::*")
       current = Auth.OAuth.get_client(stale.id)
 
@@ -411,16 +527,16 @@ defmodule Backplane.Auth.OAuthTest do
       assert disabled.metadata["concurrent"] == "kept"
       assert scope_names(disabled.authorized_scopes) == ["github::*"]
 
-      _cached = BorutaClients.get_client(disabled.id)
-      assert {:ok, cached} = ClientStore.get_client(disabled.id)
-      assert cached.metadata["disabled"]
-      assert cached.metadata["backplane_resources"] == ["v1"]
-      assert cached.metadata["tenant"] == "current"
-      assert cached.metadata["concurrent"] == "kept"
-      assert scope_names(cached.authorized_scopes) == ["github::*"]
+      reloaded = BorutaClients.get_client(disabled.id)
+      assert {:error, "Client not cached."} = ClientStore.get_client(disabled.id)
+      assert reloaded.metadata["disabled"]
+      assert reloaded.metadata["backplane_resources"] == ["v1"]
+      assert reloaded.metadata["tenant"] == "current"
+      assert reloaded.metadata["concurrent"] == "kept"
+      assert scope_names(reloaded.authorized_scopes) == ["github::*"]
     end
 
-    test "HTTPS rejection leaves metadata, scopes, and the Boruta cache unchanged" do
+    test "HTTPS rejection preserves persisted metadata and scopes" do
       client =
         oauth_client!(
           scopes: ["openid", "github::*"],
@@ -429,8 +545,8 @@ defmodule Backplane.Auth.OAuthTest do
         )
 
       persisted_before = Auth.OAuth.get_client(client.id)
-      _cached_before = prime_client_cache(client.id)
-      assert {:ok, cached_before} = ClientStore.get_client(client.id)
+      _previous_client = BorutaClients.get_client(client.id)
+      assert {:error, "Client not cached."} = ClientStore.get_client(client.id)
 
       Application.put_env(:backplane, :api_url, "http://localhost:4220")
 
@@ -439,10 +555,10 @@ defmodule Backplane.Auth.OAuthTest do
       persisted_after = Auth.OAuth.get_client(client.id)
       assert persisted_after.metadata == persisted_before.metadata
       assert scope_names(persisted_after.authorized_scopes) == ["github::*", "openid"]
-      assert ClientStore.get_client(client.id) == {:ok, cached_before}
+      assert {:error, "Client not cached."} = ClientStore.get_client(client.id)
     end
 
-    test "invalid resource updates leave metadata, scopes, and the Boruta cache unchanged" do
+    test "invalid resource updates preserve persisted metadata and scopes" do
       client =
         oauth_client!(
           scopes: ["openid", "github::*"],
@@ -451,8 +567,8 @@ defmodule Backplane.Auth.OAuthTest do
         )
 
       persisted_before = Auth.OAuth.get_client(client.id)
-      _cached_before = prime_client_cache(client.id)
-      assert {:ok, cached_before} = ClientStore.get_client(client.id)
+      _previous_client = BorutaClients.get_client(client.id)
+      assert {:error, "Client not cached."} = ClientStore.get_client(client.id)
 
       assert {:error, :invalid_resource} =
                Auth.OAuth.update_client_resources(client, [:mcp, :invalid])
@@ -460,7 +576,7 @@ defmodule Backplane.Auth.OAuthTest do
       persisted_after = Auth.OAuth.get_client(client.id)
       assert persisted_after.metadata == persisted_before.metadata
       assert scope_names(persisted_after.authorized_scopes) == ["github::*", "openid"]
-      assert ClientStore.get_client(client.id) == {:ok, cached_before}
+      assert {:error, "Client not cached."} = ClientStore.get_client(client.id)
     end
 
     test "rejects non-list resource updates without crashing" do
@@ -506,7 +622,7 @@ defmodule Backplane.Auth.OAuthTest do
           metadata: %{"tenant" => "alpha"}
         )
 
-      _cached_before = prime_client_cache(client.id)
+      _previous_client = BorutaClients.get_client(client.id)
 
       assert {:ok, updated} = Auth.OAuth.update_client_resources(client, [])
       assert updated.metadata["backplane_resources"] == []
@@ -516,10 +632,10 @@ defmodule Backplane.Auth.OAuthTest do
       assert updated.metadata["tenant"] == "alpha"
       assert scope_names(updated.authorized_scopes) == ["github::*", "openid"]
 
-      cached = BorutaClients.get_client(updated.id)
-      assert cached.metadata["backplane_resources"] == []
-      assert cached.metadata["tenant"] == "alpha"
-      assert scope_names(cached.authorized_scopes) == ["github::*", "openid"]
+      reloaded = BorutaClients.get_client(updated.id)
+      assert reloaded.metadata["backplane_resources"] == []
+      assert reloaded.metadata["tenant"] == "alpha"
+      assert scope_names(reloaded.authorized_scopes) == ["github::*", "openid"]
       refute Auth.OAuth.enabled_client_for_resource?(:mcp)
       refute Auth.OAuth.enabled_client_for_resource?(:v1)
     end
@@ -598,14 +714,6 @@ defmodule Backplane.Auth.OAuthTest do
   end
 
   defp scope_names(scopes), do: scopes |> Enum.map(& &1.name) |> Enum.sort()
-
-  defp prime_client_cache(client_id) do
-    on_exit(fn ->
-      ClientStore.invalidate(%Backplane.Oauth.Client{id: client_id})
-    end)
-
-    BorutaClients.get_client(client_id)
-  end
 
   defp unique_scope_name(prefix),
     do: "#{prefix}::#{System.unique_integer([:positive])}"

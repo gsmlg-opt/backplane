@@ -38,10 +38,16 @@ defmodule Backplane.Auth.ResourceAuthPlug do
   end
 
   @impl true
-  def call(%Plug.Conn{private: %{backplane_endpoint: %Endpoint{} = endpoint}} = conn, opts),
+  def call(conn, opts) do
+    admit(conn, opts)
+  rescue
+    _ in [DBConnection.ConnectionError, Postgrex.Error] -> unavailable(conn, opts)
+  end
+
+  defp admit(%Plug.Conn{private: %{backplane_endpoint: %Endpoint{} = endpoint}} = conn, opts),
     do: call_endpoint(conn, endpoint, opts)
 
-  def call(conn, %{resource: resource} = opts) do
+  defp admit(conn, %{resource: resource} = opts) do
     case bearer_credential(conn) do
       :missing -> resolve_anonymous_access(conn, resource, opts, :missing)
       :invalid -> resolve_anonymous_access(conn, resource, opts, :invalid)
@@ -159,6 +165,9 @@ defmodule Backplane.Auth.ResourceAuthPlug do
           :open | :oauth_required | :client_required | :unavailable
   def anonymous_access(resource, allow_client_bypass \\ false) do
     cond do
+      Application.get_env(:backplane_auth, :resource_auth_mode, :required) != :development ->
+        :oauth_required
+
       OAuth.enabled_client_for_resource?(resource) ->
         :oauth_required
 
@@ -173,6 +182,35 @@ defmodule Backplane.Auth.ResourceAuthPlug do
         end
     end
   end
+
+  @doc "Recheck the credential before delivering another event on an admitted stream."
+  def stream_allowed?(%{assigns: %{resource_auth: %{kind: :oauth, resource: resource}}} = conn) do
+    with {:ok, token} <- bearer_credential(conn),
+         {:ok, _} <- Tokens.verify_resource_access_token(token, resource),
+         do: true
+  end
+
+  def stream_allowed?(%{assigns: %{resource_auth: %{kind: :open, resource: resource}}}),
+    do: anonymous_access(resource, true) == :open
+
+  def stream_allowed?(
+        %{assigns: %{resource_auth: %{kind: :client_token, client_id: id, resource: resource}}} =
+          conn
+      ) do
+    with {:ok, token} <- bearer_credential(conn),
+         {:ok, %{id: ^id}} <- Clients.verify_token(token),
+         do: stream_client_allowed?(resource, id)
+  end
+
+  def stream_allowed?(_), do: false
+
+  defp stream_client_allowed?({:endpoint, name, base}, id) do
+    with {:ok, feature} <- endpoint_feature(base),
+         {:ok, endpoint} <- Endpoints.active(name, feature),
+         do: Endpoints.client_allowed?(endpoint, :client_token, id)
+  end
+
+  defp stream_client_allowed?(_, _), do: true
 
   defp oauth_success(conn, resource, oauth) do
     auth = %{

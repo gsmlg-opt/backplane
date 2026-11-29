@@ -15,7 +15,7 @@ defmodule Backplane.Auth.BorutaTokenGeneratorTest do
                pkce: true,
                confidential: false,
                authorize_scope: true,
-               access_token_ttl: 1_800,
+               access_token_ttl: 600,
                authorization_code_ttl: 60,
                refresh_token_ttl: 2_592_000,
                supported_grant_types: ["authorization_code", "refresh_token"],

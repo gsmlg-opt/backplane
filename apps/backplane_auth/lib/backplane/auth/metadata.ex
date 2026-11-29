@@ -9,7 +9,9 @@ defmodule Backplane.Auth.Metadata do
   @spec authorization_server() :: map()
   def authorization_server do
     %{
+      client_id_metadata_document_supported: Backplane.Auth.CIMD.enabled?(),
       issuer: WebOrigins.api_base_url(),
+      authorization_response_iss_parameter_supported: true,
       authorization_endpoint: WebOrigins.api_url("/oauth/authorize"),
       token_endpoint: WebOrigins.api_url("/oauth/token"),
       jwks_uri: WebOrigins.api_url("/oauth/jwks"),
@@ -25,6 +27,15 @@ defmodule Backplane.Auth.Metadata do
       protected_resources: Enum.map(Resources.keys(), &Resources.uri/1),
       code_challenge_methods_supported: ["S256"]
     }
+    |> registration_endpoint()
+  end
+
+  defp registration_endpoint(metadata) do
+    if Backplane.Auth.DynamicRegistration.enabled?() do
+      Map.put(metadata, :registration_endpoint, WebOrigins.api_url("/oauth/register"))
+    else
+      metadata
+    end
   end
 
   @spec openid_configuration() :: map()

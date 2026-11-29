@@ -14,6 +14,9 @@ defmodule Backplane.Auth.Schemas.User do
     field :email, :string
     field :name, :string
     field :active, :boolean, default: true
+    field :email_verified_at, :utc_datetime_usec
+    field :security_version, :integer, default: 1
+    field :authorization_version, :integer, default: 1
     field :last_login_at, :utc_datetime_usec
     field :metadata, :map, default: %{}
 
@@ -30,6 +33,8 @@ defmodule Backplane.Auth.Schemas.User do
     |> cast(attrs, [:email, :name, :active, :last_login_at, :metadata])
     |> update_change(:email, &normalize_email/1)
     |> validate_required([:email])
+    |> validate_length(:email, max: 254)
+    |> validate_length(:name, max: 255)
     |> validate_format(:email, ~r/^[^\s]+@[^\s]+$/)
     |> unique_constraint(:email, name: :auth_users_lower_email_index)
   end

@@ -1,6 +1,6 @@
 defmodule Backplane.Accounts do
   @moduledoc """
-  Human identity and upstream auth-provider context for Backplane inbound OAuth.
+  Legacy identity compatibility and upstream auth-provider configuration.
   """
 
   import Ecto.Query
@@ -40,23 +40,19 @@ defmodule Backplane.Accounts do
   @spec update_auth_provider(AuthProvider.t(), map()) ::
           {:ok, AuthProvider.t()} | {:error, Ecto.Changeset.t()}
   def update_auth_provider(%AuthProvider{} = provider, attrs) when is_map(attrs) do
-    result =
-      provider
-      |> AuthProvider.changeset(attrs)
-      |> Repo.update()
-
-    sanitize_result(result)
+    provider
+    |> AuthProvider.changeset(attrs)
+    |> Repo.update()
+    |> sanitize_result()
   end
 
   @spec rotate_auth_provider_secret(AuthProvider.t(), String.t()) ::
           {:ok, AuthProvider.t()} | {:error, Ecto.Changeset.t()}
   def rotate_auth_provider_secret(%AuthProvider{} = provider, secret) when is_binary(secret) do
-    result =
-      provider
-      |> AuthProvider.secret_changeset(secret)
-      |> Repo.update()
-
-    sanitize_result(result)
+    provider
+    |> AuthProvider.secret_changeset(secret)
+    |> Repo.update()
+    |> sanitize_result()
   end
 
   @spec fetch_auth_provider_secret(AuthProvider.t() | String.t()) ::
@@ -96,7 +92,8 @@ defmodule Backplane.Accounts do
   @spec provision_federated_user(AuthProvider.t(), map()) ::
           {:ok, provision_result()} | {:error, term()}
   def provision_federated_user(%AuthProvider{} = provider, claims) when is_map(claims) do
-    with {:ok, subject} <- fetch_claim(claims, "sub") do
+    with :ok <- ensure_legacy_identity_writable(),
+         {:ok, subject} <- fetch_claim(claims, "sub") do
       now = DateTime.utc_now()
       email = claims_value(claims, "email")
       name = claims_value(claims, "name")
@@ -105,6 +102,22 @@ defmodule Backplane.Accounts do
       provider
       |> provision_identity(subject, email, name, raw_claims, now)
       |> recover_identity_conflict(provider, subject, email, name, raw_claims, now)
+    end
+  end
+
+  defp ensure_legacy_identity_writable do
+    %{rows: [[expanded?]]} =
+      Repo.query!("SELECT to_regclass('auth_identity_cutovers') IS NOT NULL", [], log: false)
+
+    if expanded? do
+      case Repo.query!("SELECT completed_at FROM auth_identity_cutovers WHERE id = 1", [],
+             log: false
+           ).rows do
+        [[nil]] -> :ok
+        _ -> {:error, :canonical_identity_cutover}
+      end
+    else
+      :ok
     end
   end
 

@@ -22,7 +22,6 @@ defmodule Backplane.Auth.Fixtures do
   def oauth_client_fixture!(attrs \\ []) do
     attrs =
       attrs
-      |> Keyword.put_new(:client_id, "client-#{unique()}")
       |> Keyword.put_new(:name, "Test OAuth Client")
       |> Keyword.put_new(:redirect_uris, ["https://client.example.test/oauth/callback"])
       |> Keyword.put_new(:scopes, ["openid", "profile", "email"])
@@ -58,7 +57,8 @@ defmodule Backplane.Auth.Fixtures do
         refresh_token: true
       )
 
-    Backplane.Repo.get_by!(Backplane.Oauth.Ecto.Token, value: token.value)
+    row = Backplane.Repo.get_by!(Backplane.Oauth.Ecto.Token, value: token.value)
+    authorize_fixture!(row, user, client, scopes, nil)
   end
 
   @doc """
@@ -107,11 +107,34 @@ defmodule Backplane.Auth.Fixtures do
         resource
       )
 
-    Backplane.Repo.get_by!(Backplane.Oauth.Ecto.Token,
-      type: "access_token",
-      client_id: client.id,
-      value: oauth_token.value
-    )
+    row =
+      Backplane.Repo.get_by!(Backplane.Oauth.Ecto.Token,
+        type: "access_token",
+        client_id: client.id,
+        value: oauth_token.value
+      )
+
+    authorize_fixture!(row, user, client, scopes, resource)
+  end
+
+  defp authorize_fixture!(row, user, client, scopes, resource) do
+    {:ok, _} =
+      Backplane.Repo.transaction(fn ->
+        role_name = "fixture-#{unique()}"
+        {:ok, role} = Auth.RBAC.create_role(%{name: role_name, label: role_name})
+
+        for scope <- scopes do
+          Auth.OAuth.get_scope(scope) || Auth.OAuth.create_scope(%{name: scope})
+          {:ok, _} = Auth.RBAC.assign_role_scope(role, scope)
+        end
+
+        {:ok, _} = Auth.RBAC.assign_user_role(user, role)
+        user = Auth.Accounts.get_user(user.id)
+        grant = Auth.Grants.allow!(user, client, resource, Enum.join(scopes, " "))
+        {:ok, _} = Auth.Grants.snapshot(row.id, grant, user)
+      end)
+
+    row
   end
 
   defp client_with_secret(client, secret) when is_map(client) do

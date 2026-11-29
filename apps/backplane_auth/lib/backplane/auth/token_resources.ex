@@ -16,7 +16,7 @@ defmodule Backplane.Auth.TokenResources do
   alias Backplane.Auth.Schemas.OAuthTokenResource
   alias Backplane.Auth.Tokens
   alias Backplane.Repo
-  alias Backplane.Oauth.Ecto.Token
+  alias Backplane.Oauth.Ecto.{QueryOptions, Token}
 
   defmodule LineageError do
     @moduledoc false
@@ -32,17 +32,28 @@ defmodule Backplane.Auth.TokenResources do
 
   @spec bind_issued(String.t(), String.t(), String.t(), resource()) ::
           {:ok, OAuthTokenResource.t()} | {:error, :not_found | :binding_failed}
-  def bind_issued(type, client_id, value, resource)
-      when type in ["code", "access_token"] and (resource == :skill_protocol or is_tuple(resource) or resource in [:mcp, :v1]) do
-    case Repo.get_by(Token, type: type, client_id: client_id, value: value) do
+  def bind_issued(type, client_id, value, resource, opts \\ [])
+      when type in ["code", "access_token"] and
+             (resource == :skill_protocol or is_tuple(resource) or resource in [:mcp, :v1]) do
+    case Repo.get_by(
+           Token,
+           [type: type, client_id: client_id, value: value],
+           QueryOptions.credentials()
+         ) do
       nil ->
         {:error, :not_found}
 
       %Token{} = token ->
-        token
-        |> binding_changeset(resource)
-        |> Repo.insert()
-        |> compensate_binding_failure(token)
+        result = Repo.insert(binding_changeset(token, resource), mode: :savepoint)
+
+        if opts[:atomic] do
+          case result do
+            {:ok, _} -> result
+            {:error, _} -> {:error, :binding_failed}
+          end
+        else
+          compensate_binding_failure(result, token)
+        end
     end
   end
 
@@ -104,7 +115,7 @@ defmodule Backplane.Auth.TokenResources do
   defp lookup(filters) do
     Token
     |> where(^filters)
-    |> Repo.one()
+    |> Repo.one(QueryOptions.credentials())
     |> case do
       nil -> :not_found
       %Token{} = token -> lookup_result(token)
@@ -119,7 +130,7 @@ defmodule Backplane.Auth.TokenResources do
   end
 
   defp resolve_lineage(filters) do
-    case Repo.get_by(Token, filters) do
+    case Repo.get_by(Token, filters, QueryOptions.credentials()) do
       nil -> {:error, :lineage_not_found}
       %Token{} = predecessor -> resource_for_token(predecessor)
     end

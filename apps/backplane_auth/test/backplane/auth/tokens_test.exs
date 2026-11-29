@@ -109,6 +109,9 @@ defmodule Backplane.Auth.TokensTest do
 
     assert audience == Resources.uri(:mcp)
     assert client_id == client.id
+    assert {:error, :invalid_token} = Auth.Tokens.verify_resource_access_token(token.value, :mcp)
+    snapshot = Repo.get!(Auth.Grants.Snapshot, previous_token.id)
+    assert {:ok, _} = Auth.Grants.inherit(token.id, snapshot)
     assert {:ok, _auth} = Auth.Tokens.verify_resource_access_token(token.value, :mcp)
   end
 
@@ -365,37 +368,17 @@ defmodule Backplane.Auth.TokensTest do
     assert {:error, :invalid_token} = Auth.Tokens.verify_access_token(token.value)
   end
 
-  test "detects refresh token reuse and revokes the token family" do
+  test "consent revocation invalidates only the selected grant" do
     user = auth_user_fixture!()
     client = confidential_client!(scopes: ["openid"])
-    rotated_token = access_token_fixture!(user, client, ["openid"])
-    current_token = access_token_fixture!(user, client, ["openid"])
+    other = confidential_client!(scopes: ["openid"])
+    first = access_token_fixture!(user, client, ["openid"])
+    second = access_token_fixture!(user, other, ["openid"])
 
-    rotated_token
-    |> Ecto.Changeset.change(refresh_token_revoked_at: DateTime.utc_now())
-    |> Repo.update!()
-
-    assert :reuse_detected =
-             Auth.Tokens.detect_refresh_token_reuse(rotated_token.refresh_token, client.id)
-
-    assert {:error, :invalid_token} = Auth.Tokens.verify_access_token(current_token.value)
-
-    assert [event] = Auth.Audit.list_events(event_type: "token.refresh_reuse_detected")
-    assert event.severity == "error"
-    assert event.target_type == "oauth_token"
-    assert event.target_id == rotated_token.id
-  end
-
-  test "ignores refresh tokens that were never rotated" do
-    user = auth_user_fixture!()
-    client = confidential_client!(scopes: ["openid"])
-    token = access_token_fixture!(user, client, ["openid"])
-
-    assert :ok = Auth.Tokens.detect_refresh_token_reuse(token.refresh_token, client.id)
-    assert :ok = Auth.Tokens.detect_refresh_token_reuse("unknown-token", client.id)
-    assert :ok = Auth.Tokens.detect_refresh_token_reuse(token.refresh_token, "not-a-uuid")
-
-    assert {:ok, _claims} = Auth.Tokens.verify_access_token(token.value)
+    grant = Enum.find(Auth.Grants.list(user), &(&1.client_id == client.id))
+    assert {:ok, _} = Auth.Grants.revoke(user, grant.id)
+    assert {:error, :invalid_token} = Auth.Tokens.verify_access_token(first.value)
+    assert {:ok, _} = Auth.Tokens.verify_access_token(second.value)
   end
 
   test "rejects access tokens after disabling the resource owner" do

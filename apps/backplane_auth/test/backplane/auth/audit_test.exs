@@ -30,6 +30,13 @@ defmodule Backplane.Auth.AuditTest do
                    "client_secret" => "client-secret",
                    "authorization_code" => "code",
                    "session_token" => "session",
+                   "nested" => [
+                     %{
+                       "otp" => "six-digits",
+                       "recovery_codes" => ["synthetic"],
+                       "method" => "otp"
+                     }
+                   ],
                    "safe" => "value"
                  }
                })
@@ -40,6 +47,7 @@ defmodule Backplane.Auth.AuditTest do
       refute Map.has_key?(event.metadata, "authorization_code")
       refute Map.has_key?(event.metadata, "session_token")
       assert event.metadata["safe"] == "value"
+      assert event.metadata["nested"] == [%{"method" => "otp"}]
     end
 
     test "filters audit events by event type, severity, and target type" do
@@ -78,7 +86,8 @@ defmodule Backplane.Auth.AuditTest do
                Auth.Accounts.authenticate("alice@example.com", "wrong")
 
       events = Auth.Audit.list_events()
-      assert Enum.any?(events, &(&1.event_type == "login.success"))
+      assert Enum.any?(events, &(&1.event_type == "login.primary_verified"))
+      refute Enum.any?(events, &(&1.event_type == "login.success"))
       assert Enum.any?(events, &(&1.event_type == "login.failure"))
     end
   end

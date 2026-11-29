@@ -310,7 +310,7 @@ defmodule Backplane.Auth.ResourcesTest do
       refute Resources.endpoint?(:mcp)
       assert Resources.oauth_bindable?(key)
       assert Resources.oauth_bindable?(:v1)
-      refute Resources.oauth_bindable?(:skill_protocol)
+      assert Resources.oauth_bindable?(:skill_protocol)
       assert Resources.keys() == [:mcp, :skill_protocol, :v1]
     end
   end

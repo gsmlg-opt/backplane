@@ -41,7 +41,7 @@ defmodule Backplane.Auth.Resources do
   def endpoint?(_key), do: false
 
   @spec oauth_bindable?(term()) :: boolean()
-  def oauth_bindable?(key) when key in [:mcp, :v1], do: true
+  def oauth_bindable?(key) when key in @keys, do: true
   def oauth_bindable?(key), do: endpoint?(key)
 
   @spec to_persisted(key()) :: String.t()

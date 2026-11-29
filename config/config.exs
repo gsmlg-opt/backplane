@@ -1,5 +1,9 @@
 import Config
 
+config :phoenix,
+       :filter_parameters,
+       ~w(password secret token code nonce state transaction continuation otp recovery verifier assertion user attempt verification invitation)
+
 config :elixir, :time_zone_database, Tzdata.TimeZoneDatabase
 config :tzdata, :autoupdate, :disabled
 
@@ -11,6 +15,9 @@ config :backplane_system, ecto_repos: [Backplane.Repo]
 config :backplane, bootstrap_admin_emails: []
 
 config :backplane_oauth, Backplane.Oauth,
+  require_s256_pkce: true,
+  cache_credentials: false,
+  max_ttl: [authorization_code: 60, access_token: 600, refresh_token: 2_592_000, id_token: 3_600],
   repo: Backplane.Repo,
   issuer: "http://localhost:4220",
   token_generator: Backplane.Auth.AccessTokenGenerator,
@@ -36,6 +43,7 @@ config :backplane, Styx,
   plugins: [
     {Styx.Cron,
      crontab: [
+       {"*/5 * * * *", Backplane.Auth.Notifications},
        # Fallback sweep: every 30 minutes, leaving room for gap grace within the four-hour SLA
        {"*/30 * * * *", Backplane.Memory.Workers.FallbackSweepWorker},
        # Memory distillation: claim due session distillations every minute

@@ -1,5 +1,7 @@
 import Config
 
+config :backplane_auth, resource_auth_mode: :development
+
 config :backplane_system, Backplane.Repo,
   username: System.get_env("PGUSER", System.get_env("USER", "postgres")),
   password: System.get_env("PGPASSWORD", "postgres"),

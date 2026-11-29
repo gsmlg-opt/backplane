@@ -1,9 +1,9 @@
 defmodule Backplane.Auth.RBAC do
-  @moduledoc "Role and effective-scope management for Backplane Auth users."
+  @moduledoc "Role assignments and registered OAuth scopes for Backplane Auth users."
 
   import Ecto.Query
 
-  alias Backplane.Auth.OAuth
+  alias Backplane.Auth.{Accounts, OAuth}
   alias Backplane.Auth.Schemas.{Role, RoleScope, User, UserRole}
   alias Backplane.Repo
 
@@ -54,50 +54,151 @@ defmodule Backplane.Auth.RBAC do
   end
 
   def assign_user_role(%User{id: user_id}, %Role{id: role_id}) do
-    case Repo.get_by(UserRole, user_id: user_id, role_id: role_id) do
-      %UserRole{} = user_role ->
-        {:ok, user_role}
+    Repo.transact(fn ->
+      with {:ok, _user} <- Accounts.fetch_locked_user(user_id),
+           {:ok, default} <- default_role_id(),
+           {:ok, assignment} <- find_or_assign_role(user_id, role_id, default) do
+        if role_id != default do
+          user_roles_query(user_id) |> where(role_id: ^default) |> Repo.delete_all()
+        end
 
-      nil ->
-        %UserRole{}
-        |> UserRole.changeset(%{user_id: user_id, role_id: role_id})
-        |> Repo.insert()
-    end
+        {:ok, assignment}
+      end
+    end)
   end
 
   def revoke_user_role(%User{id: user_id}, %Role{id: role_id}) do
+    Repo.transact(fn ->
+      with {:ok, _user} <- Accounts.fetch_locked_user(user_id),
+           {:ok, default} <- default_role_id(),
+           %UserRole{} = assignment <- Repo.get_by(UserRole, user_id: user_id, role_id: role_id),
+           :ok <- ensure_removable_role(user_id, role_id, default) do
+        delete_user_role(assignment)
+      else
+        nil -> {:error, :not_found}
+        {:error, _} = error -> error
+      end
+    end)
+  end
+
+  defp find_or_assign_role(user_id, role_id, default) do
     case Repo.get_by(UserRole, user_id: user_id, role_id: role_id) do
-      %UserRole{} = user_role -> Repo.delete(user_role)
-      nil -> {:error, :not_found}
+      %UserRole{} = assignment ->
+        {:ok, assignment}
+
+      nil ->
+        if role_id == default and Repo.exists?(user_roles_query(user_id)) do
+          {:error, :default_role}
+        else
+          insert_user_role(user_id, role_id)
+        end
     end
   end
 
+  defp ensure_removable_role(user_id, default, default) do
+    if Repo.exists?(user_roles_query(user_id) |> where([a], a.role_id != ^default)),
+      do: :ok,
+      else: {:error, :default_role}
+  end
+
+  defp ensure_removable_role(_user_id, _role_id, _default), do: :ok
+
+  # The account transaction owns the user lock and rolls back failed replacements.
+  @doc false
+  def replace_user_roles(%User{id: user_id}, selected, previous_ids) do
+    with {:ok, selected} <- cast_role_ids(selected),
+         {:ok, desired} <- managed_role_ids(selected),
+         :ok <- validate_role_ids(desired) do
+      current = Repo.all(user_roles_query(user_id))
+      current_ids = MapSet.new(current, & &1.role_id)
+
+      if is_nil(previous_ids) or current_ids == MapSet.new(previous_ids) do
+        removed = Enum.reject(current, &MapSet.member?(desired, &1.role_id))
+        added = MapSet.difference(desired, current_ids)
+
+        with :ok <- write_role_changes(added, &insert_user_role(user_id, &1)) do
+          write_role_changes(removed, &delete_user_role/1)
+        end
+      else
+        {:error, :stale_roles}
+      end
+    end
+  end
+
+  defp cast_role_ids(ids) when is_list(ids) do
+    Enum.reduce_while(ids, {:ok, MapSet.new()}, fn id, {:ok, roles} ->
+      case Ecto.UUID.cast(id) do
+        {:ok, uuid} -> {:cont, {:ok, MapSet.put(roles, uuid)}}
+        :error -> {:halt, {:error, :invalid_roles}}
+      end
+    end)
+  end
+
+  defp cast_role_ids(_ids), do: {:error, :invalid_roles}
+
+  defp managed_role_ids(selected) do
+    with {:ok, default} <- default_role_id() do
+      custom = MapSet.delete(selected, default)
+      {:ok, if(MapSet.size(custom) == 0, do: MapSet.new([default]), else: custom)}
+    end
+  end
+
+  defp default_role_id do
+    case get_role("default_user") do
+      %Role{id: id} -> {:ok, id}
+      nil -> {:error, :invalid_roles}
+    end
+  end
+
+  defp user_roles_query(user_id), do: from(a in UserRole, where: a.user_id == ^user_id)
+
+  defp validate_role_ids(selected) do
+    ids = MapSet.to_list(selected)
+    existing = Repo.all(from role in Role, where: role.id in ^ids, select: role.id)
+    if MapSet.new(existing) == selected, do: :ok, else: {:error, :invalid_roles}
+  end
+
+  defp write_role_changes(changes, operation) do
+    Enum.reduce_while(changes, :ok, fn change, :ok ->
+      case operation.(change) do
+        {:ok, _} -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp insert_user_role(user_id, role_id) do
+    %UserRole{}
+    |> UserRole.changeset(%{user_id: user_id, role_id: role_id})
+    |> Repo.insert()
+  end
+
+  defp delete_user_role(assignment), do: Repo.delete(assignment, stale_error_field: :role_id)
+
   @doc """
-  Validates that every scope in the requested scope string is granted to the
-  user through one of their roles. Enforced before delegating authorization
-  to Boruta, which treats public scopes as authorized for everyone.
+  Validates that each requested scope is available to active users.
+
+  Client and resource policies independently restrict authorization.
   """
   def validate_user_scopes(%User{} = user, scope) do
     requested = scope |> to_string() |> String.split(" ", trim: true)
     effective = effective_scope_names(user)
 
-    if Enum.all?(requested, &(&1 in effective)) do
+    if user.active and Enum.all?(requested, &(&1 in effective)) do
       :ok
     else
       {:error, :invalid_scope}
     end
   end
 
-  def effective_scope_names(%User{id: user_id}) do
-    RoleScope
-    |> join(:inner, [role_scope], user_role in UserRole,
-      on: user_role.role_id == role_scope.role_id
-    )
-    |> where([_role_scope, user_role], user_role.user_id == ^user_id)
-    |> select([role_scope], role_scope.scope_name)
-    |> distinct(true)
-    |> order_by([role_scope], role_scope.scope_name)
-    |> Repo.all()
+  def effective_scope_names(%User{active: false}), do: []
+
+  def effective_scope_names(%User{active: true}) do
+    OAuth.list_scopes()
+    |> Enum.map(& &1.name)
+    |> Enum.concat(~w(openid email profile))
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
   def list_user_roles do
