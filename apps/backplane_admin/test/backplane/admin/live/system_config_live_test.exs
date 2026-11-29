@@ -38,6 +38,36 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
     :ok
   end
 
+  test "operator can select invitation policy and validate sender settings", %{conn: conn} do
+    keys = ~w(auth.registration.open auth.mail.from)
+    previous = Map.new(keys, &{&1, Settings.get(&1)})
+
+    on_exit(fn ->
+      Enum.each(previous, fn {key, value} -> :ets.insert(:backplane_settings, {key, value}) end)
+    end)
+
+    {:ok, view, _} = live(conn, "/system/config")
+    assert has_element?(view, "#registration-policy")
+
+    render_change(view, "account-setting", %{
+      "config" => %{"key" => "auth.registration.open", "value" => "true"}
+    })
+
+    assert Settings.get("auth.registration.open")
+
+    render_submit(view, "account-setting", %{
+      "config" => %{"key" => "auth.mail.from", "value" => "invalid address"}
+    })
+
+    assert Settings.get("auth.mail.from") == previous["auth.mail.from"]
+
+    assert render_submit(view, "account-setting", %{
+             "config" => %{"key" => "auth.mail.from", "value" => "sender@example.test"}
+           }) =~ "Account setting saved"
+
+    assert Settings.get("auth.mail.from") == "sender@example.test"
+  end
+
   test "defaults to enabled and explains the independent global policy", %{conn: conn} do
     if setting = Repo.get(Setting, @setting), do: Repo.delete!(setting)
     :ets.delete(:backplane_settings, @setting)

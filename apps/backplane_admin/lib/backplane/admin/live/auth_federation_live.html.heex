@@ -1,0 +1,133 @@
+<div class="space-y-5">
+  <header class="flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-2xl font-bold">{dgettext("admin", "Sign-in Providers")}</h1>
+    <.dm_btn
+      :if={@options != []}
+      id="add-sign-in-provider"
+      type="button"
+      variant="primary"
+      phx-click={JS.push("add") |> JS.push_focus()}
+    >
+      {dgettext("common", "Add")}
+    </.dm_btn>
+  </header>
+
+  <p :if={@providers == []} class="text-on-surface-variant">
+    {dgettext("admin", "No sign-in providers configured. Add GitHub, Google, or Apple to enable sign-in.")}
+  </p>
+  <div :if={@providers != []} class="overflow-x-auto">
+    <.dm_table id="sign-in-providers" data={@providers} hover zebra>
+      <:col :let={provider} label={dgettext("admin", "Provider")}>
+        {provider.name}
+      </:col>
+      <:col :let={provider} label={dgettext("admin", "Callback URL")}>
+        <code :if={provider.supported} class="break-all text-xs">{callback_url(provider.slug)}</code>
+      </:col>
+      <:col :let={provider} label={dgettext("admin", "Credential reference")}>
+        {provider.credential_name || dgettext("admin", "Direct configuration")}
+      </:col>
+      <:col :let={provider} label={dgettext("common", "Status")}>
+        <.dm_badge variant={elem(provider.status, 1)}>{elem(provider.status, 0)}</.dm_badge>
+      </:col>
+      <:col :let={provider} label={dgettext("common", "Actions")}>
+        <div :if={provider.supported} class="flex gap-2">
+          <.dm_tooltip :let={attrs} content={dgettext("common", "Edit")} position="bottom">
+            <.dm_btn
+              {attrs}
+              id={"edit-provider-#{provider.id}"}
+              type="button"
+              size="xs"
+              shape="circle"
+              variant="outline"
+              aria-label={dgettext("admin", "Edit %{name}", name: provider.name)}
+              phx-click={JS.push("edit", value: %{id: provider.id}) |> JS.push_focus()}
+            >
+              <.dm_mdi name="pencil" class="h-4 w-4" />
+            </.dm_btn>
+          </.dm_tooltip>
+          <% label = if provider.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable") %>
+          <.dm_tooltip :let={attrs} content={label} position="bottom">
+            <.dm_btn
+              {attrs}
+              id={"toggle-provider-#{provider.id}"}
+              type="button"
+              size="xs"
+              shape="circle"
+              variant="outline"
+              aria-label={"#{label} #{provider.name}"}
+              phx-click="toggle"
+              phx-value-id={provider.id}
+            >
+              <.dm_mdi name={if provider.enabled, do: "pause", else: "play"} class="h-4 w-4" />
+            </.dm_btn>
+          </.dm_tooltip>
+        </div>
+      </:col>
+    </.dm_table>
+  </div>
+
+  <.dm_modal
+    :if={@modal_open}
+    id="sign-in-provider-modal"
+    phx-hook="OpenAIServiceModal"
+    phx-remove={JS.pop_focus()}
+  >
+    <:title>
+      {if @editing,
+        do: dgettext("admin", "Edit %{name} sign-in", name: @editing.name),
+        else: dgettext("admin", "Add sign-in provider")}
+    </:title>
+    <:body>
+      <p :if={@error} id="provider-error" class="mb-3 text-error" role="alert">{@error}</p>
+      <.dm_form for={@form} id="sign-in-provider-form" phx-submit="save" class="space-y-4">
+        <.dm_select
+          :if={!@editing}
+          field={@form[:slug]}
+          label={dgettext("admin", "Provider")}
+          prompt={dgettext("admin", "Choose a provider")}
+          options={@options}
+          phx-change="select-provider"
+          autofocus
+          aria-required="true"
+        />
+        <.dm_input
+          field={@form[:client_id]}
+          label={dgettext("admin", "Client ID")}
+          autofocus={@editing != nil}
+          required
+        />
+        <p :if={slug = (@editing && @editing.slug) || @form[:slug].value} class="text-sm">
+          {dgettext("admin", "Register this callback URL with the provider.")}
+          <code class="block break-all">{callback_url(slug)}</code>
+        </p>
+        <div :if={(@editing && @editing.slug == "apple") || @form[:slug].value == "apple"} class="space-y-3">
+          <.dm_input field={@form[:team_id]} label={dgettext("admin", "Team ID")} required />
+          <.dm_input field={@form[:key_id]} label={dgettext("admin", "Key ID")} required />
+        </div>
+        <.dm_select
+          field={@form[:credential_name]}
+          label={dgettext("admin", "Credential reference")}
+          prompt={
+            if @editing,
+              do: dgettext("admin", "Keep current credential"),
+              else: dgettext("admin", "Select a service credential")
+          }
+          options={@credential_options}
+        />
+        <p class="text-sm text-on-surface-variant">
+          {if (@editing && @editing.slug == "apple") || @form[:slug].value == "apple",
+            do: dgettext("admin", "Select a service credential containing the Sign in with Apple PEM private key."),
+            else: dgettext("admin", "Select a service credential containing the provider client secret.")}
+        </p>
+        <div class="flex justify-end gap-2">
+          <.dm_btn type="button" variant="ghost" command="close" commandfor="sign-in-provider-modal">
+            {dgettext("common", "Cancel")}
+          </.dm_btn>
+          <.dm_btn native_submit variant="primary" phx-disable-with={dgettext("common", "Saving...")}>
+            {dgettext("common", "Save")}
+          </.dm_btn>
+        </div>
+      </.dm_form>
+    </:body>
+  </.dm_modal>
+</div>

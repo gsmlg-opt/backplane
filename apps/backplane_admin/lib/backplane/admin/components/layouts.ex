@@ -245,6 +245,11 @@ defmodule Backplane.Admin.Layouts do
             icon: "view-dashboard-outline"
           },
           %{
+            label: dgettext("navigation", "Sign-in Providers"),
+            path: "/auth/federation",
+            icon: "account-switch"
+          },
+          %{
             id: "oauth",
             label: dgettext("navigation", "OAuth"),
             icon: "shield-key",

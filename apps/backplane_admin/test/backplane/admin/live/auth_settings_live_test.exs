@@ -123,7 +123,7 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     assert html =~ "OAuth Clients"
     assert html =~ "GSMLG App Backend"
     assert html =~ client.id
-    assert html =~ "Confidential"
+    assert html =~ "Client ID + Secret"
     assert html =~ "PKCE"
     assert html =~ "app:read"
     assert html =~ "https://backend.gsmlg.test/auth/callback"
@@ -165,6 +165,25 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     scope!("app:read")
 
     {:ok, view, _html} = live(conn, "/auth/oauth/clients")
+    refute has_element?(view, "#oauth-client-form")
+    view |> element("#add-oauth-client", "Add") |> render_click()
+    assert_patch(view, "/auth/oauth/clients/new")
+
+    assert has_element?(
+             view,
+             "#oauth-client-mode option[value='pkce'][selected]",
+             "Client ID + PKCE"
+           )
+
+    assert has_element?(view, "#oauth-client-mode option[value='secret']", "Client ID + Secret")
+
+    assert has_element?(
+             view,
+             "#oauth-client-mode option[value='dynamic']",
+             "Dynamic registration"
+           )
+
+    render_change(view, "validate-client", %{"client" => %{"mode" => "secret"}})
 
     html =
       view
@@ -173,7 +192,7 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
           "name" => "Created Backend",
           "redirect_uris" => "https://created.example.test/auth/callback",
           "scopes" => "openid app:read",
-          "confidential" => "true"
+          "mode" => "secret"
         }
       })
       |> render_submit()
@@ -181,6 +200,8 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     assert html =~ "Created Backend"
     assert html =~ "Client secret"
     assert html =~ "app:read"
+    assert_patch(view, "/auth/oauth/clients")
+    refute has_element?(view, "#oauth-client-modal")
 
     created = Enum.find(Auth.OAuth.list_clients(), &(&1.name == "Created Backend"))
     assert created.confidential
@@ -198,6 +219,8 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     rotated = Auth.OAuth.get_client(created.id)
     assert rotated.secret != old_secret
     assert html =~ rotated.secret
+    render_click(view, "dismiss-client-secret")
+    refute has_element?(view, "#oauth-client-secret")
 
     assert [
              %{action: "oauth_client.rotate_secret", target_id: target_id},
@@ -209,8 +232,10 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     refute inspect(Backplane.Admin.Audit.list()) =~ rotated.secret
   end
 
-  test "OAuth clients page creates clients with selected resource assignments", %{conn: conn} do
-    {:ok, view, _html} = live(conn, "/auth/oauth/clients")
+  test "OAuth clients page creates a public PKCE client with the selected resources", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, "/auth/oauth/clients/new")
 
     assert has_element?(
              view,
@@ -224,15 +249,17 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
 
     refute has_element?(view, "#oauth-client-resource-mcp[checked]")
     refute has_element?(view, "#oauth-client-resource-v1[checked]")
+    refute has_element?(view, ~s(#oauth-client-form input[name="client[client_secret]"]))
 
     html =
       view
       |> form("#oauth-client-form", %{
         "client" => %{
           "name" => "Resource Client",
+          "client_id" => "public-resource-client",
           "redirect_uris" => "https://resource-client.example.test/auth/callback",
           "scopes" => "",
-          "confidential" => "true",
+          "mode" => "pkce",
           "resources" => %{"mcp" => "true", "v1" => "true"}
         }
       })
@@ -242,6 +269,10 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
 
     client = Enum.find(Auth.OAuth.list_clients(), &(&1.name == "Resource Client"))
     assert Auth.OAuth.client_resources(client) == [:mcp, :v1]
+    assert client.pkce
+    refute client.confidential
+    assert Backplane.Oauth.Client.protocol_id(client) == "public-resource-client"
+    refute has_element?(view, "#oauth-client-secret")
   end
 
   test "OAuth client edit route preselects assigned resources", %{conn: conn} do
@@ -255,9 +286,153 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     {:ok, view, html} = live(conn, "/auth/oauth/clients/#{client.id}/edit")
 
     assert html =~ "Editable Resource Client"
-    assert has_element?(view, "#oauth-client-resource-form")
+    assert has_element?(view, "dialog#oauth-client-modal")
+    assert has_element?(view, "#oauth-client-form")
+    assert has_element?(view, ~s(#oauth-client-form input[name="client[client_id]"][readonly]))
     assert has_element?(view, "#oauth-client-resource-mcp[checked]")
     refute has_element?(view, "#oauth-client-resource-v1[checked]")
+  end
+
+  test "OAuth client modal requires a redirect before creating a static client", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/auth/oauth/clients/new")
+
+    html =
+      view
+      |> form("#oauth-client-form", client: %{name: "No Redirect Client", redirect_uris: ""})
+      |> render_submit()
+
+    assert html =~ "Enter at least one redirect URI."
+    assert has_element?(view, "#oauth-client-modal")
+    refute Enum.any?(Auth.OAuth.list_clients(), &(&1.name == "No Redirect Client"))
+  end
+
+  test "OAuth client modal creates and manages a name-only dynamic profile", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/auth/oauth/clients/new")
+    render_change(view, "validate-client", %{"client" => %{"mode" => "dynamic"}})
+
+    refute has_element?(view, ~s(#oauth-client-form [name="client[redirect_uris]"]))
+    refute has_element?(view, ~s(#oauth-client-form [name="client[client_id]"]))
+    refute has_element?(view, "#oauth-client-resource-mcp")
+    refute has_element?(view, "#oauth-client-profile-enabled")
+
+    view
+    |> form("#oauth-client-form", client: %{name: "Desktop App", mode: "dynamic"})
+    |> render_submit()
+
+    assert_patch(view, "/auth/oauth/clients")
+    assert has_element?(view, "#oauth-client-table", "Desktop App")
+    assert has_element?(view, "#oauth-client-table", "Dynamic registration")
+    assert Auth.OAuth.list_clients() == []
+    [profile] = Auth.DynamicRegistration.list_profiles()
+    assert profile.name == "Desktop App"
+    assert profile.enabled
+    refute has_element?(view, "#oauth-client-table td[data-label='Client'] code", profile.id)
+
+    view |> element("#edit-oauth-client-profile-#{profile.id}") |> render_click()
+    assert_patch(view, "/auth/oauth/clients/profiles/#{profile.id}/edit")
+    render_hook(view, "cancel", %{})
+    assert_patch(view, "/auth/oauth/clients")
+    refute has_element?(view, "#oauth-client-modal")
+
+    view |> element("#edit-oauth-client-profile-#{profile.id}") |> render_click()
+    view |> form("#oauth-client-form", client: %{name: "Desktop App Updated"}) |> render_submit()
+    assert_patch(view, "/auth/oauth/clients")
+    assert Auth.DynamicRegistration.get_profile(profile.id).name == "Desktop App Updated"
+
+    view
+    |> element(~s(button[phx-click="disable-client-profile"][phx-value-id="#{profile.id}"]))
+    |> render_click()
+
+    refute Auth.DynamicRegistration.get_profile(profile.id).enabled
+    assert has_element?(view, "#oauth-client-table", "Disabled")
+
+    view |> element("#edit-oauth-client-profile-#{profile.id}") |> render_click()
+    assert has_element?(view, "#oauth-client-profile-enabled")
+    refute has_element?(view, "#oauth-client-profile-enabled[checked]")
+
+    view |> form("#oauth-client-form", client: %{enabled: "true"}) |> render_submit()
+    assert_patch(view, "/auth/oauth/clients")
+    assert Auth.DynamicRegistration.get_profile(profile.id).enabled
+  end
+
+  test "issued dynamic client keeps its name and redirects while an operator grants access", %{
+    conn: conn
+  } do
+    {:ok, profile} = Auth.DynamicRegistration.create_profile(%{name: "Registered App"})
+
+    client =
+      oauth_client!(
+        name: profile.name,
+        redirect_uris: ["https://app.example.test/client/callback"],
+        resources: [],
+        metadata: %{"dcr_profile_id" => profile.id},
+        confidential: false
+      )
+
+    {:ok, view, _html} = live(conn, "/auth/oauth/clients/#{client.id}/edit")
+
+    assert has_element?(view, "#oauth-client-table", "Dynamically registered")
+    assert has_element?(view, ~s(#oauth-client-form input[name="client[name]"][readonly]))
+
+    assert has_element?(
+             view,
+             ~s(#oauth-client-form textarea[name="client[redirect_uris]"][readonly])
+           )
+
+    refute has_element?(view, ~s(#oauth-client-form [name="client[client_secret]"]))
+
+    view
+    |> form("#oauth-client-form",
+      client: %{scopes: "openid memory::get", resources: %{mcp: "true"}}
+    )
+    |> render_submit()
+
+    assert_patch(view, "/auth/oauth/clients")
+    updated = Auth.OAuth.get_client(client.id)
+    assert updated.name == client.name
+    assert updated.redirect_uris == client.redirect_uris
+    refute updated.confidential
+    assert updated.metadata["dcr_profile_id"] == profile.id
+    assert Auth.OAuth.client_resources(updated) == [:mcp]
+    assert scope_names(updated.authorized_scopes) == ["memory::get", "openid"]
+  end
+
+  test "OAuth client modal accepts an explicit confidential secret without displaying it", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, "/auth/oauth/clients/new")
+    render_change(view, "validate-client", %{"client" => %{"mode" => "secret"}})
+    initial_secret = "fixture-client-secret-initial-1234567890"
+    replacement_secret = "fixture-client-secret-replaced-1234567890"
+
+    html =
+      view
+      |> form("#oauth-client-form",
+        client: %{
+          mode: "secret",
+          name: "Explicit Secret Client",
+          client_secret: initial_secret,
+          redirect_uris: "https://app.example.test/callback"
+        }
+      )
+      |> render_submit()
+
+    refute html =~ initial_secret
+    refute has_element?(view, "#oauth-client-secret")
+    created = Enum.find(Auth.OAuth.list_clients(), &(&1.name == "Explicit Secret Client"))
+    assert created.secret == initial_secret
+    assert created.pkce
+
+    view |> element("#edit-oauth-client-#{created.id}") |> render_click()
+
+    html =
+      view
+      |> form("#oauth-client-form", client: %{client_secret: replacement_secret})
+      |> render_submit()
+
+    refute html =~ replacement_secret
+    assert Auth.OAuth.get_client(created.id).secret == replacement_secret
+    refute has_element?(view, "#oauth-client-secret")
   end
 
   test "OAuth client resource updates preserve client state and record an audit event", %{
@@ -282,12 +457,13 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
 
     html =
       view
-      |> form("#oauth-client-resource-form", %{
+      |> form("#oauth-client-form", %{
         "client" => %{"resources" => %{"mcp" => "false", "v1" => "true"}}
       })
       |> render_submit()
 
     assert html =~ "OAuth client resources updated."
+    assert_patch(view, "/auth/oauth/clients")
 
     updated = Auth.OAuth.get_client(client.id)
     assert Auth.OAuth.client_resources(updated) == [:v1]
@@ -312,7 +488,7 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     {:ok, view, _html} = live(conn, "/auth/oauth/clients/#{client.id}/edit")
 
     view
-    |> form("#oauth-client-resource-form", %{
+    |> form("#oauth-client-form", %{
       "client" => %{"resources" => %{"mcp" => "true", "v1" => "false"}}
     })
     |> render_submit()
@@ -339,12 +515,13 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
 
     html =
       view
-      |> form("#oauth-client-resource-form", %{
+      |> form("#oauth-client-form", %{
         "client" => %{"resources" => %{"mcp" => "false", "v1" => "true"}}
       })
       |> render_submit()
 
-    assert html =~ "OAuth client resources could not be updated."
+    assert html =~ "OAuth client was not found."
+    assert has_element?(view, "dialog#oauth-client-modal")
     assert Auth.Audit.list_events(event_type: "client.resources_updated") == []
   end
 
@@ -365,7 +542,7 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     cached_before = prime_client_cache(client.id)
     require_https_resource_origins()
 
-    {:ok, create_view, _html} = live(conn, "/auth/oauth/clients")
+    {:ok, create_view, _html} = live(conn, "/auth/oauth/clients/new")
 
     create_html =
       create_view
@@ -374,7 +551,7 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
           "name" => "Rejected HTTP Client",
           "redirect_uris" => "https://rejected.example.test/auth/callback",
           "scopes" => "https:atomic",
-          "confidential" => "true",
+          "mode" => "pkce",
           "resources" => %{"mcp" => "true", "v1" => "false"}
         }
       })
@@ -388,7 +565,7 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
 
     edit_html =
       edit_view
-      |> form("#oauth-client-resource-form", %{
+      |> form("#oauth-client-form", %{
         "client" => %{"resources" => %{"mcp" => "false", "v1" => "true"}}
       })
       |> render_submit()
@@ -416,9 +593,13 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     refute list_html =~ stored_secret
     refute list_html =~ "Client secret"
 
-    {:ok, _edit_view, edit_html} = live(conn, "/auth/oauth/clients/#{client.id}/edit")
+    {:ok, edit_view, edit_html} = live(conn, "/auth/oauth/clients/#{client.id}/edit")
     refute edit_html =~ stored_secret
-    refute edit_html =~ "Client secret"
+
+    assert has_element?(
+             edit_view,
+             ~s(#oauth-client-form input[name="client[client_secret]"][type="password"])
+           )
   end
 
   test "OAuth scopes page lists the real scope catalog", %{conn: conn} do
@@ -445,7 +626,9 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
 
     assert html =~ "reports:read"
     assert html =~ "Read reports"
-    assert %Backplane.Oauth.Ecto.Scope{name: "reports:read"} = Auth.OAuth.get_scope("reports:read")
+
+    assert %Backplane.Oauth.Ecto.Scope{name: "reports:read"} =
+             Auth.OAuth.get_scope("reports:read")
   end
 
   test "OAuth tokens page lists issued tokens and revokes access", %{conn: conn} do
@@ -523,8 +706,67 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     refute Auth.Accounts.get_user(user.id).active
   end
 
-  test "RBAC users page creates password users", %{conn: conn} do
+  test "RBAC users table shows only confirmed TOTP enrollments as enabled", %{conn: conn} do
+    enrolled = auth_user!([])
+    pending = auth_user!([])
+    unenrolled = auth_user!([])
+
+    {:ok, %{session: enrolled_session}} = Auth.Accounts.create_session(enrolled)
+    {:ok, %{session: pending_session}} = Auth.Accounts.create_session(pending)
+    {:ok, secret} = Auth.MFA.enroll(enrolled, enrolled_session)
+    {:ok, pending_secret} = Auth.MFA.enroll(pending, pending_session)
+
+    step = div(System.system_time(:second), 30)
+    code = Auth.MFA.totp(Base.decode32!(secret, padding: false), step)
+    {:ok, recovery_codes} = Auth.MFA.confirm(enrolled, enrolled_session, code)
+
+    {:ok, view, html} = live(conn, "/auth/rbac/users")
+
+    assert has_element?(view, "#auth-user-table thead th", "2FA (TOTP)")
+    assert has_element?(view, "#auth-user-totp-#{enrolled.id}", "Enabled")
+    assert has_element?(view, "#auth-user-totp-#{pending.id}", "Not enabled")
+    assert has_element?(view, "#auth-user-totp-#{unenrolled.id}", "Not enabled")
+    refute Enum.any?([secret, pending_secret | recovery_codes], &String.contains?(html, &1))
+  end
+
+  test "empty RBAC user list shows table headers and opens Add", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/auth/rbac/users")
+
+    assert has_element?(view, "table#auth-user-table thead th", "Status")
+    assert has_element?(view, "table#auth-user-table thead th", "Actions")
+    assert has_element?(view, "table#auth-user-table caption", "No local Auth users.")
+    refute has_element?(view, "#auth-user-form")
+
+    view |> element("#add-auth-user", "Add") |> render_click()
+
+    assert has_element?(view, "dialog#auth-user-modal")
+    assert has_element?(view, "#auth-user-form label", "Email")
+    assert has_element?(view, "#auth-user-form label", "Username")
+    assert has_element?(view, "#auth-user-form label", "Password")
+    assert has_element?(view, "#auth-user-form input[type='email'][required]")
+    assert has_element?(view, "#auth-user-form input[name='user[name]'][required]")
+    assert has_element?(view, "#auth-user-form input[type='password'][minlength='8'][required]")
+    assert has_element?(view, "#auth-user-form button[type='submit']", "Save")
+    assert has_element?(view, "#cancel-auth-user", "Cancel")
+
+    render_hook(view, "cancel", %{})
+
+    refute has_element?(view, "#auth-user-form")
+    assert has_element?(view, "#auth-user-table caption", "No local Auth users.")
+    assert Auth.Accounts.list_users() == []
+  end
+
+  test "RBAC users page creates an active password user from the modal", %{conn: conn} do
+    {:ok, role} = Auth.RBAC.create_role(%{name: "report-viewer", label: "Report Viewer"})
+    {:ok, view, _html} = live(conn, "/auth/rbac/users")
+    password = "12345678"
+
+    view |> element("#add-auth-user") |> render_click()
+
+    assert has_element?(
+             view,
+             ~s(#auth-user-form input[name="user[role_ids][]"][value="#{role.id}"])
+           )
 
     html =
       view
@@ -532,31 +774,226 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
         "user" => %{
           "email" => "created-user@example.com",
           "name" => "Created User",
-          "password" => "correct horse battery staple"
+          "password" => password,
+          "role_ids" => [role.id]
         }
       })
       |> render_submit()
 
-    assert html =~ "Created User"
-    assert html =~ "created-user@example.com"
+    refute has_element?(view, "#auth-user-form")
+    refute has_element?(view, "#auth-user-table caption", "No local Auth users.")
+    assert has_element?(view, "#auth-user-table tbody tr", "Created User")
+    assert has_element?(view, "#auth-user-table tbody tr", "created-user@example.com")
+    assert has_element?(view, "#auth-user-table tbody td[data-label='Roles']", "Report Viewer")
+    refute html =~ password
 
     assert {:ok, user} =
              Auth.Accounts.authenticate(
                "created-user@example.com",
-               "correct horse battery staple"
+               password
              )
 
     assert user.name == "Created User"
+    assert user.active
+    assert role_ids(user) == [role.id]
 
     assert [%{action: "auth_user.create", target_id: target_id} = event] =
              Backplane.Admin.Audit.list()
 
     assert target_id == user.id
-    refute inspect(event) =~ "correct horse battery staple"
+    refute inspect(event) =~ password
     refute inspect(event) =~ "created-user@example.com"
   end
 
-  test "RBAC roles page lists real roles and granted scopes", %{conn: conn} do
+  test "invalid password keeps Add open without creating a partial account", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/auth/rbac/users")
+    view |> element("#add-auth-user") |> render_click()
+
+    html =
+      view
+      |> form("#auth-user-form",
+        user: %{
+          email: "failed-create@example.com",
+          name: "Unsaved User",
+          password: "abc1234"
+        }
+      )
+      |> render_submit()
+
+    assert has_element?(view, "#auth-user-form input[type='password'][aria-invalid='true']")
+    assert has_element?(view, "#auth-user-form input[value='failed-create@example.com']")
+    assert has_element?(view, "#auth-user-form input[value='Unsaved User']")
+    refute html =~ "abc1234"
+    assert Auth.Accounts.list_users() == []
+    assert Backplane.Admin.Audit.list() == []
+
+    render_hook(view, "cancel", %{})
+    view |> element("#add-auth-user") |> render_click()
+
+    refute has_element?(view, "#auth-user-form input[value='failed-create@example.com']")
+    refute has_element?(view, "#auth-user-form input[value='Unsaved User']")
+    refute has_element?(view, "#auth-user-form input[aria-invalid='true']")
+  end
+
+  test "duplicate email stays in the Add modal with an email error", %{conn: conn} do
+    user = auth_user!(email: "existing@example.com", name: "Existing User")
+    {:ok, view, _html} = live(conn, "/auth/rbac/users")
+    view |> element("#add-auth-user") |> render_click()
+
+    view
+    |> form("#auth-user-form",
+      user: %{email: user.email, name: "Duplicate User", password: "a valid duplicate password"}
+    )
+    |> render_submit()
+
+    assert has_element?(view, "#auth-user-form input[type='email'][aria-invalid='true']")
+    assert Auth.Accounts.list_users() == [user]
+    assert Backplane.Admin.Audit.list() == []
+  end
+
+  test "editing a user replaces the selected roles and preserves the password", %{conn: conn} do
+    user = auth_user!(name: "Old Username")
+    password = "the current password"
+    {:ok, _} = Auth.Accounts.set_password(user, password)
+    {:ok, %{token: token}} = Auth.Accounts.create_session(user)
+    {:ok, kept} = Auth.RBAC.create_role(%{name: "editor", label: "Editor"})
+    {:ok, removed} = Auth.RBAC.create_role(%{name: "auditor", label: "Auditor"})
+    {:ok, added} = Auth.RBAC.create_role(%{name: "reviewer", label: "Reviewer"})
+    {:ok, _} = Auth.RBAC.assign_user_role(user, kept)
+    {:ok, _} = Auth.RBAC.assign_user_role(user, removed)
+
+    {:ok, view, _html} = live(conn, "/auth/rbac/users")
+    assert has_element?(view, "#auth-user-table tbody td[data-label='Roles']", "Auditor")
+    view |> element("#edit-auth-user-#{user.id}") |> render_click()
+
+    assert has_element?(view, ~s(#auth-user-form input[value="#{kept.id}"][checked]))
+    assert has_element?(view, ~s(#auth-user-form input[value="#{removed.id}"][checked]))
+    refute has_element?(view, ~s(#auth-user-form input[value="#{added.id}"][checked]))
+    refute has_element?(view, "#auth-user-form input[type='password']")
+    refute has_element?(view, "#auth-user-password-form")
+
+    view
+    |> form("#auth-user-form", user: %{name: "New Username", role_ids: [kept.id, added.id]})
+    |> render_submit()
+
+    refute has_element?(view, "#auth-user-modal")
+    assert has_element?(view, "#auth-user-table tbody tr", "New Username")
+    assert has_element?(view, "#auth-user-table tbody td[data-label='Roles']", "Editor")
+    assert has_element?(view, "#auth-user-table tbody td[data-label='Roles']", "Reviewer")
+    refute has_element?(view, "#auth-user-table tbody td[data-label='Roles']", "Auditor")
+    assert role_ids(user) == Enum.sort([kept.id, added.id])
+    assert {:ok, %{name: "New Username"}} = Auth.Accounts.authenticate(user.email, password)
+    assert {:ok, _session} = Auth.Accounts.get_session_by_token(token)
+
+    view |> element("#edit-auth-user-#{user.id}") |> render_click()
+
+    render_submit(view, "save-user", %{
+      "user" => %{"name" => "New Username", "email" => user.email}
+    })
+
+    refute has_element?(view, "#auth-user-modal")
+    refute has_element?(view, "#auth-user-table tbody td[data-label='Roles']", "Editor")
+    refute has_element?(view, "#auth-user-table tbody td[data-label='Roles']", "Reviewer")
+    assert has_element?(view, "#auth-user-table tbody td[data-label='Roles']", "default user")
+    assert role_ids(user) == [Auth.RBAC.get_role("default_user").id]
+  end
+
+  test "editing email keeps the password valid for the updated address", %{conn: conn} do
+    user = auth_user!(email: "before-edit@example.test")
+    password = "the existing password"
+    {:ok, _} = Auth.Accounts.set_password(user, password)
+    {:ok, %{token: token}} = Auth.Accounts.create_session(user)
+
+    {:ok, view, _html} = live(conn, "/auth/rbac/users")
+    view |> element("#edit-auth-user-#{user.id}") |> render_click()
+
+    view
+    |> form("#auth-user-form", user: %{email: "after-edit@example.test"})
+    |> render_submit()
+
+    assert has_element?(view, "#auth-user-table tbody tr", "after-edit@example.test")
+    assert {:error, :not_found} = Auth.Accounts.get_session_by_token(token)
+    assert {:error, :invalid_credentials} = Auth.Accounts.authenticate(user.email, password)
+    assert {:ok, %{id: id}} = Auth.Accounts.authenticate("after-edit@example.test", password)
+    assert id == user.id
+
+    assert [%{action: "auth_user.update", target_id: ^id}] = Backplane.Admin.Audit.list()
+  end
+
+  test "changing a password validates separately and revokes existing sessions", %{conn: conn} do
+    user = auth_user!(name: "User With Password")
+    old_password = "the old password"
+    new_password = "aaaaaaaa"
+    {:ok, _} = Auth.Accounts.set_password(user, old_password)
+    {:ok, %{token: token}} = Auth.Accounts.create_session(user)
+    {:ok, role} = Auth.RBAC.create_role(%{name: "planner", label: "Planner"})
+    {:ok, _} = Auth.RBAC.assign_user_role(user, role)
+    original_role_ids = role_ids(user)
+
+    {:ok, view, _html} = live(conn, "/auth/rbac/users")
+    view |> element("#change-auth-user-password-#{user.id}") |> render_click()
+
+    assert has_element?(view, "dialog#auth-user-modal")
+    assert has_element?(view, "#auth-user-password-form label", "New password")
+    refute has_element?(view, "#auth-user-form")
+    refute has_element?(view, "#auth-user-password-form [name='user[email]']")
+    refute has_element?(view, "#auth-user-password-form [name='user[role_ids][]']")
+
+    html =
+      view
+      |> form("#auth-user-password-form", user: %{password: "shorter"})
+      |> render_submit()
+
+    assert has_element?(view, "#auth-user-password-form input[aria-invalid='true']")
+    refute html =~ "shorter"
+    assert {:ok, _session} = Auth.Accounts.get_session_by_token(token)
+    assert {:ok, _user} = Auth.Accounts.authenticate(user.email, old_password)
+    assert Backplane.Admin.Audit.list() == []
+
+    html =
+      view
+      |> form("#auth-user-password-form", user: %{password: new_password})
+      |> render_submit()
+
+    refute has_element?(view, "#auth-user-modal")
+    refute html =~ new_password
+    assert {:error, :not_found} = Auth.Accounts.get_session_by_token(token)
+    assert {:error, :invalid_credentials} = Auth.Accounts.authenticate(user.email, old_password)
+
+    assert {:ok, %{id: id, name: "User With Password"}} =
+             Auth.Accounts.authenticate(user.email, new_password)
+
+    assert id == user.id
+    assert role_ids(user) == original_role_ids
+
+    assert [%{action: "auth_user.change_password", target_id: ^id} = admin_event] =
+             Backplane.Admin.Audit.list()
+
+    assert [%{actor_type: "admin_ui", target_id: ^id} = auth_event] =
+             Auth.Audit.list_events(event_type: "user.password_changed")
+
+    refute inspect([admin_event, auth_event]) =~ new_password
+    refute inspect([admin_event, auth_event]) =~ old_password
+  end
+
+  test "the password form can set the first password for an existing user", %{conn: conn} do
+    user = auth_user!([])
+    new_password = "the first account password"
+    assert {:error, :invalid_credentials} = Auth.Accounts.authenticate(user.email, new_password)
+
+    {:ok, view, _html} = live(conn, "/auth/rbac/users")
+    view |> element("#change-auth-user-password-#{user.id}") |> render_click()
+
+    view
+    |> form("#auth-user-password-form", user: %{password: new_password})
+    |> render_submit()
+
+    refute has_element?(view, "#auth-user-modal")
+    assert {:ok, %{id: id}} = Auth.Accounts.authenticate(user.email, new_password)
+    assert id == user.id
+  end
+
+  test "RBAC roles page lists roles and their configured scopes", %{conn: conn} do
     scope!("gsmlg:read")
     {:ok, role} = Auth.RBAC.create_role(%{name: "operator", label: "Operator"})
     {:ok, _role_scope} = Auth.RBAC.assign_role_scope(role, "gsmlg:read")
@@ -571,28 +1008,38 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     refute html =~ "Built-in Roles"
   end
 
-  test "RBAC roles page creates roles and grants scopes", %{conn: conn} do
-    scope!("reports:write")
-
+  test "RBAC roles page adds a role from a modal", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/auth/rbac/roles")
 
-    html =
-      view
-      |> form("#auth-role-form", %{
-        "role" => %{
-          "name" => "reporter",
-          "label" => "Reporter",
-          "scope" => "reports:write"
-        }
-      })
-      |> render_submit()
+    assert has_element?(view, "table#auth-role-table thead th", "Role")
+    assert has_element?(view, "#auth-role-table tbody tr", "default user")
+    refute has_element?(view, "#auth-role-form")
+    view |> element("#add-auth-role", "Add") |> render_click()
 
-    assert html =~ "Reporter"
-    assert html =~ "reporter"
-    assert html =~ "reports:write"
+    assert has_element?(view, "dialog#auth-role-modal")
+    assert has_element?(view, "#auth-role-form input[name='role[name]']")
+    assert has_element?(view, "#auth-role-form input[name='role[label]']")
+    assert has_element?(view, "#auth-role-form button[type='submit']", "Save")
+    assert has_element?(view, "#cancel-auth-role", "Cancel")
+    refute has_element?(view, "#auth-role-form [name='role[scope]']")
+
+    render_hook(view, "cancel", %{})
+    refute has_element?(view, "#auth-role-modal")
+    assert Auth.RBAC.get_role("reporter") == nil
+
+    view |> element("#add-auth-role") |> render_click()
+
+    view
+    |> form("#auth-role-form", role: %{name: "reporter", label: "Reporter"})
+    |> render_submit()
+
+    refute has_element?(view, "#auth-role-modal")
+    assert has_element?(view, "#auth-role-table tbody tr", "Reporter")
+    assert %{id: id, name: "reporter", label: "Reporter"} = Auth.RBAC.get_role("reporter")
+    assert [%{action: "auth_role.create", target_id: ^id}] = Backplane.Admin.Audit.list()
   end
 
-  test "RBAC assignments page lists user roles and effective scopes", %{conn: conn} do
+  test "RBAC assignments page lists user roles and their configured scopes", %{conn: conn} do
     user = auth_user!(email: "assigned@example.com", name: "Assigned User")
     scope!("gsmlg:read")
     scope!("gsmlg:write")
@@ -641,6 +1088,13 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
 
     {:ok, user} = Auth.Accounts.create_user(attrs)
     user
+  end
+
+  defp role_ids(user) do
+    Auth.RBAC.list_user_roles()
+    |> Enum.filter(&(&1.user_id == user.id))
+    |> Enum.map(& &1.role_id)
+    |> Enum.sort()
   end
 
   defp oauth_client!(attrs) do

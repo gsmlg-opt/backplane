@@ -58,9 +58,12 @@ defmodule Backplane.Admin.Router do
     live("/mcp/inspector", McpInspectorLive, :index)
     live("/mcp/inspector/internal", McpInspectorLive, :internal)
     live("/auth/overview", AuthOAuthLive, :overview)
+    live("/auth/federation", AuthFederationLive, :index)
     live("/auth/oauth", AuthOAuthLive, :providers)
     live("/auth/oauth/providers", AuthOAuthLive, :providers)
     live("/auth/oauth/clients", AuthOAuthLive, :clients)
+    live("/auth/oauth/clients/new", AuthOAuthLive, :client_new)
+    live("/auth/oauth/clients/profiles/:id/edit", AuthOAuthLive, :profile_edit)
     live("/auth/oauth/clients/:id/edit", AuthOAuthLive, :client_edit)
     live("/auth/oauth/client-policies", AuthOAuthLive, :client_policies)
     live("/auth/oauth/tokens", AuthOAuthLive, :tokens)
@@ -140,8 +143,7 @@ defmodule Backplane.Admin.Router do
   scope "/", Backplane.Admin do
     pipe_through(:browser)
 
-    # The admin endpoint is an intentionally open trusted-operator surface. Config still
-    # receives an explicit server-owned capability so it fails closed outside this router.
+    # Memory configuration can only be changed through the trusted admin router.
     live_session :memory,
       session: %{"memory_config_authorized" => true} do
       live("/memory", MemoryOverviewLive, :index)

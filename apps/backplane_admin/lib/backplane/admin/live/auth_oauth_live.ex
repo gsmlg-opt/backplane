@@ -2,15 +2,26 @@ defmodule Backplane.Admin.AuthOAuthLive do
   use Backplane.Admin, :live_view
 
   alias Backplane.Auth
+  alias Backplane.Auth.DynamicRegistration
+  alias Backplane.Oauth.Client, as: ProtocolClient
+
+  @client_pages [:clients, :client_new, :client_edit, :profile_edit]
+  @client_modes ~w(dynamic pkce secret)
+
+  defmodule ClientSecret do
+    @moduledoc false
+    @derive {Inspect, only: [:name]}
+    defstruct [:name, :secret]
+  end
 
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
      assign(socket,
+       client_dialog: nil,
+       client_rows: [],
        client_secret: nil,
-       clients: [],
        current_path: "/auth/overview",
-       editing_client: nil,
        issuer: nil,
        overview_stats: [],
        page: page(:overview),
@@ -31,97 +42,74 @@ defmodule Backplane.Admin.AuthOAuthLive do
       |> assign(current_path: URI.parse(uri).path, issuer: oauth_issuer(), page: page(action))
       |> assign_action_data(action)
 
-    case editing_client(action, params) do
-      {:ok, editing_client} ->
+    case client_dialog(action, params) do
+      {:ok, dialog} ->
         {:noreply,
          assign(socket,
-           client_secret: if(action == :client_edit, do: nil, else: socket.assigns.client_secret),
-           editing_client: editing_client
+           client_secret: if(action == :clients, do: socket.assigns.client_secret),
+           client_dialog: dialog
          )}
 
-      {:error, :not_found} ->
+      {:error, reason} ->
         {:noreply,
          socket
-         |> put_flash(:error, dgettext("user", "OAuth client was not found."))
+         |> put_flash(:error, client_error_message(reason))
          |> push_navigate(to: ~p"/auth/oauth/clients")}
     end
   end
 
   @impl true
-  def handle_event("create-client", %{"client" => params}, socket) do
-    case Auth.OAuth.create_client(client_attrs(params)) do
-      {:ok, %{client: client, secret: secret}} ->
-        Backplane.Admin.Audit.record("oauth_client.create", "oauth_client", client.id)
-
-        Auth.Audit.record(
-          "client.created",
-          %{actor_type: "admin_ui", actor_id: "backplane_admin"},
-          %{
-            target_type: "oauth_client",
-            target_id: client.id,
-            metadata: %{"client_name" => client.name}
-          }
-        )
-
-        {:noreply,
-         socket
-         |> put_flash(:info, dgettext("user", "OAuth client created."))
-         |> assign(:client_secret, %{client_id: client.id, name: client.name, secret: secret})
-         |> assign_action_data(socket.assigns.live_action)}
-
-      {:ok, client} ->
-        Backplane.Admin.Audit.record("oauth_client.create", "oauth_client", client.id)
-
-        {:noreply,
-         socket
-         |> put_flash(:info, dgettext("user", "OAuth client created."))
-         |> assign(:client_secret, nil)
-         |> assign_action_data(socket.assigns.live_action)}
-
-      {:error, :https_required} ->
-        {:noreply, put_flash(socket, :error, https_required_message())}
-
-      {:error, _changeset} ->
-        {:noreply, put_flash(socket, :error, dgettext("user", "OAuth client could not be created."))}
-    end
+  def handle_event(
+        "validate-client",
+        %{"client" => %{"mode" => mode} = params},
+        %{assigns: %{live_action: :client_new, client_dialog: dialog}} = socket
+      )
+      when mode in @client_modes do
+    values = Map.merge(dialog.form.params, client_form_values(params))
+    {:noreply, assign(socket, client_dialog: new_client_dialog(mode, values))}
   end
 
   def handle_event(
-        "update-client-resources",
+        "save-client",
         %{"client" => params},
-        %{assigns: %{editing_client: client}} = socket
+        %{assigns: %{client_dialog: %{target: target, mode: mode} = dialog}} = socket
       )
-      when not is_nil(client) do
-    resources = selected_resources(Map.get(params, "resources"))
+      when is_map(params) do
+    mode = if is_nil(target), do: Map.get(params, "mode", mode), else: mode
 
-    case Auth.OAuth.update_client_resources(client, resources) do
-      {:ok, updated} ->
-        Backplane.Admin.Audit.record("oauth_client.update_resources", "oauth_client", updated.id)
-
-        Auth.Audit.record(
-          "client.resources_updated",
-          admin_actor(),
-          %{
-            target_type: "oauth_client",
-            target_id: updated.id,
-            metadata: %{
-              "resources" => Enum.map(Auth.OAuth.client_resources(updated), &to_string/1)
-            }
-          }
-        )
-
+    case save_client(target, mode, params) do
+      {:ok, message, secret} ->
         {:noreply,
          socket
-         |> put_flash(:info, dgettext("user", "OAuth client resources updated."))
-         |> assign(:editing_client, updated)}
+         |> put_flash(:info, message)
+         |> assign(client_secret: secret)
+         |> push_patch(to: ~p"/auth/oauth/clients")}
 
-      {:error, :https_required} ->
-        {:noreply, put_flash(socket, :error, https_required_message())}
+      {:error, reason} ->
+        values = Map.merge(dialog.form.params, client_form_values(params))
+        mode = if mode in @client_modes, do: mode, else: dialog.mode
 
-      {:error, _reason} ->
-        {:noreply, put_flash(socket, :error, dgettext("user", "OAuth client resources could not be updated."))}
+        form =
+          to_form(Map.put(values, "mode", mode),
+            as: :client,
+            errors: client_form_errors(reason),
+            action: :validate
+          )
+
+        {:noreply, assign(socket, client_dialog: %{dialog | form: form, mode: mode})}
     end
   end
+
+  def handle_event("cancel", _params, %{assigns: %{live_action: action}} = socket)
+      when action in @client_pages,
+      do: {:noreply, push_patch(socket, to: ~p"/auth/oauth/clients")}
+
+  def handle_event("dismiss-client-secret", _params, socket),
+    do: {:noreply, assign(socket, client_secret: nil)}
+
+  def handle_event(event, _params, socket)
+      when event in ["validate-client", "save-client", "cancel"],
+      do: {:noreply, socket}
 
   def handle_event("disable-client", %{"id" => id}, socket) do
     with %{name: name} = client <- Auth.OAuth.get_client(id),
@@ -148,8 +136,30 @@ defmodule Backplane.Admin.AuthOAuthLive do
     end
   end
 
+  def handle_event("disable-client-profile", %{"id" => id}, socket) do
+    with %{name: name} = profile <- DynamicRegistration.get_profile(id),
+         {:ok, _profile} <- DynamicRegistration.disable_profile(profile) do
+      record_client_change("oauth_client_profile.disable", "client_profile.disabled", profile,
+        target_type: "oauth_client_profile"
+      )
+
+      {:noreply,
+       socket
+       |> put_flash(
+         :info,
+         dgettext("user", "Dynamic registration disabled for %{name}.", name: name)
+       )
+       |> assign_action_data(socket.assigns.live_action)}
+    else
+      _error ->
+        {:noreply,
+         put_flash(socket, :error, dgettext("user", "Registration profile was not found."))}
+    end
+  end
+
   def handle_event("rotate-client-secret", %{"id" => id}, socket) do
-    with %{name: name} = client <- Auth.OAuth.get_client(id),
+    with %{name: name, confidential: true} = client <- Auth.OAuth.get_client(id),
+         true <- static_client?(client),
          {:ok, %{client: rotated, secret: secret}} <- Auth.OAuth.rotate_client_secret(client) do
       Backplane.Admin.Audit.record("oauth_client.rotate_secret", "oauth_client", rotated.id)
 
@@ -166,11 +176,12 @@ defmodule Backplane.Admin.AuthOAuthLive do
       {:noreply,
        socket
        |> put_flash(:info, dgettext("user", "OAuth client secret rotated."))
-       |> assign(:client_secret, %{client_id: rotated.id, name: rotated.name, secret: secret})
+       |> assign(:client_secret, %ClientSecret{name: rotated.name, secret: secret})
        |> assign_action_data(socket.assigns.live_action)}
     else
       _error ->
-        {:noreply, put_flash(socket, :error, dgettext("user", "OAuth client secret could not be rotated."))}
+        {:noreply,
+         put_flash(socket, :error, dgettext("user", "OAuth client secret could not be rotated."))}
     end
   end
 
@@ -195,7 +206,8 @@ defmodule Backplane.Admin.AuthOAuthLive do
          |> assign_action_data(socket.assigns.live_action)}
 
       {:error, _changeset} ->
-        {:noreply, put_flash(socket, :error, dgettext("user", "OAuth scope could not be created."))}
+        {:noreply,
+         put_flash(socket, :error, dgettext("user", "OAuth scope could not be created."))}
     end
   end
 
@@ -247,12 +259,24 @@ defmodule Backplane.Admin.AuthOAuthLive do
   def render(assigns) do
     ~H"""
     <div class="space-y-4">
-      <div>
-        <h1 class="text-2xl font-bold">{@page.title}</h1>
-        <p class="mt-1 text-sm text-on-surface-variant">{@page.description}</p>
-      </div>
+      <header class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 class="text-2xl font-bold">{@page.title}</h1>
+          <p class="mt-1 text-sm text-on-surface-variant">{@page.description}</p>
+        </div>
+        <.dm_btn
+          :if={client_page?(@live_action)}
+          id="add-oauth-client"
+          patch={~p"/auth/oauth/clients/new"}
+          variant="primary"
+          aria-haspopup="dialog"
+          phx-click={JS.push_focus()}
+        >
+          {dgettext("common", "Add")}
+        </.dm_btn>
+      </header>
 
-      <.dm_card variant="bordered">
+      <.dm_card :if={!client_page?(@live_action)} variant="bordered">
         <:title>{dgettext("user", "Authorization Server")}</:title>
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div>
@@ -290,6 +314,9 @@ defmodule Backplane.Admin.AuthOAuthLive do
 
       <.dm_card :if={@live_action == :providers} variant="bordered">
         <:title>{dgettext("user", "Backplane OAuth Provider")}</:title>
+        <.dm_btn navigate={~p"/auth/federation"} variant="outline" size="sm" class="mb-4">
+          {dgettext("navigation", "Sign-in Providers")}
+        </.dm_btn>
         <.dm_table id="auth-provider-metadata-table" data={@provider_metadata} hover zebra>
           <:col :let={item} label={dgettext("user", "Capability")}>
             <div class="font-medium">{item.name}</div>
@@ -303,189 +330,8 @@ defmodule Backplane.Admin.AuthOAuthLive do
         </.dm_table>
       </.dm_card>
 
-      <.dm_card :if={@live_action == :clients} variant="bordered">
-        <:title>{dgettext("user", "Registered Clients")}</:title>
-        <form id="oauth-client-form" phx-submit="create-client" class="mb-4 grid gap-3 lg:grid-cols-5">
-          <input
-            class="rounded-md border border-outline bg-surface px-3 py-2 text-sm"
-            name="client[name]"
-            placeholder={dgettext("user", "Client name")}
-            required
-          />
-          <input
-            class="rounded-md border border-outline bg-surface px-3 py-2 text-sm lg:col-span-2"
-            name="client[redirect_uris]"
-            placeholder="https://app.example.com/auth/callback"
-            required
-          />
-          <input
-            class="rounded-md border border-outline bg-surface px-3 py-2 text-sm"
-            name="client[scopes]"
-            placeholder="openid profile email"
-          />
-          <label class="flex items-center gap-2 text-sm">
-            <input type="hidden" name="client[confidential]" value="false" />
-            <input type="checkbox" name="client[confidential]" value="true" checked />
-            {dgettext("user", "Confidential")}
-          </label>
-          <div class="flex flex-wrap gap-4 lg:col-span-5">
-            <.dm_checkbox
-              id="oauth-client-resource-mcp"
-              name="client[resources][mcp]"
-              label={dgettext("admin", "MCP (/mcp)")}
-              value="true"
-              checked={false}
-            />
-            <.dm_checkbox
-              id="oauth-client-resource-v1"
-              name="client[resources][v1]"
-              label={dgettext("admin", "LLM API (/v1)")}
-              value="true"
-              checked={false}
-            />
-          </div>
-          <div class="lg:col-span-5">
-            <.dm_btn type="submit" variant="primary" size="sm">{dgettext("user", "Create Client")}</.dm_btn>
-          </div>
-        </form>
-
-        <div
-          :if={@client_secret}
-          class="mb-4 rounded-md border border-outline-variant bg-surface-container-high p-3"
-        >
-          <div class="text-sm font-medium">{dgettext("user", "Client secret for %{name}", name: @client_secret.name)}</div>
-          <code class="mt-1 block break-all text-sm">{@client_secret.secret}</code>
-        </div>
-
-        <div :if={@clients == []} class="py-8 text-center text-on-surface-variant">
-          {dgettext("user", "No OAuth clients registered.")}
-        </div>
-
-        <.dm_table :if={@clients != []} id="oauth-client-table" data={@clients} hover zebra>
-          <:col :let={client} label={dgettext("user", "Client")}>
-            <div class="font-medium">{client.name}</div>
-            <code class="text-xs text-on-surface-variant">{client.id}</code>
-          </:col>
-          <:col :let={client} label={dgettext("common", "Type")}>
-            <div class="flex flex-wrap gap-1">
-              <.dm_badge variant={if client.confidential, do: "info", else: "secondary"}>
-                {if client.confidential,
-                  do: dgettext("user", "Confidential"),
-                  else: dgettext("user", "Public")}
-              </.dm_badge>
-              <.dm_badge :if={client.pkce} variant="success">{dgettext("admin", "PKCE")}</.dm_badge>
-            </div>
-          </:col>
-          <:col :let={client} label={dgettext("common", "Status")}>
-            <.dm_badge variant={if client_disabled?(client), do: "error", else: "success"}>
-              {if client_disabled?(client),
-                do: dgettext("common", "Disabled"),
-                else: dgettext("common", "Enabled")}
-            </.dm_badge>
-          </:col>
-          <:col :let={client} label={dgettext("user", "Redirect URIs")}>
-            <div class="space-y-1">
-              <code
-                :for={uri <- client.redirect_uris}
-                class="block break-all text-xs text-on-surface-variant"
-              >
-                {uri}
-              </code>
-            </div>
-          </:col>
-          <:col :let={client} label={dgettext("user", "Scopes")}>
-            <div class="flex flex-wrap gap-1">
-              <.dm_badge :for={scope <- scope_names(client.authorized_scopes)} variant="neutral" size="sm">
-                {scope}
-              </.dm_badge>
-            </div>
-          </:col>
-          <:col :let={client} label={dgettext("user", "Resources")}>
-            <div class="flex flex-wrap gap-1">
-              <.dm_badge
-                :for={resource <- Auth.OAuth.client_resources(client)}
-                variant={resource_variant(resource)}
-                size="sm"
-              >
-                {resource_label(resource)}
-              </.dm_badge>
-              <.dm_badge
-                :if={Auth.OAuth.client_resources(client) == []}
-                variant="neutral"
-                size="sm"
-              >
-                {dgettext("user", "Identity only")}
-              </.dm_badge>
-            </div>
-          </:col>
-          <:col :let={client} label={dgettext("common", "Actions")}>
-            <div class="flex flex-wrap gap-2">
-              <.dm_btn
-                navigate={~p"/auth/oauth/clients/#{client.id}/edit"}
-                class="no-underline"
-                variant="outline"
-                size="xs"
-              >
-                {dgettext("common", "Edit")}
-              </.dm_btn>
-              <.dm_btn
-                :if={client.confidential}
-                type="button"
-                variant="outline"
-                size="xs"
-                phx-click="rotate-client-secret"
-                phx-value-id={client.id}
-                data-confirm={dgettext("user", "Rotate secret for %{name}?", name: client.name)}
-              >
-                {dgettext("user", "Rotate")}
-              </.dm_btn>
-              <.dm_btn
-                :if={!client_disabled?(client)}
-                type="button"
-                variant="error"
-                size="xs"
-                phx-click="disable-client"
-                phx-value-id={client.id}
-                data-confirm={dgettext("user", "Disable OAuth client %{name}?", name: client.name)}
-              >
-                {dgettext("common", "Disable")}
-              </.dm_btn>
-            </div>
-            <span :if={client_disabled?(client)} class="text-sm text-on-surface-variant">
-              {dgettext("common", "Disabled")}
-            </span>
-          </:col>
-        </.dm_table>
-      </.dm_card>
-
-      <.dm_card :if={@live_action == :client_edit && @editing_client} variant="bordered">
-        <:title>{dgettext("user", "Edit OAuth Client Resources")}</:title>
-        <div class="mb-4">
-          <div class="font-medium">{@editing_client.name}</div>
-          <code class="text-xs text-on-surface-variant">{@editing_client.id}</code>
-        </div>
-        <form id="oauth-client-resource-form" phx-submit="update-client-resources">
-          <div class="flex flex-wrap gap-4">
-            <.dm_checkbox
-              id="oauth-client-resource-mcp"
-              name="client[resources][mcp]"
-              label={dgettext("admin", "MCP (/mcp)")}
-              value="true"
-              checked={client_resource?(@editing_client, :mcp)}
-            />
-            <.dm_checkbox
-              id="oauth-client-resource-v1"
-              name="client[resources][v1]"
-              label={dgettext("admin", "LLM API (/v1)")}
-              value="true"
-              checked={client_resource?(@editing_client, :v1)}
-            />
-          </div>
-          <div class="mt-4">
-            <.dm_btn type="submit" variant="primary" size="sm">{dgettext("user", "Save Resources")}</.dm_btn>
-          </div>
-        </form>
-      </.dm_card>
+      <.client_table :if={client_page?(@live_action)} rows={@client_rows} secret={@client_secret} />
+      <.client_modal :if={@client_dialog} dialog={@client_dialog} />
 
       <.dm_card :if={@live_action == :client_policies} variant="bordered">
         <:title>{dgettext("navigation", "Client Policies")}</:title>
@@ -644,9 +490,262 @@ defmodule Backplane.Admin.AuthOAuthLive do
     """
   end
 
+  attr(:rows, :list, required: true)
+  attr(:secret, :any, default: nil)
+
+  defp client_table(assigns) do
+    ~H"""
+    <div :if={@secret} id="oauth-client-secret" class="space-y-2 rounded-md border border-outline-variant bg-surface-container-high p-4">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <p class="font-medium">{dgettext("user", "Client secret for %{name}", name: @secret.name)}</p>
+          <p class="text-sm text-on-surface-variant">{dgettext("user", "Copy this secret now. It is shown only here.")}</p>
+        </div>
+        <.dm_btn type="button" size="sm" variant="ghost" phx-click="dismiss-client-secret">
+          {dgettext("common", "Dismiss")}
+        </.dm_btn>
+      </div>
+      <code class="block break-all text-sm">{@secret.secret}</code>
+    </div>
+
+    <div class="overflow-x-auto">
+      <.dm_table id="oauth-client-table" data={@rows} hover zebra>
+        <:caption :if={@rows == []} class="caption-bottom px-4 py-6 text-sm text-on-surface-variant">
+          {dgettext("user", "No OAuth clients configured. Select Add to create one.")}
+        </:caption>
+        <:col :let={row} label={dgettext("user", "Client")}>
+          <div class="font-medium">{row.name}</div>
+          <code :if={row.protocol_id} class="block break-all text-xs text-on-surface-variant">{row.protocol_id}</code>
+        </:col>
+        <:col :let={row} label={dgettext("common", "Type")}>
+          <.dm_badge variant="neutral">{client_mode_label(row.mode)}</.dm_badge>
+          <.dm_badge :if={row.pkce} variant="success">{dgettext("admin", "PKCE")}</.dm_badge>
+        </:col>
+        <:col :let={row} label={dgettext("common", "Status")}>
+          <.dm_badge variant={if row.enabled, do: "success", else: "error"}>
+            {if row.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
+          </.dm_badge>
+        </:col>
+        <:col :let={row} label={dgettext("user", "Redirect URIs")}>
+          <code
+            :for={uri <- row.redirect_uris}
+            class="block break-all text-xs text-on-surface-variant"
+          >
+            {uri}
+          </code>
+          <span :if={row.mode == "dynamic"} class="text-sm text-on-surface-variant">
+            {dgettext("user", "Provided at registration")}
+          </span>
+        </:col>
+        <:col :let={row} label={dgettext("user", "Scopes")}>
+          <div class="flex flex-wrap gap-1">
+            <.dm_badge :for={scope <- row.scopes} variant="neutral" size="sm">{scope}</.dm_badge>
+          </div>
+        </:col>
+        <:col :let={row} label={dgettext("user", "Resources")}>
+          <div class="flex flex-wrap gap-1">
+            <.dm_badge
+              :for={resource <- row.resources}
+              variant={resource_variant(resource)}
+              size="sm"
+            >
+              {resource_label(resource)}
+            </.dm_badge>
+            <.dm_badge :if={row.resources == []} variant="neutral" size="sm">
+              {dgettext("user", "Identity only")}
+            </.dm_badge>
+          </div>
+        </:col>
+        <:col :let={row} label={dgettext("common", "Actions")}>
+          <div class="flex flex-wrap gap-1">
+            <.dm_tooltip
+              :if={row.mode != "cimd"}
+              :let={attrs}
+              id={client_edit_button_id(row)}
+              content={dgettext("common", "Edit")}
+              position="bottom"
+            >
+              <.dm_btn
+                {attrs}
+                id={client_edit_button_id(row)}
+                patch={client_edit_path(row)}
+                phx-click={JS.push_focus()}
+                variant="outline"
+                size="xs"
+                shape="circle"
+                aria-label={dgettext("user", "Edit OAuth client %{name}", name: row.name)}
+                aria-haspopup="dialog"
+              >
+                <.dm_mdi name="pencil" class="h-4 w-4" aria-hidden="true" />
+                <span class="sr-only">{dgettext("common", "Edit")}</span>
+              </.dm_btn>
+            </.dm_tooltip>
+            <.dm_tooltip
+              :if={row.mode == "secret"}
+              :let={attrs}
+              id={"rotate-oauth-client-secret-#{row.id}"}
+              content={dgettext("user", "Rotate secret")}
+              position="bottom"
+            >
+              <.dm_btn
+                {attrs}
+                id={"rotate-oauth-client-secret-#{row.id}"}
+                type="button"
+                variant="outline"
+                size="xs"
+                shape="circle"
+                aria-label={dgettext("user", "Rotate secret for %{name}", name: row.name)}
+                phx-click="rotate-client-secret"
+                phx-value-id={row.id}
+                data-confirm={dgettext("user", "Rotate secret for %{name}?", name: row.name)}
+              >
+                <.dm_mdi name="refresh" class="h-4 w-4" aria-hidden="true" />
+              </.dm_btn>
+            </.dm_tooltip>
+            <.dm_tooltip
+              :if={row.enabled}
+              :let={attrs}
+              id={"disable-oauth-#{row.kind}-#{row.id}"}
+              content={dgettext("common", "Disable")}
+              position="bottom"
+            >
+              <.dm_btn
+                {attrs}
+                id={"disable-oauth-#{row.kind}-#{row.id}"}
+                type="button"
+                variant="error"
+                size="xs"
+                shape="circle"
+                aria-label={dgettext("user", "Disable %{name}", name: row.name)}
+                phx-click={if row.kind == :profile, do: "disable-client-profile", else: "disable-client"}
+                phx-value-id={row.id}
+                data-confirm={dgettext("user", "Disable %{name}?", name: row.name)}
+              >
+                <.dm_mdi name="pause" class="h-4 w-4" aria-hidden="true" />
+              </.dm_btn>
+            </.dm_tooltip>
+          </div>
+        </:col>
+      </.dm_table>
+    </div>
+    """
+  end
+
+  attr(:dialog, :map, required: true)
+
+  defp client_modal(assigns) do
+    ~H"""
+    <.dm_modal id="oauth-client-modal" size="lg" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
+      <:title>
+        {if @dialog.target,
+          do: dgettext("user", "Edit OAuth Client"),
+          else: dgettext("user", "Add OAuth Client")}
+      </:title>
+      <:body>
+        <.dm_form for={@dialog.form} id="oauth-client-form" phx-submit="save-client" class="space-y-4">
+          <p :for={{:base, {error, _}} <- @dialog.form.errors} role="alert" class="text-sm text-error">
+            {error}
+          </p>
+          <.dm_select
+            :if={!@dialog.target}
+            field={@dialog.form[:mode]}
+            id="oauth-client-mode"
+            label={dgettext("user", "Registration mode")}
+            options={Enum.map(client_modes(), &{&1, client_mode_label(&1)})}
+            phx-change="validate-client"
+          />
+          <.dm_input
+            field={@dialog.form[:name]}
+            label={dgettext("user", "Client name")}
+            readonly={@dialog.mode == "dcr"}
+            autofocus={@dialog.mode != "dcr"}
+            required
+          />
+          <p :if={@dialog.mode == "dynamic"} class="text-sm text-on-surface-variant">
+            {dgettext("user", "The app registers with this client name and supplies its redirect URIs. Review the registered client before granting access to resources.")}
+          </p>
+          <.dm_checkbox
+            :if={match?({:profile, _}, @dialog.target)}
+            id="oauth-client-profile-enabled"
+            name="client[enabled]"
+            value="true"
+            label={dgettext("common", "Enabled")}
+            checked={truthy?(@dialog.form[:enabled].value)}
+          />
+          <div :if={@dialog.mode != "dynamic"} class="space-y-4">
+            <.dm_input
+              field={@dialog.form[:client_id]}
+              label={dgettext("user", "Client ID")}
+              helper={if !@dialog.target, do: dgettext("user", "Leave empty to generate an ID.")}
+              readonly={not is_nil(@dialog.target)}
+              autocomplete="off"
+            />
+            <.dm_textarea
+              field={@dialog.form[:redirect_uris]}
+              label={dgettext("user", "Redirect URIs")}
+              helper={dgettext("user", "Enter one exact redirect URI per line.")}
+              readonly={@dialog.mode == "dcr"}
+              required={is_nil(@dialog.target)}
+            />
+            <.dm_input
+              :if={@dialog.mode == "secret"}
+              field={@dialog.form[:client_secret]}
+              type="password"
+              label={dgettext("user", "Client secret")}
+              helper={
+                if @dialog.target,
+                  do: dgettext("user", "Leave empty to keep the current secret."),
+                  else: dgettext("user", "Leave empty to generate a secret.")
+              }
+              value=""
+              autocomplete="new-password"
+              phx-patch-focused
+            />
+            <.dm_input
+              field={@dialog.form[:scopes]}
+              label={dgettext("user", "Allowed scopes")}
+              helper={dgettext("user", "Separate scope names with spaces.")}
+            />
+            <fieldset>
+              <legend class="mb-2 font-medium">{dgettext("user", "Allowed resources")}</legend>
+              <div class="flex flex-wrap gap-4">
+                <.dm_checkbox
+                  :for={resource <- Auth.Resources.keys()}
+                  id={"oauth-client-resource-#{resource}"}
+                  name={"client[resources][#{resource}]"}
+                  value="true"
+                  label={resource_form_label(resource)}
+                  checked={resource in selected_resources(@dialog.form[:resources].value)}
+                />
+              </div>
+              <p :for={{:resources, {error, _}} <- @dialog.form.errors} role="alert" class="mt-2 text-sm text-error">
+                {error}
+              </p>
+            </fieldset>
+          </div>
+          <div class="flex justify-end gap-2">
+            <.dm_btn
+              id="cancel-oauth-client"
+              type="button"
+              variant="ghost"
+              command="close"
+              commandfor="oauth-client-modal"
+            >
+              {dgettext("common", "Cancel")}
+            </.dm_btn>
+            <.dm_btn native_submit variant="primary" phx-disable-with={dgettext("common", "Saving...")}>
+              {dgettext("common", "Save")}
+            </.dm_btn>
+          </div>
+        </.dm_form>
+      </:body>
+    </.dm_modal>
+    """
+  end
+
   defp assign_action_data(socket, action) do
     assign(socket,
-      clients: clients(action),
+      client_rows: client_rows(action),
       overview_stats: overview_stats(),
       provider_metadata: provider_metadata(oauth_issuer()),
       scopes: scopes(action),
@@ -656,19 +755,247 @@ defmodule Backplane.Admin.AuthOAuthLive do
     )
   end
 
-  defp clients(action) when action in [:overview, :clients, :client_edit],
-    do: Auth.OAuth.list_clients()
+  defp client_page?(action), do: action in @client_pages
+  defp client_modes, do: @client_modes
 
-  defp clients(_action), do: []
+  defp client_rows(action) when action in @client_pages do
+    rows = Enum.map(Auth.OAuth.list_clients(), &client_row/1)
+    profiles = Enum.map(DynamicRegistration.list_profiles(), &profile_row/1)
+    Enum.sort_by(rows ++ profiles, &String.downcase(&1.name || ""))
+  end
 
-  defp editing_client(:client_edit, %{"id" => id}) do
+  defp client_rows(_action), do: []
+
+  defp client_row(client) do
+    %{
+      kind: :client,
+      id: client.id,
+      protocol_id: ProtocolClient.protocol_id(client),
+      name: client.name,
+      mode: client_mode(client),
+      pkce: client.pkce,
+      enabled: not Auth.OAuth.client_disabled?(client),
+      scopes: scope_names(client.authorized_scopes),
+      redirect_uris: client.redirect_uris,
+      resources: Auth.OAuth.client_resources(client)
+    }
+  end
+
+  defp profile_row(profile) do
+    %{
+      kind: :profile,
+      id: profile.id,
+      protocol_id: nil,
+      name: profile.name,
+      mode: "dynamic",
+      pkce: false,
+      enabled: profile.enabled,
+      scopes: [],
+      redirect_uris: [],
+      resources: []
+    }
+  end
+
+  defp client_edit_path(%{kind: :client, id: id}), do: ~p"/auth/oauth/clients/#{id}/edit"
+
+  defp client_edit_path(%{kind: :profile, id: id}),
+    do: ~p"/auth/oauth/clients/profiles/#{id}/edit"
+
+  defp client_edit_button_id(%{kind: :client, id: id}), do: "edit-oauth-client-#{id}"
+  defp client_edit_button_id(%{kind: :profile, id: id}), do: "edit-oauth-client-profile-#{id}"
+
+  defp client_dialog(:client_new, _params), do: {:ok, new_client_dialog("pkce", %{})}
+
+  defp client_dialog(:client_edit, %{"id" => id}) do
     case Auth.OAuth.get_client(id) do
-      nil -> {:error, :not_found}
-      client -> {:ok, client}
+      nil ->
+        {:error, :not_found}
+
+      %{registration_source: "cimd"} ->
+        {:error, :managed_client}
+
+      client ->
+        values = %{
+          "name" => client.name,
+          "client_id" => ProtocolClient.protocol_id(client),
+          "redirect_uris" => Enum.join(client.redirect_uris, "\n"),
+          "scopes" => Enum.join(scope_names(client.authorized_scopes), " "),
+          "resources" => Map.new(Auth.OAuth.client_resources(client), &{to_string(&1), true})
+        }
+
+        {:ok, make_client_dialog({:client, id}, client_mode(client), values)}
     end
   end
 
-  defp editing_client(_action, _params), do: {:ok, nil}
+  defp client_dialog(:profile_edit, %{"id" => id}) do
+    case DynamicRegistration.get_profile(id) do
+      nil ->
+        {:error, :not_found}
+
+      profile ->
+        values = %{"name" => profile.name, "enabled" => profile.enabled}
+        {:ok, make_client_dialog({:profile, id}, "dynamic", values)}
+    end
+  end
+
+  defp client_dialog(_action, _params), do: {:ok, nil}
+
+  defp new_client_dialog(mode, values), do: make_client_dialog(nil, mode, values)
+
+  defp make_client_dialog(target, mode, values) do
+    %{target: target, mode: mode, form: to_form(Map.put(values, "mode", mode), as: :client)}
+  end
+
+  defp client_mode(%{registration_source: "cimd"}), do: "cimd"
+
+  defp client_mode(client) do
+    cond do
+      Map.has_key?(client.metadata || %{}, "dcr_profile_id") -> "dcr"
+      client.confidential -> "secret"
+      true -> "pkce"
+    end
+  end
+
+  defp static_client?(client), do: client_mode(client) in ["pkce", "secret"]
+
+  defp client_mode_label("dynamic"), do: dgettext("user", "Dynamic registration")
+  defp client_mode_label("dcr"), do: dgettext("user", "Dynamically registered")
+  defp client_mode_label("cimd"), do: dgettext("user", "Client ID metadata document")
+  defp client_mode_label("pkce"), do: dgettext("user", "Client ID + PKCE")
+  defp client_mode_label("secret"), do: dgettext("user", "Client ID + Secret")
+
+  defp save_client(nil, "dynamic", params) do
+    with {:ok, profile} <- DynamicRegistration.create_profile(%{name: params["name"]}) do
+      record_client_change("oauth_client_profile.create", "client_profile.created", profile,
+        target_type: "oauth_client_profile"
+      )
+
+      {:ok, dgettext("user", "Dynamic registration profile created."), nil}
+    end
+  end
+
+  defp save_client(nil, mode, params) when mode in ["pkce", "secret"] do
+    attrs =
+      params
+      |> client_attrs(mode)
+      |> Map.put(:client_id, params["client_id"])
+      |> Map.put(:confidential, mode == "secret")
+
+    with true <- attrs.redirect_uris != [],
+         {:ok, result} <- Auth.OAuth.create_client(attrs) do
+      case result do
+        %{client: client, secret: secret} ->
+          displayed =
+            if blank_value?(params["client_secret"]),
+              do: %ClientSecret{name: client.name, secret: secret}
+
+          created_client(client, displayed)
+
+        client ->
+          created_client(client, nil)
+      end
+    else
+      false -> {:error, :redirect_required}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp save_client({:client, id}, mode, params) do
+    with client when not is_nil(client) <- Auth.OAuth.get_client(id),
+         {:ok, updated} <- Auth.OAuth.update_client(client, client_attrs(params, mode)) do
+      {:ok, record_client_update(client, updated), nil}
+    else
+      nil -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp save_client({:profile, id}, "dynamic", params) do
+    attrs = Map.take(params, ~w(name enabled))
+
+    with profile when not is_nil(profile) <- DynamicRegistration.get_profile(id),
+         {:ok, updated} <- DynamicRegistration.update_profile(profile, attrs) do
+      record_client_change("oauth_client_profile.update", "client_profile.updated", updated,
+        target_type: "oauth_client_profile"
+      )
+
+      {:ok, dgettext("user", "Dynamic registration profile updated."), nil}
+    else
+      nil -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp save_client(_target, _mode, _params), do: {:error, :invalid_mode}
+
+  defp created_client(client, secret) do
+    record_client_change("oauth_client.create", "client.created", client)
+    {:ok, dgettext("user", "OAuth client created."), secret}
+  end
+
+  defp record_client_update(previous, updated) do
+    resources = Auth.OAuth.client_resources(updated)
+
+    if resources != Auth.OAuth.client_resources(previous) do
+      record_client_change("oauth_client.update_resources", "client.resources_updated", updated,
+        metadata: %{"resources" => Enum.map(resources, &to_string/1)}
+      )
+
+      dgettext("user", "OAuth client resources updated.")
+    else
+      record_client_change("oauth_client.update", "client.updated", updated)
+      dgettext("user", "OAuth client updated.")
+    end
+  end
+
+  defp record_client_change(action, event_type, object, opts \\ []) do
+    target_type = Keyword.get(opts, :target_type, "oauth_client")
+    metadata = Keyword.get(opts, :metadata, %{"client_name" => object.name})
+    Backplane.Admin.Audit.record(action, target_type, object.id)
+
+    Auth.Audit.record(event_type, admin_actor(), %{
+      target_type: target_type,
+      target_id: object.id,
+      metadata: metadata
+    })
+  end
+
+  defp client_form_errors(%Ecto.Changeset{errors: errors}) do
+    Enum.map(errors, fn
+      {field, error} when field in [:id, :public_identifier] ->
+        {:client_id, error}
+
+      {:secret, error} ->
+        {:client_secret, error}
+
+      {:authorized_scopes, error} ->
+        {:scopes, error}
+
+      {field, _error} = field_error
+      when field in [:name, :client_id, :redirect_uris, :client_secret, :scopes, :resources] ->
+        field_error
+
+      {_field, error} ->
+        {:base, error}
+    end)
+  end
+
+  defp client_form_errors(:https_required), do: [resources: {https_required_message(), []}]
+
+  defp client_form_errors(:redirect_required),
+    do: [redirect_uris: {dgettext("user", "Enter at least one redirect URI."), []}]
+
+  defp client_form_errors(reason), do: [base: {client_error_message(reason), []}]
+
+  defp client_error_message(:not_found), do: dgettext("user", "OAuth client was not found.")
+
+  defp client_error_message(:managed_client),
+    do: dgettext("user", "This client is managed by its metadata document.")
+
+  defp client_error_message(:invalid_mode), do: dgettext("user", "Select a registration mode.")
+
+  defp client_error_message(_reason),
+    do: dgettext("user", "OAuth client settings could not be saved.")
 
   defp scopes(action) when action in [:overview, :scopes], do: Auth.OAuth.list_scopes()
   defp scopes(_action), do: []
@@ -716,10 +1043,12 @@ defmodule Backplane.Admin.AuthOAuthLive do
 
   defp provider_metadata(issuer) do
     [
-      %{name: dgettext("user", "Issuer"),
+      %{
+        name: dgettext("user", "Issuer"),
         value: issuer,
         status: dgettext("common", "Active"),
-        variant: "success"},
+        variant: "success"
+      },
       %{
         name: dgettext("user", "Authorization Endpoint"),
         value: "#{issuer}/oauth/authorize",
@@ -775,7 +1104,8 @@ defmodule Backplane.Admin.AuthOAuthLive do
       },
       %{
         name: dgettext("user", "Implicit flow disabled"),
-        enforcement: dgettext("user", "Only authorization code and refresh-token grants are exposed."),
+        enforcement:
+          dgettext("user", "Only authorization code and refresh-token grants are exposed."),
         status: dgettext("user", "Enforced"),
         variant: "success"
       }
@@ -786,7 +1116,8 @@ defmodule Backplane.Admin.AuthOAuthLive do
     [
       %{
         name: dgettext("user", "OIDC discovery"),
-        behavior: dgettext("user", "/.well-known/openid-configuration advertises issuer metadata."),
+        behavior:
+          dgettext("user", "/.well-known/openid-configuration advertises issuer metadata."),
         status: dgettext("common", "Enabled"),
         variant: "success"
       },
@@ -798,13 +1129,18 @@ defmodule Backplane.Admin.AuthOAuthLive do
       },
       %{
         name: dgettext("user", "JWT access tokens"),
-        behavior: dgettext("user", "Access tokens are RS256 signed and backed by server-side revocation state."),
+        behavior:
+          dgettext(
+            "user",
+            "Access tokens are RS256 signed and backed by server-side revocation state."
+          ),
         status: dgettext("common", "Enabled"),
         variant: "success"
       },
       %{
         name: dgettext("user", "UserInfo"),
-        behavior: dgettext("user", "/oauth/userinfo resolves active bearer tokens to local auth users."),
+        behavior:
+          dgettext("user", "/oauth/userinfo resolves active bearer tokens to local auth users."),
         status: dgettext("common", "Enabled"),
         variant: "success"
       },
@@ -820,22 +1156,19 @@ defmodule Backplane.Admin.AuthOAuthLive do
   defp page(:overview) do
     %{
       title: dgettext("navigation", "Auth Overview"),
-      description: dgettext("user", "Standalone Backplane OAuth provider inventory and runtime status.")
+      description:
+        dgettext("user", "Standalone Backplane OAuth provider inventory and runtime status.")
     }
   end
 
-  defp page(:clients) do
+  defp page(action) when action in @client_pages do
     %{
       title: dgettext("user", "OAuth Clients"),
       description:
-        dgettext("user", "Applications allowed to request Backplane Auth authorization codes and tokens.")
-    }
-  end
-
-  defp page(:client_edit) do
-    %{
-      title: dgettext("user", "Edit OAuth Client"),
-      description: dgettext("user", "Choose which Backplane protected resources this OAuth client may access.")
+        dgettext(
+          "user",
+          "Applications allowed to request Backplane Auth authorization codes and tokens."
+        )
     }
   end
 
@@ -843,7 +1176,10 @@ defmodule Backplane.Admin.AuthOAuthLive do
     %{
       title: dgettext("user", "OAuth Providers"),
       description:
-        dgettext("user", "Provider metadata for Backplane's built-in OAuth and OIDC authorization server.")
+        dgettext(
+          "user",
+          "Provider metadata for Backplane's built-in OAuth and OIDC authorization server."
+        )
     }
   end
 
@@ -865,7 +1201,10 @@ defmodule Backplane.Admin.AuthOAuthLive do
     %{
       title: dgettext("user", "OAuth Tokens"),
       description:
-        dgettext("user", "Issued authorization codes, access tokens, refresh-token families, and revocation state.")
+        dgettext(
+          "user",
+          "Issued authorization codes, access tokens, refresh-token families, and revocation state."
+        )
     }
   end
 
@@ -891,25 +1230,59 @@ defmodule Backplane.Admin.AuthOAuthLive do
 
   defp scope_names(_scopes), do: []
 
-  defp client_attrs(params) do
-    %{
-      name: Map.get(params, "name"),
-      redirect_uris: split_values(Map.get(params, "redirect_uris")),
+  defp client_attrs(params, mode) do
+    permissions = %{
       scopes: split_values(Map.get(params, "scopes")),
-      resources: selected_resources(Map.get(params, "resources")),
-      confidential: truthy?(Map.get(params, "confidential")),
-      pkce: true
+      resources: selected_resources(Map.get(params, "resources"))
     }
+
+    if mode == "dcr" do
+      permissions
+    else
+      Map.merge(permissions, %{
+        name: Map.get(params, "name"),
+        redirect_uris: split_values(Map.get(params, "redirect_uris")),
+        client_secret: if(mode == "secret", do: Map.get(params, "client_secret"))
+      })
+    end
+  end
+
+  defp client_form_values(params) do
+    values =
+      params
+      |> Map.take(~w(name client_id redirect_uris scopes))
+      |> Map.filter(fn {_key, value} -> is_binary(value) end)
+
+    values =
+      if Map.has_key?(params, "enabled"),
+        do: Map.put(values, "enabled", truthy?(params["enabled"])),
+        else: values
+
+    case Map.fetch(params, "resources") do
+      {:ok, resources} ->
+        Map.put(
+          values,
+          "resources",
+          Map.new(selected_resources(resources), &{to_string(&1), true})
+        )
+
+      :error ->
+        values
+    end
   end
 
   defp selected_resources(resources) when is_map(resources) do
-    [:mcp, :v1]
+    Auth.Resources.keys()
     |> Enum.filter(fn resource ->
       truthy?(Map.get(resources, Atom.to_string(resource)))
     end)
   end
 
   defp selected_resources(_resources), do: []
+
+  defp blank_value?(nil), do: true
+  defp blank_value?(value) when is_binary(value), do: String.trim(value) == ""
+  defp blank_value?(_value), do: false
 
   defp scope_attrs(params) do
     %{
@@ -931,19 +1304,19 @@ defmodule Backplane.Admin.AuthOAuthLive do
   defp truthy?(value) when value in [true, "true", "on", "1"], do: true
   defp truthy?(_value), do: false
 
-  defp client_disabled?(client) do
-    metadata = client.metadata || %{}
-    Map.get(metadata, "disabled") || Map.get(metadata, :disabled) || false
-  end
-
-  defp client_resource?(client, resource),
-    do: resource in Auth.OAuth.client_resources(client)
-
   defp resource_label(:mcp), do: "MCP"
   defp resource_label(:v1), do: "LLM API"
+  defp resource_label(:skill_protocol), do: "Skill Protocol"
+
+  defp resource_form_label(:mcp), do: dgettext("admin", "MCP (/mcp)")
+  defp resource_form_label(:v1), do: dgettext("admin", "LLM API (/v1)")
+
+  defp resource_form_label(:skill_protocol),
+    do: dgettext("admin", "Skill Protocol (/skill-protocol/v1)")
 
   defp resource_variant(:mcp), do: "info"
   defp resource_variant(:v1), do: "secondary"
+  defp resource_variant(:skill_protocol), do: "neutral"
 
   defp client_name(%{client: %{name: name}}) when is_binary(name) and name != "", do: name
   defp client_name(%{client_id: client_id}) when is_binary(client_id), do: client_id

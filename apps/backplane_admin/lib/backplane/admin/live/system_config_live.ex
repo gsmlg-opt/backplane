@@ -7,6 +7,7 @@ defmodule Backplane.Admin.SystemConfigLive do
   alias Backplane.Settings
 
   @setting "monitor.api_usage.enabled"
+  @account_settings ~w(auth.registration.open auth.mail.from auth.mail.postmark_credential)
 
   @impl true
   def mount(_params, _session, socket) do
@@ -18,10 +19,35 @@ defmodule Backplane.Admin.SystemConfigLive do
        current_path: "/system/config",
        fetching_enabled: ApiAccounts.fetching_enabled?()
      )
+     |> assign_accounts()
      |> assign_secrethub()}
   end
 
   @impl true
+  def handle_event("account-setting", %{"config" => %{"key" => key, "value" => raw}}, socket)
+      when key in @account_settings and is_binary(raw) do
+    with {:ok, value} <- account_value(key, String.trim(raw)),
+         :ok <- Settings.set(key, value) do
+      Audit.record("system_setting.update", "system_setting", key)
+
+      {:noreply,
+       socket
+       |> assign_accounts()
+       |> put_flash(:info, dgettext("admin", "Account setting saved."))}
+    else
+      _ ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           dgettext("errors", "Choose a valid account setting and try again.")
+         )}
+    end
+  end
+
+  def handle_event("account-setting", _, socket),
+    do: {:noreply, put_flash(socket, :error, dgettext("errors", "Invalid account setting."))}
+
   def handle_event("set-fetching", %{"config" => %{"enabled" => value}}, socket)
       when value in [true, false, "true", "false"] do
     enabled = value in [true, "true"]
@@ -72,7 +98,8 @@ defmodule Backplane.Admin.SystemConfigLive do
   end
 
   def handle_event("set-secrethub", _params, socket),
-    do: {:noreply, socket |> clear_flash() |> put_flash(:error, "Invalid SecretHub sync setting.")}
+    do:
+      {:noreply, socket |> clear_flash() |> put_flash(:error, "Invalid SecretHub sync setting.")}
 
   def handle_event("save-secrethub-socket", %{"secrethub" => %{"socket_path" => raw}}, socket)
       when is_binary(raw) do
@@ -99,7 +126,8 @@ defmodule Backplane.Admin.SystemConfigLive do
         {:noreply, socket |> assign_secrethub() |> put_flash(:info, "SecretHub sync queued.")}
 
       _ ->
-        {:noreply, put_flash(socket, :error, "Could not queue a SecretHub sync. Please try again.")}
+        {:noreply,
+         put_flash(socket, :error, "Could not queue a SecretHub sync. Please try again.")}
     end
   end
 
@@ -107,6 +135,9 @@ defmodule Backplane.Admin.SystemConfigLive do
   def handle_info({:setting_changed, @setting, _value}, socket) do
     {:noreply, assign(socket, fetching_enabled: ApiAccounts.fetching_enabled?())}
   end
+
+  def handle_info({:setting_changed, key, _value}, socket) when key in @account_settings,
+    do: {:noreply, assign_accounts(socket)}
 
   def handle_info({:setting_changed, key, _value}, socket) do
     if key in [Sync.enabled_key(), Sync.socket_key()],
@@ -127,7 +158,11 @@ defmodule Backplane.Admin.SystemConfigLive do
 
           {:error, _reason} ->
             {:noreply,
-             put_flash(socket, :error, "Setting updated, but the audit record could not be saved.")}
+             put_flash(
+               socket,
+               :error,
+               "Setting updated, but the audit record could not be saved."
+             )}
         end
 
       {:error, _reason} ->
@@ -137,6 +172,34 @@ defmodule Backplane.Admin.SystemConfigLive do
          |> put_flash(:error, "Could not update the SecretHub setting. Please try again.")}
     end
   end
+
+  defp assign_accounts(socket) do
+    assign(socket,
+      registration_open: Settings.get("auth.registration.open"),
+      mail_from: Settings.get("auth.mail.from"),
+      mail_credential: Settings.get("auth.mail.postmark_credential"),
+      mail_credentials: Backplane.Auth.Notifications.credential_names()
+    )
+  end
+
+  defp account_value("auth.registration.open", value) when value in ["true", "false"],
+    do: {:ok, value == "true"}
+
+  defp account_value("auth.mail.from", ""), do: {:ok, nil}
+
+  defp account_value("auth.mail.from", address) do
+    if byte_size(address) <= 254 and Regex.match?(~r/\A[^\s@]+@[^\s@]+\z/, address),
+      do: {:ok, address},
+      else: :error
+  end
+
+  defp account_value("auth.mail.postmark_credential", ""), do: {:ok, nil}
+
+  defp account_value("auth.mail.postmark_credential", key) do
+    if key in Backplane.Auth.Notifications.credential_names(), do: {:ok, key}, else: :error
+  end
+
+  defp account_value(_, _), do: :error
 
   # Status reads the database, so only connected renders load it.
   defp assign_secrethub(socket) do
@@ -155,6 +218,31 @@ defmodule Backplane.Admin.SystemConfigLive do
         <h1 class="text-2xl font-bold">{dgettext("admin", "System Config")}</h1>
         <p class="mt-1 text-on-surface-variant">{dgettext("admin", "Global operational settings")}</p>
       </div>
+
+      <.dm_card id="account-config" variant="bordered">
+        <:title>{dgettext("admin", "Public accounts")}</:title>
+        <div class="space-y-5">
+          <.form for={%{}} phx-change="account-setting" id="registration-policy">
+            <input type="hidden" name="config[key]" value="auth.registration.open" />
+            <.dm_switch id="registration-open" name="config[value]" checked={@registration_open}
+              label={dgettext("admin", "Allow public registration")}
+              helper={dgettext("admin", "When disabled, new accounts require an invitation.")} />
+          </.form>
+          <.form for={%{}} phx-submit="account-setting" id="mail-sender">
+            <input type="hidden" name="config[key]" value="auth.mail.from" />
+            <.dm_input type="email" name="config[value]" id="account-mail-from" value={@mail_from}
+              label={dgettext("admin", "Verified Postmark sender")} />
+            <button class="btn btn-sm" type="submit">{dgettext("admin", "Save sender")}</button>
+          </.form>
+          <.form for={%{}} phx-submit="account-setting" id="mail-service">
+            <input type="hidden" name="config[key]" value="auth.mail.postmark_credential" />
+            <.dm_select name="config[value]" id="account-mail-credential" value={@mail_credential}
+              label={dgettext("admin", "Postmark service credential")}
+              options={[{dgettext("admin","Disabled"),""} | Enum.map(@mail_credentials,&{&1,&1})]} />
+            <button class="btn btn-sm" type="submit">{dgettext("admin", "Save mail credential")}</button>
+          </.form>
+        </div>
+      </.dm_card>
 
       <.dm_card id="api-fetching-config" variant="bordered">
         <:title>{dgettext("admin", "API Usage fetching")}</:title>
