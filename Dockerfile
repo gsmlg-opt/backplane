@@ -31,6 +31,8 @@ COPY apps/backplane_ai_protocol/mix.exs ./apps/backplane_ai_protocol/mix.exs
 COPY apps/backplane_ai_protocol_testkit/mix.exs ./apps/backplane_ai_protocol_testkit/mix.exs
 COPY apps/backplane_auth/mix.exs ./apps/backplane_auth/mix.exs
 COPY apps/backplane_data_case/mix.exs ./apps/backplane_data_case/mix.exs
+COPY apps/backplane_diagnostics/mix.exs ./apps/backplane_diagnostics/mix.exs
+COPY apps/backplane_diagnostics_client/mix.exs ./apps/backplane_diagnostics_client/mix.exs
 COPY apps/backplane_llama/mix.exs ./apps/backplane_llama/mix.exs
 COPY apps/backplane_llama/c_src ./apps/backplane_llama/c_src
 COPY apps/backplane_mcp/mix.exs ./apps/backplane_mcp/mix.exs
@@ -90,6 +92,8 @@ COPY apps/backplane_ai_protocol/mix.exs ./apps/backplane_ai_protocol/mix.exs
 COPY apps/backplane_ai_protocol_testkit/mix.exs ./apps/backplane_ai_protocol_testkit/mix.exs
 COPY apps/backplane_auth/mix.exs ./apps/backplane_auth/mix.exs
 COPY apps/backplane_data_case/mix.exs ./apps/backplane_data_case/mix.exs
+COPY apps/backplane_diagnostics/mix.exs ./apps/backplane_diagnostics/mix.exs
+COPY apps/backplane_diagnostics_client/mix.exs ./apps/backplane_diagnostics_client/mix.exs
 COPY apps/backplane_llama/mix.exs ./apps/backplane_llama/mix.exs
 COPY apps/backplane_llama/c_src ./apps/backplane_llama/c_src
 COPY apps/backplane_mcp/mix.exs ./apps/backplane_mcp/mix.exs

@@ -29,9 +29,17 @@ defmodule Backplane.DockerfileTest do
       [dependency_stage, _rest] =
         dockerfile |> stage(stage) |> String.split(~r/^RUN mix deps\.get\b/m, parts: 2)
 
+      copied_manifests =
+        for "COPY " <> instruction <- String.split(dependency_stage, "\n"),
+            {destination, sources} = List.pop_at(String.split(instruction), -1),
+            source <- sources,
+            destination in ["./#{source}", "./#{Path.dirname(source)}/"],
+            into: MapSet.new(),
+            do: source
+
       for manifest <- required_manifests do
-        assert dependency_stage =~ manifest,
-               "expected #{manifest} to be copied before mix deps.get in #{stage}"
+        assert MapSet.member?(copied_manifests, manifest),
+               "expected #{manifest} at its umbrella path before mix deps.get in #{stage}"
       end
     end
   end
