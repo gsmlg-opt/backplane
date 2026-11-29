@@ -159,6 +159,24 @@ defmodule Backplane.LLM.CredentialPlug do
         %Credential{} = credential,
         provider_api \\ nil
       ) do
+    case build_api_key_auth_headers(provider, credential, :openai, provider_api) do
+      {:error, :unsupported_credential} -> {:error, :responses_lifecycle_unsupported}
+      result -> result
+    end
+  end
+
+  @doc "Build native keyed headers from one immutable credential snapshot without token refresh."
+  @spec build_api_key_auth_headers(Provider.t(), Credential.t(), atom(), ProviderApi.t() | nil) ::
+          {:ok, [{String.t(), String.t() | nil}]} | {:error, atom()}
+  def build_api_key_auth_headers(provider, credential, surface, provider_api \\ nil)
+
+  def build_api_key_auth_headers(
+        %Provider{} = provider,
+        %Credential{} = credential,
+        surface,
+        provider_api
+      )
+      when surface in [:openai, :anthropic] do
     auth_type = Map.get(credential.metadata || %{}, "auth_type")
 
     if credential.name == provider.credential and auth_type in [nil, "api_key"] do
@@ -167,21 +185,27 @@ defmodule Backplane.LLM.CredentialPlug do
           HeaderPolicy.merge_defaults(
             provider.default_headers,
             api_default_headers(provider_api),
-            surface: :openai
+            surface: surface
           )
 
         headers =
           HeaderPolicy.merge_ordered(
-            [defaults, base_headers(provider, :openai, auth_type, token)],
+            [
+              anthropic_version_pair(surface),
+              defaults,
+              base_headers(provider, surface, auth_type, token)
+            ],
             keep_nil: true
           )
 
         {:ok, headers}
       end
     else
-      {:error, :responses_lifecycle_unsupported}
+      {:error, :unsupported_credential}
     end
   end
+
+  def build_api_key_auth_headers(_, _, _, _), do: {:error, :unsupported_credential}
 
   @spec build_auth_headers(Provider.t()) ::
           {:ok, [{String.t(), String.t() | nil}]} | {:error, atom()}

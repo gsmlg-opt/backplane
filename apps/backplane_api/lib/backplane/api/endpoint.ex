@@ -52,6 +52,7 @@ defmodule Backplane.Api.Endpoint do
   )
 
   plug(Backplane.Api.EndpointsPlug)
+  plug(Backplane.Api.TitlePlug)
   plug(Backplane.LLM.ProxyPlug)
 
   plug(Plug.Parsers,

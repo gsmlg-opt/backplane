@@ -14,6 +14,8 @@ defmodule BackplaneLlama.Application do
         Backplane.LLM.ModelResolver,
         route_loader_child(),
         Backplane.LLM.RateLimiter,
+        {Task.Supervisor, name: Backplane.LLM.Titles.TaskSupervisor},
+        Backplane.LLM.Titles.Executor,
         {DynamicSupervisor,
          strategy: :one_for_one,
          max_children: 128,

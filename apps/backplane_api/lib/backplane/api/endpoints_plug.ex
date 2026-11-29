@@ -44,6 +44,23 @@ defmodule Backplane.Api.EndpointsPlug do
     end
   end
 
+  def call(
+        %Plug.Conn{method: "POST", path_info: ["endpoints", name, "api", "llm", "titles"]} = conn,
+        _opts
+      ) do
+    case Endpoints.active(name, :llm) do
+      {:ok, endpoint} ->
+        conn
+        |> put_private(:backplane_endpoint, endpoint)
+        |> put_private(:backplane_title_path, conn.request_path)
+        |> Map.merge(%{request_path: "/api/llm/titles", path_info: ["api", "llm", "titles"]})
+        |> Backplane.Api.TitlePlug.call([])
+
+      :error ->
+        Backplane.Api.TitlePlug.not_found(conn)
+    end
+  end
+
   def call(%Plug.Conn{path_info: ["endpoints", name, "v1" | rest]} = conn, _opts) do
     with true <- {conn.method, rest} in @llm_routes,
          {:ok, endpoint} <- Endpoints.active(name, :llm) do

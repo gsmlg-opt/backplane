@@ -26,6 +26,7 @@ defmodule Backplane.Admin.Router do
     live("/dashboard/usage/clients/mcp", DashboardClientUsageLive, :mcp)
     live("/llama/providers", ProvidersLive, :index)
     live("/llama/providers/new", ProviderNewLive, :new)
+    live("/llama/titles", SessionTitlesLive, :index)
     live("/llama/llm", LLMLive, :index)
     live("/llama/llm/new", LLMLive, :new)
     live("/llama/llm/:id/edit", LLMLive, :edit)

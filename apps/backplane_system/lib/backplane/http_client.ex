@@ -25,8 +25,11 @@ defmodule Backplane.HTTPClient do
     * `:into` — `fun({:data, chunk}, acc) -> {:cont, acc} | {:halt, acc}` with
       `:into_acc`, or any `Collectable`; the response body becomes the result
     * `:max_body_bytes` — reject larger response bodies
+    * `:signal` — an `HTTP.AbortController` for cancelling an in-flight request
     * `:inet6` — prefer IPv6 with IPv4 fallback (Req/Mint semantics)
     * `:http1_reuse` — HTTP/1 keep-alive (default `true`, like Req's Finch pool)
+    * `:http2_unprocessed_retry` — retry HTTP/2 requests classified as unprocessed
+      (the transport default applies when omitted)
     * `:adapter` — an `HTTP.Adapter` selection (tests use `{HTTP.Test, name}`)
 
   JSON responses (`application/json` or `+json`) are decoded unless
@@ -219,6 +222,8 @@ defmodule Backplane.HTTPClient do
     |> put_proxy(opts, connect, url)
     |> put_if(:connect_address, Keyword.get(opts, :connect_address))
     |> put_if(:adapter, Keyword.get(opts, :adapter))
+    |> put_if(:signal, Keyword.get(opts, :signal))
+    |> put_if(:http2_unprocessed_retry, Keyword.get(opts, :http2_unprocessed_retry))
     |> put_if(:prefer_ipv6, if(Keyword.get(opts, :inet6, false), do: true))
   end
 

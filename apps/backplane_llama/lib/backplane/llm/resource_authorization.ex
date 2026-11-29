@@ -58,6 +58,9 @@ defmodule Backplane.LLM.ResourceAuthorization do
       when namespace in ["history", "notes"],
       do: @codex_history_notes
 
+  def required_scope(%Plug.Conn{method: "POST", request_path: "/api/llm/titles"}),
+    do: "llm::invoke"
+
   def required_scope(%Plug.Conn{method: "POST", path_info: ["v1" | _rest]}),
     do: "llm::invoke"
 

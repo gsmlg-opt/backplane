@@ -111,6 +111,11 @@ defmodule Backplane.Admin.Layouts do
             icon: "robot-outline"
           },
           %{
+            label: dgettext("navigation", "Session Titles"),
+            path: "/llama/titles",
+            icon: "format-title"
+          },
+          %{
             label: dgettext("navigation", "Decisions"),
             path: "/llama/openai/decisions",
             icon: "source-branch"

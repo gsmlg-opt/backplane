@@ -108,6 +108,29 @@ defmodule Backplane.HTTPClientTest do
              HTTPClient.get("https://api.test", retry: false, adapter: ctx.adapter)
   end
 
+  test "HTTP/2 unprocessed retry can be disabled independently while omitted callers retain the default",
+       ctx do
+    HTTP.Test.expect(ctx.name, fn request ->
+      assert Keyword.fetch!(request.transport_options, :http2_unprocessed_retry) == false
+      HTTP.Test.text("disabled")
+    end)
+
+    assert {:ok, %Response{body: "disabled"}} =
+             HTTPClient.post("https://api.test",
+               adapter: ctx.adapter,
+               retry: false,
+               http2_unprocessed_retry: false
+             )
+
+    HTTP.Test.expect(ctx.name, fn request ->
+      assert Keyword.get(request.transport_options, :http2_unprocessed_retry, true) == true
+      HTTP.Test.text("default")
+    end)
+
+    assert {:ok, %Response{body: "default"}} =
+             HTTPClient.post("https://api.test", adapter: ctx.adapter, retry: false)
+  end
+
   test "into streams chunks to a function and halts early", ctx do
     HTTP.Test.stub(ctx.name, fn _ -> HTTP.Test.stream(["ab", "cd", "ef"]) end)
 

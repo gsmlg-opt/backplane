@@ -105,6 +105,7 @@ Useful routes:
 - `/v1/providers/:provider_name/*`: provider-scoped Codex Responses proxy supporting `GET models`, `POST responses`, and `POST responses/compact`
 - `/skills/*`: skill library API routes
 - `/skill-protocol/v1/*`: authenticated skill document/bundle protocol
+- `POST /api/llm/titles` and `POST /endpoints/:name/api/llm/titles` generate a session title. See the [session title API](docs/backplane-session-title-api.md).
 - `/api/memory/*`: memory API with resource bearer authentication
 - `/host-agent/*`: host-agent API routes
 - `/host-agent/socket`: host-agent WebSocket connection

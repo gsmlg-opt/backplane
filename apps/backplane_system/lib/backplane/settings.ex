@@ -107,6 +107,7 @@ defmodule Backplane.Settings do
       type: "boolean",
       desc: "Enable API account credit and usage fetching"
     },
+    "llm.titles.config" => %{value: nil, type: "json", desc: "Session title generation policy"},
     # LLM auto model target preferences
     "llm.auto_models.fast.targets" => %{
       value: [],
