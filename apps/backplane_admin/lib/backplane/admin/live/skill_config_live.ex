@@ -204,6 +204,7 @@ defmodule Backplane.Admin.SkillConfigLive do
       Skills.paginated_list(
         page: socket.assigns.page,
         per_page: @page_size,
+        include_invocation_policy: true,
         q: socket.assigns.q,
         include_disabled: true
       )
@@ -318,6 +319,7 @@ defmodule Backplane.Admin.SkillConfigLive do
           </:col>
           <:col :let={skill} label={dgettext("admin", "Skill")} class="min-w-36 wrap-anywhere">
             {skill.name}
+            <Backplane.Admin.SkillComponents.manual_only_badge :if={skill.disable_model_invocation} />
           </:col>
           <:col :let={skill} label={dgettext("admin", "Status")}>
             <.dm_badge variant={status_variant(skill)} size="sm">

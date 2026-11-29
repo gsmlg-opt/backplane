@@ -10,6 +10,20 @@ defmodule Backplane.Skills.Publication do
 
   @source_id "backplane"
 
+  @doc "Select the model invocation restriction from current published frontmatter, or stored metadata for unpublished skills."
+  defmacro disable_model_invocation(skill, revision) do
+    quote do
+      type(
+        fragment(
+          "COALESCE((COALESCE(?->'document_metadata', ?) -> 'disable-model-invocation') = 'true'::jsonb, false)",
+          unquote(revision).manifest,
+          unquote(skill).meta
+        ),
+        :boolean
+      )
+    end
+  end
+
   @spec inspect_archive(String.t(), String.t()) :: {:ok, Bundle.t()} | {:error, Error.t()}
   def inspect_archive(path, skill_id) do
     Bundle.inspect(path,

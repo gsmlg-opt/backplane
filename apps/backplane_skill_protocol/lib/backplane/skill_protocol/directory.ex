@@ -10,7 +10,7 @@ defmodule Backplane.SkillProtocol.Directory do
   use GenServer
 
   alias Backplane.SkillProtocol.Directory.{Remote, Snapshot, Source, Watch}
-  alias Backplane.SkillProtocol.{Error, SkillRef, Source.Backplane}
+  alias Backplane.SkillProtocol.{Eligibility, Error, SkillRef, Source.Backplane}
 
   @defaults [
     debounce_ms: 35,
@@ -77,18 +77,20 @@ defmodule Backplane.SkillProtocol.Directory do
   Loads a resource from an exact remote reference using the notification-backed cache.
 
   The returned map contains `:content`, the parsed `:document`, and the verified `:manifest`.
-  The source must have an authorized notification connection for this scope.
+  The source must have an authorized notification connection for this scope. Reads default
+  to automatic invocation. Pass `:explicit` only for a skill selected by the user.
   """
-  @spec read_remote(server(), term(), SkillRef.t(), String.t()) ::
+  @spec read_remote(server(), term(), SkillRef.t(), String.t(), Eligibility.trigger()) ::
           {:ok, map()} | {:error, Error.t()}
-  def read_remote(server, scope, ref, path \\ "SKILL.md") do
+  def read_remote(server, scope, ref, path \\ "SKILL.md", trigger \\ :automatic) do
     with {:ok, pid} <- GenServer.call(server, {:remote_reader, scope, ref}),
          {:ok, result} <- Remote.read(pid, ref, path),
-         :ok <-
+         {:ok, policy} <-
            GenServer.call(
              server,
-             {:validate_remote_read, scope, ref, pid, result.generation, result.manifest}
-           ) do
+             {:validate_remote_read, scope, ref, pid, result.generation, result.document.name}
+           ),
+         {:ok, :eligible} <- Eligibility.evaluate(result.document, trigger, policy) do
       {:ok, Map.delete(result, :generation)}
     end
   end
@@ -198,14 +200,14 @@ defmodule Backplane.SkillProtocol.Directory do
     {:reply, result, state}
   end
 
-  def handle_call({:validate_remote_read, scope, ref, pid, generation, manifest}, _from, state) do
+  def handle_call({:validate_remote_read, scope, ref, pid, generation, name}, _from, state) do
     result =
       with {:ok, config, %{remote: ^pid, generation: ^generation, status: status}}
            when status in [:ready, :stale] <-
              remote_access(state, scope, ref) do
-        if MapSet.member?(config.disabled, manifest.document_metadata["name"]),
+        if MapSet.member?(config.disabled, name),
           do: read_error(:forbidden, "remote skill is disabled"),
-          else: :ok
+          else: {:ok, %{allow_explicit: config.allow_explicit}}
       else
         {:error, _} = error -> error
         _ -> read_error(:temporarily_unavailable, "remote skill authorization changed")

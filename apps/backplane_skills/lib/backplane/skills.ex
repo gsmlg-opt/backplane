@@ -13,10 +13,12 @@ defmodule Backplane.Skills do
   alias Backplane.Skills.Ingest
   alias Backplane.Skills.Publication
   alias Backplane.Skills.Registry
+  alias Backplane.Skills.Revision
   alias Backplane.Skills.Skill
   alias Backplane.Skills.Search
 
   require Logger
+  require Publication
 
   @doc "List enabled skills."
   @spec list(keyword()) :: [Skill.t()]
@@ -46,14 +48,14 @@ defmodule Backplane.Skills do
     Search.query_page(query, opts)
   end
 
-  @doc "Fetch a skill by ID."
-  @spec get(String.t()) :: {:ok, Skill.t()} | {:error, :not_found}
-  def get(id) when is_binary(id) do
+  @doc "Fetch a skill by ID. Set `:include_invocation_policy` to load the current frontmatter restriction."
+  @spec get(String.t(), keyword()) :: {:ok, Skill.t()} | {:error, :not_found}
+  def get(id, opts \\ []) when is_binary(id) do
     metadata = %{action: "get", skill_id: id}
 
     :telemetry.span([:backplane, :skills, :access], metadata, fn ->
       result =
-        case Repo.get(Skill, id) do
+        case Repo.get(maybe_select_invocation_policy(Skill, opts), id) do
           nil -> {:error, :not_found}
           skill -> {:ok, skill}
         end
@@ -285,6 +287,7 @@ defmodule Backplane.Skills do
     category = Keyword.get(opts, :category)
 
     Skill
+    |> maybe_select_invocation_policy(opts)
     |> maybe_source_kind_filter(source_kind)
     |> maybe_category_filter(category)
     |> order_by([s], asc: s.name)
@@ -316,12 +319,25 @@ defmodule Backplane.Skills do
 
     skills =
       base
+      |> maybe_select_invocation_policy(opts)
       |> order_by([s], asc: s.name)
       |> offset(^((page - 1) * per_page))
       |> limit(^per_page)
       |> Repo.all()
 
     %{skills: skills, total: total}
+  end
+
+  defp maybe_select_invocation_policy(query, opts) do
+    if Keyword.get(opts, :include_invocation_policy, false) do
+      from(s in query,
+        left_join: r in Revision,
+        on: r.skill_id == s.id and r.revision == s.current_revision,
+        select_merge: %{disable_model_invocation: Publication.disable_model_invocation(s, r)}
+      )
+    else
+      query
+    end
   end
 
   @doc "Total skill count."

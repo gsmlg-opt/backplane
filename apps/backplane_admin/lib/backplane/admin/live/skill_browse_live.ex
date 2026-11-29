@@ -7,6 +7,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
   use Backplane.Admin, :live_view
 
   import Backplane.Admin.Components.Pagination
+  import Backplane.Admin.SkillComponents
 
   alias Backplane.Admin.SkillPreview
   alias Backplane.Skills
@@ -55,7 +56,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
       :show ->
         skill_id = params["id"]
 
-        case Skills.get(skill_id) do
+        case Skills.get(skill_id, include_invocation_policy: true) do
           {:ok, skill} ->
             {:noreply,
              socket
@@ -285,6 +286,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
       [
         page: socket.assigns.page,
         per_page: @per_page,
+        include_invocation_policy: true,
         q: socket.assigns.q,
         category: socket.assigns.category,
         tag: socket.assigns.tag,
@@ -641,6 +643,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
                 >
                   {skill.name}
                 </.link>
+                <.manual_only_badge :if={skill.disable_model_invocation} />
               </td>
               <td role="cell" class="max-w-[200px]">
                 <%= if skill.description && skill.description != "" do %>
@@ -738,6 +741,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
       <header :if={@selected_skill} class="space-y-2">
         <div class="flex flex-wrap items-center gap-3">
           <h1 class="break-all text-3xl font-bold">{@selected_skill.name}</h1>
+          <.manual_only_badge :if={@selected_skill.disable_model_invocation} />
           <.dm_badge variant={source_kind_variant(@selected_skill.source_kind)} size="sm">
             {source_kind_label(@selected_skill.source_kind)}
           </.dm_badge>

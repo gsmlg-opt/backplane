@@ -141,8 +141,27 @@ defmodule Backplane.SkillProtocol.DirectoryRemoteTest do
     refute_received {:http, _, _, _}
   end
 
-  defp fixture(root, name, revision) do
-    content = skill_md(name) <> "\n" <> revision
+  @tag :tmp_dir
+  test "manual skills require explicit selection for a document or a bundled resource", %{
+    tmp_dir: root
+  } do
+    manual = fixture(root, "manual", "r1", "disable-model-invocation: true\n")
+    {directory, socket, _options} = initialize([manual])
+    publish(socket, snapshot("g1", [manual]))
+    catalog = await(directory, :one, &(&1.status == :ready))
+    assert catalog.automatic == []
+    assert Enum.map(catalog.explicit, & &1.name) == ["manual"]
+
+    for path <- ["SKILL.md", "references/guide.md"] do
+      assert {:error, %{code: :manual_only}} =
+               Directory.read_remote(directory, :one, manual.ref, path)
+
+      assert {:ok, _} = Directory.read_remote(directory, :one, manual.ref, path, :explicit)
+    end
+  end
+
+  defp fixture(root, name, revision, metadata \\ "") do
+    content = skill_md(name, metadata) <> "\n" <> revision
 
     archive =
       archive!(
@@ -159,6 +178,7 @@ defmodule Backplane.SkillProtocol.DirectoryRemoteTest do
     %{
       ref: bundle.manifest.ref,
       content: content,
+      manual_only: bundle.document.metadata["disable-model-invocation"] == true,
       manifest: JSON.encode!(Wire.manifest_map(bundle.manifest)),
       artifact: File.read!(archive)
     }
@@ -245,7 +265,7 @@ defmodule Backplane.SkillProtocol.DirectoryRemoteTest do
       "view" => "always",
       "next_cursor" => nil,
       "data" =>
-        Enum.map(entries, fn %{ref: ref} ->
+        Enum.map(entries, fn %{ref: ref, manual_only: manual_only} ->
           %{
             "skill_id" => ref.skill_id,
             "name" => ref.skill_id,
@@ -253,7 +273,7 @@ defmodule Backplane.SkillProtocol.DirectoryRemoteTest do
             "revision" => ref.revision,
             "artifact_digest" => ref.artifact_digest,
             "publication_status" => "ready",
-            "disable_model_invocation" => false
+            "disable_model_invocation" => manual_only
           }
         end)
     }

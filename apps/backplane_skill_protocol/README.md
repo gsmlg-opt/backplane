@@ -194,13 +194,14 @@ source = BackplaneSource.new!(client)
 
 V1 remote descriptors carry `disable_model_invocation`, but omit the
 document's `user-invocable` field. An explicit remote discovery entry is a
-candidate. Check invocation eligibility against the resolved document before
-using it. Host-managed offline copies and authorization policies apply at
+candidate. Directory resource reads check the verified document against the trigger.
+The default is automatic. For a skill the user selected, call
+`Directory.read_remote(directory, scope, ref, path, :explicit)`. Host-managed offline copies and authorization policies apply at
 selection time.
 
 The public directory API is `start_link/1` (or the generated `child_spec/1`),
 `register_scope/3`, `unregister_scope/2`, `snapshot/2`, `subscribe/2`,
-`unsubscribe/2`, `force_reload/2,3`, and `read_remote/3,4`. Exiting consumers are automatically
+`unsubscribe/2`, `force_reload/2,3`, and `read_remote/3,4,5`. Exiting consumers are automatically
 unsubscribed. Removing a scope sends a final update and removes its
 subscriptions. Monitor the directory process from the host that owns scope
 configuration. After a restart, re-register from current configuration, then

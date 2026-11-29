@@ -18,6 +18,7 @@ defmodule Backplane.Skills.Skill do
     field(:content, :string)
     field(:content_hash, :string)
     field(:always_return, :boolean, default: false)
+    field(:disable_model_invocation, :boolean, virtual: true)
     field(:enabled, :boolean, default: true)
     field(:slug, :string)
     field(:version, :string)

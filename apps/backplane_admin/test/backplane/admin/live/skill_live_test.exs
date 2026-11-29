@@ -34,6 +34,45 @@ defmodule Backplane.Admin.SkillLiveTest do
   end
 
   describe "Browse page" do
+    test "manual-only uploads remain visible and marked across the admin lists and details", %{
+      conn: conn,
+      tmp_dir: tmp_dir
+    } do
+      slug = "manual-only"
+
+      content =
+        "---\nname: manual-only\ndescription: Requested by the user\ndisable-model-invocation: true\n---\n\nInstructions."
+
+      archive = create_archive!(tmp_dir, [{"#{slug}/SKILL.md", content}])
+      assert {:ok, skill} = Skills.ingest_archive(archive, [])
+      ingest_archive!(tmp_dir, "automatic", name: "Automatic")
+
+      badge = ~s([title="disable-model-invocation: true"])
+
+      for {page, table} <- [
+            {"browse", "#skills-browse-table"},
+            {"upload", "#upload-skills-table"}
+          ] do
+        {:ok, list, _} = live(conn, "/skills/#{page}")
+
+        assert has_element?(
+                 list,
+                 "#{table} tr:has(a[href*='manual-only']) #{badge}",
+                 "Manual only"
+               )
+
+        refute has_element?(list, "#{table} tr:has(a[href*='automatic']) #{badge}")
+
+        path = "/skills/#{page}/#{URI.encode_www_form(skill.id)}"
+        {:ok, detail, _} = live(conn, path)
+
+        assert has_element?(
+                 detail,
+                 if(page == "browse", do: "#skill-detail #{badge}", else: ".card #{badge}")
+               )
+      end
+    end
+
     test "/skills/browse lists skills in a table", %{
       conn: conn,
       tmp_dir: tmp_dir

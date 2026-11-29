@@ -10,7 +10,9 @@ defmodule Backplane.Skills.Registry do
   import Ecto.Query
 
   alias Backplane.Repo
-  alias Backplane.Skills.Skill
+  alias Backplane.Skills.{Publication, Revision, Skill}
+
+  require Publication
 
   @table :backplane_skills
 
@@ -73,14 +75,18 @@ defmodule Backplane.Skills.Registry do
     |> Enum.map(&to_result/1)
   end
 
-  @doc "Search skills by keyword in name, description, and tags. Results are relevance-sorted."
+  @doc "Search model-visible skills by relevance. Pass `include_manual: true` to include manually invoked skills in a management search."
   @spec search(String.t(), keyword()) :: [map()]
   def search(query, opts \\ []) do
     limit = Keyword.get(opts, :limit, 10)
+    include_manual? = Keyword.get(opts, :include_manual, false)
     terms = query |> String.downcase() |> String.split(~r/\s+/, trim: true)
 
     @table
     |> :ets.tab2list()
+    |> Enum.reject(fn {_id, entry} ->
+      not include_manual? and Map.get(entry, :disable_model_invocation, false)
+    end)
     |> Enum.map(fn {_id, entry} -> {entry, score_skill(entry, terms)} end)
     |> Enum.filter(fn {_entry, score} -> score > 0 end)
     |> Enum.sort_by(fn {_entry, score} -> score end, :desc)
@@ -119,13 +125,21 @@ defmodule Backplane.Skills.Registry do
   @doc "Reload the ETS table from the database."
   @spec refresh() :: :ok
   def refresh do
-    skills = Repo.all(from(s in Skill, where: s.enabled == true))
+    skills =
+      Repo.all(
+        from s in Skill,
+          left_join: r in Revision,
+          on: r.skill_id == s.id and r.revision == s.current_revision,
+          where: s.enabled,
+          select: {s, Publication.disable_model_invocation(s, r)}
+      )
 
     rows =
-      Enum.map(skills, fn skill ->
+      Enum.map(skills, fn {skill, disable_model_invocation} ->
         {skill.id,
          %{
            id: skill.id,
+           disable_model_invocation: disable_model_invocation,
            slug: skill.slug,
            name: skill.name,
            description: skill.description,

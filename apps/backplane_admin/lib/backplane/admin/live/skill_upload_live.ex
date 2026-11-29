@@ -6,6 +6,8 @@ defmodule Backplane.Admin.SkillUploadLive do
 
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.SkillComponents
+
   alias Backplane.Skills
 
   @accepted_types ~w(.tar.gz .tgz .zip)
@@ -43,7 +45,7 @@ defmodule Backplane.Admin.SkillUploadLive do
       :show ->
         skill_id = params["id"]
 
-        case Skills.get(skill_id) do
+        case Skills.get(skill_id, include_invocation_policy: true) do
           {:ok, skill} ->
             {:noreply,
              socket
@@ -176,7 +178,7 @@ defmodule Backplane.Admin.SkillUploadLive do
 
   defp load_skills(socket) do
     skills =
-      Skills.list_all(source_kind: "archive")
+      Skills.list_all(source_kind: "archive", include_invocation_policy: true)
       |> Enum.sort_by(& &1.updated_at, {:desc, DateTime})
 
     assign(socket, skills: skills, loading: false)
@@ -392,8 +394,12 @@ defmodule Backplane.Admin.SkillUploadLive do
   defp format_error({:slug_conflict, slug}),
     do: dgettext("errors", "Slug '%{slug}' conflicts with a non-archive skill", slug: slug)
 
-  defp format_error(:missing_skill_md), do: dgettext("errors", "Archive must contain a SKILL.md file")
-  defp format_error({:empty_skill_root, root}), do: dgettext("errors", "No files found for skill root '%{root}'", root: root)
+  defp format_error(:missing_skill_md),
+    do: dgettext("errors", "Archive must contain a SKILL.md file")
+
+  defp format_error({:empty_skill_root, root}),
+    do: dgettext("errors", "No files found for skill root '%{root}'", root: root)
+
   defp format_error(:invalid_archive_path), do: dgettext("errors", "Invalid archive file")
   defp format_error(reason) when is_binary(reason), do: reason
   defp format_error(reason), do: inspect(reason)
@@ -520,6 +526,9 @@ defmodule Backplane.Admin.SkillUploadLive do
             </.dm_tooltip>
           </div>
         </:title>
+        <div :if={@detail_skill.disable_model_invocation} class="mb-3">
+          <.manual_only_badge />
+        </div>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 text-sm">
           <div>
             <span class="text-on-surface-variant">{dgettext("admin", "Slug:")}</span>
@@ -577,6 +586,7 @@ defmodule Backplane.Admin.SkillUploadLive do
           <.link patch={~p"/skills/upload/#{skill.id}"} class="font-medium text-primary hover:underline">
             {skill.name}
           </.link>
+          <.manual_only_badge :if={skill.disable_model_invocation} />
         </:col>
         <:col :let={skill} label={dgettext("common", "Description")}>
           <div :if={skill.description && skill.description != ""} class="group relative max-w-[240px]">

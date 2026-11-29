@@ -59,6 +59,33 @@ defmodule Backplane.Hub.DiscoverTest do
       assert results.skills != []
     end
 
+    test "omits manual-only skills before limiting model discovery and retains the management entry" do
+      for {id, meta} <- [{"aaa-manual", %{"disable-model-invocation" => true}}, {"zzz-auto", %{}}] do
+        Repo.insert!(
+          Skill.changeset(%Skill{}, %{
+            id: id,
+            slug: id,
+            name: id,
+            description: "shared-discovery-term",
+            tags: ["shared-discovery-term"],
+            content: "Body",
+            meta: meta,
+            source_kind: "database"
+          })
+        )
+      end
+
+      Registry.refresh()
+
+      assert {:ok, %{skills: [%{id: "zzz-auto"}]}} =
+               Discover.search("shared-discovery-term", scope: ["skills"], limit: 1)
+
+      assert Enum.any?(
+               Registry.search("shared-discovery-term", include_manual: true),
+               &(&1.id == "aaa-manual")
+             )
+    end
+
     test "limits results per scope" do
       {:ok, results} = Discover.search("discovery", scope: ["tools"], limit: 1)
       assert length(results.tools) <= 1
