@@ -13,6 +13,14 @@ Existing pages do not yet fully follow these guidelines; they are not a preceden
 - JS hooks handle browser interaction only, such as opening, closing, and focusing a native dialog. Configuration state, validation, and authorization are handled on the server. Reuse existing hooks instead of duplicating them.
 - Handle confirmed DuskMoon defects through the upstream issue process in [AGENTS.md](AGENTS.md); do not work around blocking issues with local replacement components.
 
+### Public sign-in and account pages
+
+- Operators reach the admin UI through the deployment access bastion. Render account navigation and application login controls on the public API endpoint.
+- Public sign-in, account settings, and OAuth consent belong in `apps/backplane_api`. Use Phoenix controllers, HEEx and native DuskMoon components with the existing API Tailwind and Duskmoon Bundler profile.
+- Authentication and account changes use server-rendered forms with CSRF protection. Core flows remain usable without JavaScript. Browser enhancements include theme selection and password visibility.
+- Use readable form widths, explicit input labels, field-associated errors, and English copy through the API Gettext backend. Apply the shared semantic tokens, mobile layout and keyboard requirements.
+- Apply `Cache-Control: no-store` and strict referrer handling to sensitive pages. Render QR codes locally and keep analytics off these pages.
+
 ## 2. Information Architecture and Navigation
 
 Top-level navigation represents existing business domains; specific features live in the matching sidebar menu. Navigation is defined centrally in `Backplane.Admin.Layouts`; pages must not maintain their own menus.
