@@ -5,7 +5,8 @@ defmodule Backplane.Api.Auth.AuthorizeController do
 
   alias Backplane.Api.Auth.{AuthorizationRequest, ResourceParams}
   alias Backplane.Auth
-  alias Backplane.Auth.Schemas.User
+  alias Backplane.Auth.Schemas.AuthorizationTransaction
+  alias Backplane.Api.Auth.{BrowserBinding, BrowserSession, ConsentController}
   alias Backplane.Oauth.Ecto.Client
   alias Backplane.Oauth.AuthorizeResponse
   alias Backplane.Oauth.Error
@@ -23,45 +24,16 @@ defmodule Backplane.Api.Auth.AuthorizeController do
     end
   end
 
-  @doc """
-  Runs the Boruta authorization for an authenticated user. Also invoked by
-  the login controller when resuming a pending authorize request.
-
-  RBAC scopes are validated here because Boruta treats public scopes as
-  authorized for every resource owner.
-  """
-  def authorize_for_user(conn, params, %User{} = user, %Client{} = client) do
-    with {:ok, resource} <- ResourceParams.saved(params),
-         {:ok, params} <- AuthorizationRequest.preflight(client, params, resource),
-         {:ok, normalized_params} <-
-           AuthorizationRequest.for_user(client, user, params, resource) do
-      conn
-      |> put_private(:backplane_oauth_resource, resource)
-      |> put_private(:backplane_oauth_client_id, client.id)
-      |> Map.put(:query_params, normalized_params)
-      |> Backplane.Oauth.authorize(Auth.ResourceOwners.from_user(user), __MODULE__)
-    else
-      {:error, error} -> redirect_authorize_error(conn, params, error)
-    end
-  end
-
   @impl Backplane.Oauth.AuthorizeApplication
   def authorize_success(conn, %AuthorizeResponse{} = response) do
-    case conn.private[:backplane_oauth_resource] do
-      nil ->
-        redirect(conn, external: AuthorizeResponse.redirect_to_url(response))
+    uri = response |> AuthorizeResponse.redirect_to_url() |> URI.parse()
 
-      resource ->
-        client_id = conn.private[:backplane_oauth_client_id]
+    query =
+      (uri.query || "")
+      |> URI.decode_query()
+      |> Map.put("iss", Backplane.WebOrigins.api_base_url())
 
-        case Auth.TokenResources.bind_issued("code", client_id, response.code, resource) do
-          {:ok, _binding} ->
-            redirect(conn, external: AuthorizeResponse.redirect_to_url(response))
-
-          {:error, _reason} ->
-            redirect_response_error(conn, response, "server_error")
-        end
-    end
+    redirect(conn, external: URI.to_string(%{uri | query: URI.encode_query(query)}))
   end
 
   @impl Backplane.Oauth.AuthorizeApplication
@@ -70,7 +42,7 @@ defmodule Backplane.Api.Auth.AuthorizeController do
   end
 
   defp enabled_client(%{"client_id" => client_id}) when is_binary(client_id) do
-    case Auth.OAuth.get_enabled_client(client_id) do
+    case Auth.OAuth.resolve_protocol_client(client_id) do
       %Client{} = client -> {:ok, client}
       nil -> {:error, :invalid_client}
     end
@@ -114,50 +86,55 @@ defmodule Backplane.Api.Auth.AuthorizeController do
   defp structured_query_parameter?(conn, name),
     do: ResourceParams.structured_query_parameter?(conn, name)
 
-  defp continue_authorize(conn, client, params) do
-    case current_user(conn) do
-      {:ok, user} ->
-        authorize_for_user(conn, params, user, client)
+  defp continue_authorize(conn, _client, params) do
+    {conn, binding} = BrowserBinding.ensure(conn)
+    prompt = String.split(params["prompt"] || "")
+    silent = "none" in prompt
 
-      :login_required ->
-        conn
-        |> put_session(:pending_oauth_authorize, params)
-        |> put_session(:pending_oauth_client_id, client.id)
-        |> redirect(to: "/oauth/login")
+    attrs = %{
+      params:
+        Map.take(
+          params,
+          ~w(client_id redirect_uri response_type scope state nonce code_challenge code_challenge_method resource prompt max_age)
+        )
+    }
+
+    with {:ok, session, user} <- BrowserSession.current(conn),
+         false <- "login" in prompt or too_old?(session, params["max_age"]) do
+      {:ok, token} =
+        Auth.Transactions.new(
+          AuthorizationTransaction,
+          binding,
+          Map.merge(attrs, %{user_id: user.id, session_id: session.id})
+        )
+
+      ConsentController.show(conn, %{"transaction" => token})
+    else
+      _ when silent ->
+        redirect_authorize_error(conn, params, :login_required)
+
+      _ ->
+        {:ok, token} = Auth.Transactions.new(AuthorizationTransaction, binding, attrs)
+        redirect(conn, to: "/login?" <> URI.encode_query(%{"transaction" => token}))
     end
   end
 
-  defp current_user(conn) do
-    case get_session(conn, :auth_session_token) do
-      token when is_binary(token) ->
-        with {:ok, session} <- Auth.Accounts.get_session_by_token(token),
-             %User{active: true} = user <- Auth.Accounts.get_user(session.user_id) do
-          {:ok, user}
-        else
-          _invalid -> :login_required
-        end
+  defp too_old?(_session, nil), do: false
 
-      _missing ->
-        :login_required
-    end
-  end
+  defp too_old?(session, max_age),
+    do:
+      max_age == "0" or
+        DateTime.diff(DateTime.utc_now(), session.authenticated_at) > String.to_integer(max_age)
 
-  defp redirect_response_error(conn, %AuthorizeResponse{} = response, error) do
-    redirect_authorize_error(
-      conn,
-      %{"redirect_uri" => response.redirect_uri, "state" => response.state},
-      error
-    )
-  end
-
-  defp redirect_authorize_error(conn, params, error) do
+  def redirect_authorize_error(conn, params, error) do
     uri = URI.parse(params["redirect_uri"])
     state = if structured_query_parameter?(conn, "state"), do: nil, else: params["state"]
 
     query =
       (uri.query || "")
       |> URI.decode_query()
-      |> Map.drop(["code", "error_description", "state"])
+      |> Map.drop(["code", "error_description", "state", "iss"])
+      |> Map.put("iss", Backplane.WebOrigins.api_base_url())
       |> Map.put("error", to_string(error))
       |> maybe_put_state(state)
 

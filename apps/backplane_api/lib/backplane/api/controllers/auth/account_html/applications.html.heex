@@ -1,0 +1,56 @@
+<.account_layout page={:applications} title={@page_title} flash={@flash}>
+  <p class="mb-4 text-sm text-on-surface-variant">
+    {dgettext("common", "Review and revoke the permissions you granted to applications.")}
+  </p>
+  <p :if={@grants == []} class="text-sm text-on-surface-variant">
+    {dgettext("common", "You have no authorized applications.")}
+  </p>
+  <ul class="space-y-3">
+    <li
+      :for={grant <- @grants}
+      class="space-y-3 rounded-xl border border-outline-variant bg-surface-container-low p-4"
+    >
+      <h2 class="break-words font-semibold">{grant.client_name}</h2>
+      <dl class="space-y-2 text-sm">
+        <div>
+          <dt class="text-on-surface-variant">{dgettext("common", "Resource")}</dt>
+          <dd class="break-all">
+            {if grant.resource in [nil, "identity"],
+              do: dgettext("common", "Sign-in only"),
+              else: grant.resource}
+          </dd>
+        </div>
+        <div>
+          <dt class="text-on-surface-variant">{dgettext("common", "Permissions")}</dt>
+          <dd class="flex flex-wrap gap-2">
+            <code
+              :for={scope <- grant.scopes}
+              class="break-all rounded bg-surface-container-high px-2 py-1"
+            >{scope}</code>
+          </dd>
+        </div>
+      </dl>
+      <.revoke_form
+        action={~p"/account/applications/#{grant.id}/revoke"}
+        label={dgettext("common", "Revoke access")}
+        description={
+          dgettext(
+            "common",
+            "The application must request your permission again to regain access."
+          )
+        }
+      />
+    </li>
+  </ul>
+  <.revoke_form
+    :if={@grants != []}
+    action={~p"/account/applications/revoke-all"}
+    label={dgettext("common", "Revoke all applications")}
+    description={
+      dgettext(
+        "common",
+        "Every authorized application will lose access. Your browser sessions will stay signed in."
+      )
+    }
+  />
+</.account_layout>

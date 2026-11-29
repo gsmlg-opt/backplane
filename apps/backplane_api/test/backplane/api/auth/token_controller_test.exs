@@ -3,12 +3,10 @@ defmodule Backplane.Api.Auth.TokenControllerTest do
 
   import Backplane.Auth.Fixtures
 
-  alias Backplane.Api.Auth.TokenController
   alias Backplane.Auth
   alias Backplane.Auth.Resources
+  alias Backplane.Oauth.Ecto.{RefreshFamily, Token}
   alias Backplane.Repo
-  alias Backplane.Oauth.Ecto.Token
-  alias Backplane.Oauth.TokenResponse
 
   defmodule LineageErrorTokenGenerator do
     @behaviour Backplane.Oauth.TokenGenerator
@@ -20,6 +18,28 @@ defmodule Backplane.Api.Auth.TokenControllerTest do
 
     def generate(type, token),
       do: Backplane.Auth.AccessTokenGenerator.generate(type, token)
+
+    @impl true
+    def secret(client), do: Backplane.Auth.AccessTokenGenerator.secret(client)
+  end
+
+  defmodule ObservedTokenGenerator do
+    @behaviour Backplane.Oauth.TokenGenerator
+
+    @impl true
+    def generate(:access_token, %{type: "access_token"} = token) do
+      token =
+        case Process.get(__MODULE__) do
+          :wrong_audience -> %{token | previous_code: nil, previous_token: nil}
+          _ -> token
+        end
+
+      value = Backplane.Auth.AccessTokenGenerator.generate(:access_token, token)
+      send(self(), {:generated_access_token, value})
+      value
+    end
+
+    def generate(type, token), do: Backplane.Auth.AccessTokenGenerator.generate(type, token)
 
     @impl true
     def secret(client), do: Backplane.Auth.AccessTokenGenerator.secret(client)
@@ -280,18 +300,18 @@ defmodule Backplane.Api.Auth.TokenControllerTest do
     assert accepted["access_token"]
   end
 
-  test "reused mapped refresh with mismatched resource revokes the active token family", %{
+  test "reused mapped refresh with mismatched resource preserves the active token family", %{
     conn: conn
   } do
-    assert_reused_mapped_refresh_revokes_family(conn, [
+    assert_invalid_target_preserves_family(conn, [
       {"resource", Resources.uri(:v1)}
     ])
   end
 
-  test "reused mapped refresh with repeated resource revokes the active token family", %{
+  test "reused mapped refresh with repeated resource preserves the active token family", %{
     conn: conn
   } do
-    assert_reused_mapped_refresh_revokes_family(conn, [
+    assert_invalid_target_preserves_family(conn, [
       {"resource", Resources.uri(:mcp)},
       {"resource", Resources.uri(:mcp)}
     ])
@@ -465,65 +485,54 @@ defmodule Backplane.Api.Auth.TokenControllerTest do
           {"resource", Resources.uri(:mcp)}
         ])
 
-      body = json_response(response, 400)
+      body = json_response(response, 500)
       assert body["error"] == "server_error"
-      refute response(response, 400) =~ code
-      refute Map.has_key?(body, "error_description")
+      refute response(response, 500) =~ code
+      refute response(response, 500) =~ "LineageError"
     end)
+
+    assert_exchange_can_retry(conn, client, code, verifier)
   end
 
-  test "audience verification failure revokes and invalidates the issued access row", %{
+  test "audience verification failure rolls back consumption and the issued access row", %{
     conn: conn
   } do
-    user = auth_user_fixture!()
-    client = oauth_client_fixture!(resources: [:mcp], scopes: ["openid"])
-    token = access_token_fixture!(user, client, ["openid"])
-    oauth_token = Backplane.Oauth.Ecto.OauthMapper.to_oauth_schema(token)
+    {user, client} = resource_subject!(:mcp)
+    {code, verifier} = authorization_code!(user, client, :mcp)
 
-    assert %Backplane.Oauth.Token{} = Backplane.Oauth.Ecto.AccessTokens.get_by(value: token.value)
-    assert {:ok, _cached} = Backplane.Oauth.Ecto.TokenStore.get(value: token.value)
+    Process.put(ObservedTokenGenerator, :wrong_audience)
 
-    assert {:ok, _cached} =
-             Backplane.Oauth.Ecto.TokenStore.get(refresh_token: token.refresh_token)
+    with_token_generator(ObservedTokenGenerator, fn ->
+      response = exchange_code(conn, client, code, verifier, [{"resource", Resources.uri(:mcp)}])
+      body = json_response(response, 500)
+      assert body["error"] == "server_error"
+      refute Map.has_key?(body, "access_token")
+    end)
 
-    response =
-      conn
-      |> put_private(:backplane_oauth_resource, :mcp)
-      |> put_private(:backplane_oauth_client_id, client.id)
-      |> TokenController.token_success(token_response(oauth_token))
-
-    assert json_response(response, 400)["error"] == "server_error"
-    assert %DateTime{} = Repo.reload!(token).revoked_at
-    assert {:error, "Not cached."} = Backplane.Oauth.Ecto.TokenStore.get(value: token.value)
-
-    assert {:error, "Not cached."} =
-             Backplane.Oauth.Ecto.TokenStore.get(refresh_token: token.refresh_token)
+    assert_failed_access_token_was_not_cached()
+    assert_exchange_can_retry(conn, client, code, verifier)
   end
 
-  test "binding failure revokes and invalidates the issued access row", %{conn: conn} do
-    user = auth_user_fixture!()
-    client = oauth_client_fixture!(resources: [:mcp], scopes: ["github::*"])
-    token = resource_access_token_fixture!(user, client, ["github::*"], :mcp)
-    oauth_token = Backplane.Oauth.Ecto.OauthMapper.to_oauth_schema(token)
+  test "binding failure rolls back consumption and the issued access row", %{conn: conn} do
+    {user, client} = resource_subject!(:mcp)
+    {code, verifier} = authorization_code!(user, client, :mcp)
 
-    assert %Backplane.Oauth.Token{} = Backplane.Oauth.Ecto.AccessTokens.get_by(value: token.value)
-    assert {:ok, _cached} = Backplane.Oauth.Ecto.TokenStore.get(value: token.value)
+    # Apply only to new rows so the authorization code's binding remains readable.
+    Repo.query!("""
+    ALTER TABLE oauth_token_resources
+    ADD CONSTRAINT reject_test_mcp_binding CHECK (resource <> 'mcp') NOT VALID
+    """)
 
-    assert {:ok, _cached} =
-             Backplane.Oauth.Ecto.TokenStore.get(refresh_token: token.refresh_token)
+    with_token_generator(ObservedTokenGenerator, fn ->
+      response = exchange_code(conn, client, code, verifier, [{"resource", Resources.uri(:mcp)}])
+      body = json_response(response, 500)
+      assert body["error"] == "server_error"
+      refute Map.has_key?(body, "access_token")
+    end)
 
-    response =
-      conn
-      |> put_private(:backplane_oauth_resource, :mcp)
-      |> put_private(:backplane_oauth_client_id, client.id)
-      |> TokenController.token_success(token_response(oauth_token))
-
-    assert json_response(response, 400)["error"] == "server_error"
-    assert %DateTime{} = Repo.reload!(token).revoked_at
-    assert {:error, "Not cached."} = Backplane.Oauth.Ecto.TokenStore.get(value: token.value)
-
-    assert {:error, "Not cached."} =
-             Backplane.Oauth.Ecto.TokenStore.get(refresh_token: token.refresh_token)
+    Repo.query!("ALTER TABLE oauth_token_resources DROP CONSTRAINT reject_test_mcp_binding")
+    assert_failed_access_token_was_not_cached()
+    assert_exchange_can_retry(conn, client, code, verifier)
   end
 
   describe "endpoint resources" do
@@ -671,9 +680,6 @@ defmodule Backplane.Api.Auth.TokenControllerTest do
   end
 
   defp confidential_client! do
-    assert {:ok, _scope} =
-             Auth.OAuth.create_scope(%{name: "openid", label: "openid", public: true})
-
     assert {:ok, %{client: client}} =
              Auth.OAuth.create_client(%{
                name: "Token Test Client",
@@ -703,35 +709,46 @@ defmodule Backplane.Api.Auth.TokenControllerTest do
       )
 
     assert resource in [:mcp, :v1]
+    name = "token-test-#{System.unique_integer([:positive])}"
+    assert {:ok, role} = Auth.RBAC.create_role(%{name: name, label: name})
+    assert {:ok, _} = Auth.RBAC.assign_role_scope(role, "github::*")
+    assert {:ok, _} = Auth.RBAC.assign_user_role(user, role)
     {user, client}
   end
 
   defp authorization_code!(user, client, resource) do
     verifier = verifier()
+    scope = if resource, do: "github::*", else: "openid"
+    client_record = Auth.OAuth.get_client(client.id)
+    oauth_client = Backplane.Oauth.Ecto.OauthMapper.to_oauth_schema(client_record)
 
-    oauth_client =
-      client.id
-      |> Auth.OAuth.get_client()
-      |> Backplane.Oauth.Ecto.OauthMapper.to_oauth_schema()
+    assert {:ok, value} =
+             Repo.transact(fn ->
+               user = Auth.Accounts.get_user(user.id)
+               grant = Auth.Grants.allow!(user, client_record, resource, scope)
 
-    assert {:ok, code} =
-             Backplane.Oauth.Ecto.Codes.create(%{
-               client: oauth_client,
-               resource_owner: nil,
-               redirect_uri: hd(client.redirect_uris),
-               sub: user.id,
-               scope: if(resource, do: "github::*", else: "openid"),
-               state: "state",
-               code_challenge: pkce_challenge(verifier),
-               code_challenge_method: "S256"
-             })
+               assert {:ok, code} =
+                        Backplane.Oauth.Ecto.Codes.create(%{
+                          client: oauth_client,
+                          resource_owner: nil,
+                          redirect_uri: hd(client.redirect_uris),
+                          sub: user.id,
+                          scope: scope,
+                          state: "state",
+                          code_challenge: pkce_challenge(verifier),
+                          code_challenge_method: "S256"
+                        })
 
-    if resource do
-      assert {:ok, _binding} =
-               Auth.TokenResources.bind_issued("code", client.id, code.value, resource)
-    end
+               if resource do
+                 assert {:ok, _binding} =
+                          Auth.TokenResources.bind_issued("code", client.id, code.value, resource)
+               end
 
-    {code.value, verifier}
+               assert {:ok, _snapshot} = Auth.Grants.snapshot(code.id, grant, user)
+               {:ok, code.value}
+             end)
+
+    {value, verifier}
   end
 
   defp issue_resource_token(conn, user, client, resource) do
@@ -770,7 +787,7 @@ defmodule Backplane.Api.Auth.TokenControllerTest do
     )
   end
 
-  defp assert_reused_mapped_refresh_revokes_family(conn, resource_pairs) do
+  defp assert_invalid_target_preserves_family(conn, resource_pairs) do
     {user, client} = resource_subject!(:mcp)
     original = issue_resource_token(conn, user, client, :mcp)
 
@@ -787,19 +804,44 @@ defmodule Backplane.Api.Auth.TokenControllerTest do
         value: active["access_token"]
       )
 
+    independent = issue_resource_token(recycle(conn), user, client, :mcp)
+
     reuse_conn =
       conn
       |> recycle()
       |> refresh(client, original["refresh_token"], resource_pairs)
 
     raw_body = response(reuse_conn, 400)
-    assert Formata.JSON.decode!(raw_body)["error"] == "invalid_grant"
+    assert Formata.JSON.decode!(raw_body)["error"] == "invalid_target"
     refute raw_body =~ original["refresh_token"]
+
+    assert %Token{revoked_at: nil, refresh_token_revoked_at: nil} = Repo.reload!(active_token)
+    assert {:ok, _claims} = Auth.Tokens.verify_access_token(active["access_token"])
+
+    confirmed_replay =
+      conn
+      |> recycle()
+      |> refresh(client, original["refresh_token"], [{"resource", Resources.uri(:mcp)}])
+      |> json_response(400)
+
+    assert confirmed_replay["error"] == "invalid_grant"
 
     revoked = Repo.reload!(active_token)
     assert %DateTime{} = revoked.revoked_at
-    assert %DateTime{} = revoked.refresh_token_revoked_at
+
+    assert %RefreshFamily{revoked_at: %DateTime{}} =
+             Repo.get!(RefreshFamily, active_token.family_id)
+
     assert {:error, :invalid_token} = Auth.Tokens.verify_access_token(active["access_token"])
+
+    refused =
+      conn
+      |> recycle()
+      |> refresh(client, active["refresh_token"], [])
+      |> json_response(400)
+
+    assert refused["error"] == "invalid_grant"
+    assert {:ok, _claims} = Auth.Tokens.verify_access_token(independent["access_token"])
   end
 
   defp post_form(conn, pairs) do
@@ -820,13 +862,24 @@ defmodule Backplane.Api.Auth.TokenControllerTest do
     |> Base.url_encode64(padding: false)
   end
 
-  defp token_response(oauth_token) do
-    %TokenResponse{
-      access_token: oauth_token.value,
-      expires_in: 3_600,
-      refresh_token: oauth_token.refresh_token,
-      token: oauth_token
-    }
+  defp assert_failed_access_token_was_not_cached do
+    assert_receive {:generated_access_token, value}
+    refute Repo.get_by(Token, value: value)
+    assert {:error, "Not cached."} = Backplane.Oauth.Ecto.TokenStore.get(value: value)
+  end
+
+  defp assert_exchange_can_retry(conn, client, code, verifier) do
+    assert {:ok, %Token{revoked_at: nil}, :mcp} = Auth.TokenResources.lookup_code(client.id, code)
+    refute Repo.get_by(Token, previous_code: code)
+
+    accepted =
+      conn
+      |> recycle()
+      |> exchange_code(client, code, verifier, [{"resource", Resources.uri(:mcp)}])
+      |> json_response(200)
+
+    assert {:ok, claims} = Auth.Tokens.verify_access_token(accepted["access_token"])
+    assert claims["aud"] == Resources.uri(:mcp)
   end
 
   defp with_token_generator(generator, fun) do

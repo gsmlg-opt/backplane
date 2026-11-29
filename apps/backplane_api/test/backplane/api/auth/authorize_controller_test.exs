@@ -6,10 +6,8 @@ defmodule Backplane.Api.Auth.AuthorizeControllerTest do
   alias Backplane.Api.Auth.{AuthorizeController, RawBodyReader, ResourceParams}
   alias Backplane.Auth
   alias Backplane.Auth.Resources
-  alias Backplane.Auth.Schemas.OAuthTokenResource
   alias Backplane.Repo
   alias Backplane.Oauth.Ecto.Token
-  alias Backplane.Oauth.AuthorizeResponse
   alias Backplane.Oauth.Error
 
   @redirect_uri "http://localhost:4555/auth/callback"
@@ -19,7 +17,7 @@ defmodule Backplane.Api.Auth.AuthorizeControllerTest do
 
     conn = get(conn, "/oauth/authorize", authorize_params(client, %{"scope" => "openid"}))
 
-    assert redirected_to(conn, 302) == "/oauth/login"
+    assert redirected_to(conn, 302) =~ "/login?transaction="
   end
 
   test "rejects duplicate identical resource query pairs before map collapse", %{conn: conn} do
@@ -372,24 +370,12 @@ defmodule Backplane.Api.Auth.AuthorizeControllerTest do
         })
       )
 
-    assert redirected_to(llm_scope_on_mcp, 302) == "/oauth/login"
+    assert redirected_to(llm_scope_on_mcp, 302) =~ "/login?transaction="
   end
 
-  test "explicit resource scopes must belong exactly to both client and user", %{conn: conn} do
+  test "client scope restrictions apply independently of the user's roles", %{conn: conn} do
     client = oauth_client!(resources: [:mcp], scopes: ["github::*", "docs::read"])
-    {conn, user} = authenticated_conn(conn, ["github::*"])
-
-    user_rejected =
-      get(
-        conn,
-        "/oauth/authorize",
-        authorize_params(client, %{
-          "resource" => Resources.uri(:mcp),
-          "scope" => "github::* docs::read"
-        })
-      )
-
-    assert_trusted_error(user_rejected, "invalid_scope")
+    {conn, _user} = authenticated_conn(conn, ["github::*"])
 
     client_missing =
       client
@@ -397,11 +383,9 @@ defmodule Backplane.Api.Auth.AuthorizeControllerTest do
         "resource" => Resources.uri(:mcp),
         "scope" => "skill::*"
       })
-      |> then(&get(recycle(user_rejected), "/oauth/authorize", &1))
+      |> then(&get(conn, "/oauth/authorize", &1))
 
     assert_trusted_error(client_missing, "invalid_scope")
-
-    grant_scopes!(user, ["docs::read"])
 
     success =
       get(
@@ -417,7 +401,7 @@ defmodule Backplane.Api.Auth.AuthorizeControllerTest do
     assert Repo.get_by!(Token, value: code).scope == "docs::read github::*"
   end
 
-  test "omitted scope defaults to the sorted client and user operation intersection", %{
+  test "omitted scope defaults to the client operations supported by the resource", %{
     conn: conn
   } do
     client =
@@ -440,11 +424,13 @@ defmodule Backplane.Api.Auth.AuthorizeControllerTest do
       )
 
     code = authorization_code_from_redirect(success)
-    assert Repo.get_by!(Token, value: code).scope == "github::*"
+    assert Repo.get_by!(Token, value: code).scope == "github::* skill::*"
   end
 
-  test "omitted resource scope rejects an empty operation intersection", %{conn: conn} do
-    client = oauth_client!(resources: [:v1], scopes: ["openid", "llm::invoke"])
+  test "omitted resource scope rejects a client without operations on that resource", %{
+    conn: conn
+  } do
+    client = oauth_client!(resources: [:v1], scopes: ["openid"])
     {conn, _user} = authenticated_conn(conn, ["openid"])
 
     conn =
@@ -587,42 +573,23 @@ defmodule Backplane.Api.Auth.AuthorizeControllerTest do
 
   test "binding failure redirects server_error without disclosing the code", %{conn: conn} do
     client = oauth_client!(resources: [:mcp], scopes: ["github::*"])
-    code = "already-bound-#{System.unique_integer([:positive])}"
-
-    token =
-      Repo.insert!(%Token{
-        type: "code",
-        value: code,
-        client_id: client.id,
-        scope: "github::*",
-        expires_at: System.system_time(:second) + 60
-      })
-
-    Repo.insert!(
-      OAuthTokenResource.changeset(%OAuthTokenResource{}, %{
-        oauth_token_id: token.id,
-        resource: "mcp"
-      })
+    {conn, _user} = authenticated_conn(conn, ["github::*"])
+    # Exercise the real authorization transaction with a database failure at
+    # the resource-binding step. The sandbox rolls this constraint back.
+    Repo.query!(
+      "ALTER TABLE oauth_token_resources DROP CONSTRAINT oauth_token_resources_resource_check"
     )
 
-    response = %AuthorizeResponse{
-      type: :code,
-      redirect_uri: @redirect_uri,
-      code: code,
-      state: "state-123"
-    }
+    Repo.query!(
+      "ALTER TABLE oauth_token_resources ADD CONSTRAINT oauth_token_resources_resource_check CHECK (resource != 'mcp')"
+    )
 
-    conn =
-      conn
-      |> put_private(:backplane_oauth_resource, :v1)
-      |> put_private(:backplane_oauth_client_id, client.id)
-      |> AuthorizeController.authorize_success(response)
+    params =
+      authorize_params(client, %{"resource" => Resources.uri(:mcp), "scope" => "github::*"})
 
-    params = redirect_params(conn)
-    assert params["error"] == "server_error"
-    assert params["state"] == "state-123"
-    refute Map.has_key?(params, "code")
-    assert %DateTime{} = Repo.reload!(token).revoked_at
+    response = get(conn, "/oauth/authorize", params)
+    assert_trusted_error(response, "server_error")
+    refute Repo.get_by(Token, client_id: client.id, type: "code")
   end
 
   test "Boruta authorization errors use the trusted redirect without leaking descriptions", %{
@@ -644,7 +611,13 @@ defmodule Backplane.Api.Auth.AuthorizeControllerTest do
 
     redirect = redirected_to(conn, 302)
     params = redirect_params(conn)
-    assert params == %{"error" => "invalid_scope", "state" => "state-123"}
+
+    assert params == %{
+             "error" => "invalid_scope",
+             "state" => "state-123",
+             "iss" => Backplane.WebOrigins.api_base_url()
+           }
+
     refute redirect =~ "secret"
     refute redirect =~ "error_description"
   end
@@ -802,6 +775,7 @@ defmodule Backplane.Api.Auth.AuthorizeControllerTest do
     resources = Keyword.get(opts, :resources)
 
     attrs = [
+      metadata: %{"trusted_first_party" => true},
       name: "Authorize Test Client #{System.unique_integer([:positive])}",
       redirect_uris: [@redirect_uri],
       scopes: scopes,
@@ -821,7 +795,7 @@ defmodule Backplane.Api.Auth.AuthorizeControllerTest do
         "redirect_uri" => @redirect_uri,
         "scope" => "",
         "state" => "state-123",
-        "code_challenge" => "challenge",
+        "code_challenge" => Backplane.Auth.Transactions.random(),
         "code_challenge_method" => "S256"
       },
       overrides

@@ -5,6 +5,8 @@ defmodule Backplane.Api.Endpoint do
     store: :cookie,
     key: "_backplane_api_key",
     signing_salt: "bkpln_api_salt",
+    secure: Application.compile_env(:backplane, :env, :prod) == :prod,
+    http_only: true,
     same_site: "Lax"
   ]
 
@@ -43,7 +45,11 @@ defmodule Backplane.Api.Endpoint do
   plug(Backplane.LLM.Antigravity.RequestAuthPlug)
   plug(Plug.RequestId)
   plug(Backplane.Observability.ContextPlug)
-  plug(Plug.Telemetry, event_prefix: [:phoenix, :endpoint])
+
+  plug(Plug.Telemetry,
+    event_prefix: [:phoenix, :endpoint],
+    log: {__MODULE__, :request_log_level, []}
+  )
 
   plug(Backplane.Api.EndpointsPlug)
   plug(Backplane.LLM.ProxyPlug)
@@ -63,6 +69,13 @@ defmodule Backplane.Api.Endpoint do
   plug(Plug.Head)
   plug(Plug.Session, @session_options)
   plug(Backplane.Api.Router)
+
+  @doc false
+  def request_log_level(%{path_info: ["login", "resume" | _]}), do: false
+  def request_log_level(%{path_info: ["invitations" | _]}), do: false
+  def request_log_level(%{path_info: ["email", "verify" | _]}), do: false
+  def request_log_level(%{path_info: ["password", "reset" | _]}), do: false
+  def request_log_level(_conn), do: :info
 
   defp mcp_head_no_content(%Plug.Conn{method: "HEAD", path_info: ["mcp" | _]} = conn, _opts) do
     conn |> send_resp(204, "") |> halt()

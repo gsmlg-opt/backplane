@@ -1,0 +1,56 @@
+<.account_layout page={:sessions} title={@page_title} flash={@flash}>
+  <p class="mb-4 text-sm text-on-surface-variant">
+    {dgettext(
+      "common",
+      "Manage the browsers signed in to your Backplane account. Revoking a session signs out that browser. Connected applications keep their authorization."
+    )}
+  </p>
+  <p :if={@sessions == []} class="text-sm text-on-surface-variant">
+    {dgettext("common", "There are no active browser sessions.")}
+  </p>
+  <ul class="space-y-3">
+    <li
+      :for={session <- @sessions}
+      class="space-y-3 rounded-xl border border-outline-variant bg-surface-container-low p-4"
+    >
+      <h2 class="break-all font-semibold">
+        {session.user_agent || dgettext("common", "Unknown browser")}
+      </h2>
+      <.dm_badge :if={session.id == @current_session.id} variant="primary" soft>
+        {dgettext("common", "Current session")}
+      </.dm_badge>
+      <dl class="grid grid-cols-1 gap-2 text-sm sm:grid-cols-3">
+        <div>
+          <dt class="text-on-surface-variant">{dgettext("common", "Signed in")}</dt>
+          <dd>{local_time(session.inserted_at)}</dd>
+        </div>
+        <div>
+          <dt class="text-on-surface-variant">{dgettext("common", "Expires")}</dt>
+          <dd>{local_time(session.expires_at)}</dd>
+        </div>
+        <div>
+          <dt class="text-on-surface-variant">{dgettext("common", "IP address")}</dt>
+          <dd class="break-all">{session.ip || dgettext("common", "Unavailable")}</dd>
+        </div>
+      </dl>
+      <.revoke_form
+        action={~p"/account/sessions/#{session.id}/revoke"}
+        label={dgettext("common", "Revoke session")}
+        description={dgettext("common", "This browser will need to sign in again.")}
+      />
+    </li>
+  </ul>
+  <div class="mt-6 flex flex-wrap gap-4">
+    <.revoke_form
+      :if={Enum.any?(@sessions, &(&1.id != @current_session.id))}
+      action={~p"/account/sessions/revoke-others"}
+      label={dgettext("common", "Sign out other browsers")}
+      description={dgettext("common", "Keep this session and sign out every other browser.")}
+    />
+    <.revoke_form
+      action={~p"/account/sessions/revoke-all"}
+      label={dgettext("common", "Sign out all browsers")}
+      description={dgettext("common", "Sign out every browser including this one.")}
+    />
+  </div>
+</.account_layout>

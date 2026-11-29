@@ -137,6 +137,8 @@ defmodule Backplane.Api.Auth.DiscoveryControllerTest do
   defp authorization_server_metadata do
     %{
       "issuer" => WebOrigins.api_base_url(),
+      "authorization_response_iss_parameter_supported" => true,
+      "client_id_metadata_document_supported" => false,
       "authorization_endpoint" => WebOrigins.api_url("/oauth/authorize"),
       "token_endpoint" => WebOrigins.api_url("/oauth/token"),
       "jwks_uri" => WebOrigins.api_url("/oauth/jwks"),
@@ -157,8 +159,7 @@ defmodule Backplane.Api.Auth.DiscoveryControllerTest do
   defp refute_unsupported_authorization_server_fields(body) do
     for field <- [
           "scopes_supported",
-          "registration_endpoint",
-          "client_id_metadata_document_supported"
+          "registration_endpoint"
         ] do
       refute Map.has_key?(body, field)
     end

@@ -1,0 +1,81 @@
+<.account_layout page={:security} title={@page_title} flash={@flash}>
+  <section class="mb-8 max-w-lg space-y-4 border-b border-outline-variant pb-6">
+    <h2 class="text-xl font-semibold">{dgettext("common", "Password")}</h2>
+    <p :if={@password_error} id="password-change-error" role="alert" class="text-sm text-error">
+      {@password_error}
+    </p>
+    <.dm_form action={~p"/account/security/password"} method="post" class="space-y-4">
+      <.password_input
+        id="security-password"
+        autocomplete="new-password"
+        label={dgettext("common", "New password")}
+        error_id={@password_error && "password-change-error"}
+      />
+      <.dm_btn native_submit variant="primary">{dgettext("common", "Save password")}</.dm_btn>
+    </.dm_form>
+  </section>
+  <section class="max-w-lg space-y-4">
+    <h2 class="text-xl font-semibold">{dgettext("common", "Two-factor authentication")}</h2>
+    <%= cond do %>
+      <% @totp_enabled -> %>
+        <p class="text-sm text-on-surface-variant">
+          {dgettext(
+            "common",
+            "An authenticator code or recovery code is required when you sign in."
+          )}
+        </p>
+        <div class="flex flex-wrap gap-4">
+          <.revoke_form
+            action={~p"/account/security/recovery-codes"}
+            label={dgettext("common", "Replace recovery codes")}
+            description={dgettext("common", "Any earlier recovery codes will stop working.")}
+          />
+          <.revoke_form
+            action={~p"/account/security/totp/disable"}
+            label={dgettext("common", "Disable two-factor authentication")}
+            description={
+              dgettext(
+                "common",
+                "This removes your authenticator and recovery codes. All browsers will need to sign in again."
+              )
+            }
+          />
+        </div>
+      <% @secret -> %>
+        <.totp_setup secret={@secret} email={@current_user.email} />
+        <.dm_form action={~p"/account/security/totp/confirm"} method="post" class="space-y-4">
+          <.dm_input
+            id="security-totp-code"
+            name="code"
+            label={dgettext("common", "Authenticator code")}
+            errors={List.wrap(@code_error)}
+            class="w-full"
+            autocomplete="one-time-code"
+            inputmode="numeric"
+            pattern="[0-9]{6}"
+            maxlength="6"
+            required
+          />
+          <.dm_btn native_submit variant="primary">
+            {dgettext("common", "Confirm authenticator")}
+          </.dm_btn>
+        </.dm_form>
+        <.dm_form action={~p"/account/security/totp/cancel"} method="post">
+          <.dm_btn native_submit variant="ghost">{dgettext("common", "Cancel setup")}</.dm_btn>
+        </.dm_form>
+      <% true -> %>
+        <p :if={@code_error} role="alert" class="text-sm text-error">{@code_error}</p>
+        <p class="text-sm text-on-surface-variant">
+          {dgettext(
+            "common",
+            "Add an authenticator app to require a second code when you sign in."
+          )}
+        </p>
+        <.dm_form action={~p"/account/security/totp"} method="post">
+          <.dm_btn native_submit variant="primary">
+            {dgettext("common", "Set up an authenticator")}
+          </.dm_btn>
+        </.dm_form>
+    <% end %>
+  </section>
+</.account_layout>

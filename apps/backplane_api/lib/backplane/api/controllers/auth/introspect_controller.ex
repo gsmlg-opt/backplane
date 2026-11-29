@@ -27,7 +27,16 @@ defmodule Backplane.Api.Auth.IntrospectController do
       iat: response.iat
     }
 
-    json(conn, maybe_put_resource_audience(body, response.client_id, conn.params["token"]))
+    case Backplane.Auth.Tokens.verify_access_token(conn.params["token"]) do
+      {:ok, _} ->
+        json(
+          conn,
+          maybe_put_resource_audience(body, response.internal_client_id, conn.params["token"])
+        )
+
+      _ ->
+        json(conn, %{active: false})
+    end
   end
 
   def introspect_success(conn, %IntrospectResponse{}) do

@@ -1,0 +1,45 @@
+<.auth_panel title={@page_title} flash={@flash}>
+  <p :if={@error} id="login-error" role="alert" class="text-error text-sm">{@error}</p>
+  <.dm_form id={@id} action={@action} method="post" class="space-y-5">
+    <input type="hidden" name="login_transaction" value={@token} />
+    <.dm_input
+      type="email"
+      id="login-email"
+      name="email"
+      value={@email}
+      label={dgettext("common", "Email")}
+      class="w-full"
+      autocomplete="username"
+      autocapitalize="none"
+      spellcheck="false"
+      aria-describedby={@error && "login-error"}
+      required
+    />
+    <.password_input
+      id="login-password"
+      label={dgettext("common", "Password")}
+      error_id={@error && "login-error"}
+    />
+    <.dm_btn native_submit variant="primary" class="w-full">{@page_title}</.dm_btn>
+  </.dm_form>
+  <div :if={@id != "reauthenticate-form"} class="flex flex-wrap gap-x-4 gap-y-2 text-sm">
+    <a href={~p"/password/forgot"} class="text-on-surface underline underline-offset-4">
+      {dgettext("common", "Forgot your password?")}
+    </a>
+    <a href={~p"/register"} class="text-on-surface underline underline-offset-4">
+      {dgettext("common", "Account registration")}
+    </a>
+  </div>
+  <div :if={@providers != []} class="space-y-2 border-t border-outline-variant pt-4">
+    <.dm_form
+      :for={provider <- @providers}
+      action={~p"/login/providers/#{provider.slug}"}
+      method="post"
+    >
+      <input type="hidden" name="login_transaction" value={@token} />
+      <.dm_btn native_submit variant="outline" class="w-full">
+        {dgettext("common", "Continue with %{provider}", provider: provider.name)}
+      </.dm_btn>
+    </.dm_form>
+  </div>
+</.auth_panel>

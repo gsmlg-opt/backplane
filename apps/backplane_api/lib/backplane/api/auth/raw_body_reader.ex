@@ -1,6 +1,22 @@
 defmodule Backplane.Api.Auth.RawBodyReader do
   @moduledoc false
 
+  @apple_callback_limit 16_384
+  @registration_limit 32_768
+
+  def read_body(%Plug.Conn{method: "POST", request_path: "/oauth/register"} = conn, opts) do
+    length = min(Keyword.get(opts, :length, @registration_limit), @registration_limit)
+    Plug.Conn.read_body(conn, Keyword.put(opts, :length, length))
+  end
+
+  def read_body(
+        %Plug.Conn{method: "POST", request_path: "/login/providers/apple/callback"} = conn,
+        opts
+      ) do
+    length = min(Keyword.get(opts, :length, @apple_callback_limit), @apple_callback_limit)
+    Plug.Conn.read_body(conn, Keyword.put(opts, :length, length))
+  end
+
   def read_body(conn, opts) do
     case Plug.Conn.read_body(conn, opts) do
       {:ok, body, conn} ->

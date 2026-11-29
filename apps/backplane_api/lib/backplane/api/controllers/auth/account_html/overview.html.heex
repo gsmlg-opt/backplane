@@ -1,0 +1,12 @@
+<.account_layout page={:overview} title={@page_title} flash={@flash}>
+  <section class="space-y-4 rounded-xl border border-outline-variant bg-surface-container-low p-5">
+    <h2 class="text-xl font-semibold break-words">{@current_user.name || @current_user.email}</h2>
+    <dl>
+      <dt class="text-sm text-on-surface-variant">{dgettext("common", "Sign-in email")}</dt>
+      <dd class="break-all">{@current_user.email}</dd>
+    </dl>
+    <.dm_btn href={~p"/account/profile"} variant="outline">
+      {dgettext("common", "Edit profile")}
+    </.dm_btn>
+  </section>
+</.account_layout>

@@ -25,8 +25,9 @@ function initThemeSwitchers(root = document) {
     if (switcher.dataset.themeSwitcherBound === "true") return
 
     switcher.dataset.themeSwitcherBound = "true"
+    switcher.hidden = false
 
-    let theme = switcher.dataset.theme || localStorage.getItem("theme") || "default"
+    let theme = localStorage.getItem("theme") || switcher.dataset.selectedTheme || switcher.dataset.theme || "default"
     applyTheme(theme)
 
     switcher.querySelectorAll(".theme-controller-item").forEach((input) => {
@@ -42,10 +43,25 @@ function initThemeSwitchers(root = document) {
   })
 }
 
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", () => initThemeSwitchers())
-} else {
+function initPage() {
   initThemeSwitchers()
+  document.querySelectorAll("[data-password-toggle]").forEach((button) => {
+    const input = document.getElementById(button.getAttribute("aria-controls"))
+    if (!(input instanceof HTMLInputElement)) return
+
+    button.hidden = false
+    button.addEventListener("click", () => {
+      const reveal = input.type === "password"
+      input.type = reveal ? "text" : "password"
+      button.setAttribute("aria-pressed", String(reveal))
+    })
+  })
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initPage)
+} else {
+  initPage()
 }
 
 window.addEventListener("phx:page-loading-stop", () => initThemeSwitchers())

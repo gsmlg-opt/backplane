@@ -1,0 +1,15 @@
+<.auth_panel title={@page_title}>
+  <.dm_form action={~p"/password/forgot"} method="post" class="space-y-4">
+    <.dm_input
+      id="recovery-email"
+      name="email"
+      type="email"
+      label={dgettext("common", "Sign-in email")}
+      errors={List.wrap(@error)}
+      autocomplete="email"
+      class="w-full"
+      required
+    />
+    <.dm_btn native_submit variant="primary">{dgettext("common", "Send reset link")}</.dm_btn>
+  </.dm_form>
+</.auth_panel>

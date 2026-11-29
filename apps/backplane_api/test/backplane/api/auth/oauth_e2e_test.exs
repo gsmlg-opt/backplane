@@ -10,6 +10,110 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
   @issuer "http://localhost:4002"
   @password "correct horse battery staple"
 
+  test "a dynamically registered public client uses its issued ID for the full PKCE flow", %{
+    conn: conn
+  } do
+    {:ok, profile} = Auth.DynamicRegistration.create_profile(%{name: "Desktop client"})
+    discovery = conn |> get("/.well-known/oauth-authorization-server") |> json_response(200)
+    assert discovery["registration_endpoint"] == @issuer <> "/oauth/register"
+
+    params = %{
+      "client_name" => profile.name,
+      "redirect_uris" => [@redirect_uri],
+      "token_endpoint_auth_method" => "none"
+    }
+
+    registration = register_client(conn, params)
+    assert Plug.Conn.get_resp_header(registration, "cache-control") == ["no-store"]
+    client = json_response(registration, 201)
+    assert client["redirect_uris"] == [@redirect_uri]
+    refute Map.has_key?(client, "client_secret")
+
+    user = auth_user_fixture!(password: @password)
+    {verifier, challenge} = pkce_pair()
+
+    tokens =
+      complete_authorization_code_flow(
+        conn,
+        user,
+        %{id: client["client_id"]},
+        verifier,
+        challenge,
+        redirect_uri: @redirect_uri,
+        scope: "openid profile"
+      )
+
+    assert is_binary(tokens["access_token"])
+    assert is_binary(tokens["id_token"])
+    refute Map.has_key?(tokens, "refresh_token")
+
+    {:ok, _} = Auth.DynamicRegistration.disable_profile(profile)
+    metadata = conn |> recycle() |> get("/.well-known/openid-configuration") |> json_response(200)
+    refute Map.has_key?(metadata, "registration_endpoint")
+    assert json_response(register_client(conn, params), 400)["error"] == "invalid_client_metadata"
+  end
+
+  test "dynamic registration rejects unapproved names, unsafe callbacks and form submissions", %{
+    conn: conn
+  } do
+    params = %{"client_name" => "Unapproved", "redirect_uris" => [@redirect_uri]}
+    assert json_response(register_client(conn, params), 400)["error"] == "invalid_client_metadata"
+    {:ok, _} = Auth.DynamicRegistration.create_profile(%{name: "Unapproved"})
+    unsafe = Map.put(params, "redirect_uris", ["https://*.example.test/callback"])
+    assert json_response(register_client(conn, unsafe), 400)["error"] == "invalid_redirect_uri"
+
+    response =
+      conn
+      |> recycle()
+      |> put_req_header("content-type", "application/x-www-form-urlencoded")
+      |> post("/oauth/register", params)
+
+    assert json_response(response, 415)["error"] == "invalid_client_metadata"
+  end
+
+  test "configured client IDs and supplied secrets work on the public authorize and token endpoints",
+       %{conn: conn} do
+    user = auth_user_fixture!(password: @password)
+
+    for {id, confidential} <- [
+          {"manual-public-client", false},
+          {"manual-confidential-client", true}
+        ] do
+      secret = "oauth:+ %é" <> Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+      attrs = %{
+        name: id,
+        client_id: id,
+        redirect_uris: [@redirect_uri],
+        confidential: confidential,
+        scopes: ["openid"]
+      }
+
+      assert {:ok, _} =
+               Auth.OAuth.create_client(
+                 if(confidential, do: Map.put(attrs, :client_secret, secret), else: attrs)
+               )
+
+      client = if confidential, do: %{id: id, plaintext_secret: secret}, else: %{id: id}
+      {verifier, challenge} = pkce_pair()
+
+      result =
+        complete_authorization_code_flow(conn, user, client, verifier, challenge,
+          redirect_uri: @redirect_uri,
+          scope: "openid"
+        )
+
+      assert is_binary(result["id_token"])
+    end
+  end
+
+  defp register_client(conn, params) do
+    conn
+    |> recycle()
+    |> put_req_header("content-type", "application/json")
+    |> post("/oauth/register", Formata.JSON.encode!(params))
+  end
+
   test "first-party app completes authorization code PKCE OIDC flow through the public API",
        %{conn: conn} do
     discovery =
@@ -57,7 +161,7 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
       })
 
     login_location = redirected_to(authorize_conn, 302)
-    assert URI.parse(login_location).path == "/oauth/login"
+    assert URI.parse(login_location).path == "/login"
 
     login_conn =
       authorize_conn
@@ -67,13 +171,14 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
     login_params =
       login_conn
       |> html_response(200)
-      |> form_inputs("#oauth-login-form")
+      |> form_inputs("#login-form")
       |> Map.merge(%{"email" => user.email, "password" => @password})
 
     callback_conn =
       login_conn
       |> recycle()
       |> post("/oauth/login", login_params)
+      |> Backplane.Api.ConsentFlow.finish_login()
 
     callback_uri = callback_conn |> redirected_to(302) |> URI.parse()
     assert "#{callback_uri.scheme}://#{callback_uri.host}#{callback_uri.path}" == @redirect_uri
@@ -240,7 +345,7 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
       })
 
     login_location = redirected_to(authorize_conn, 302)
-    assert URI.parse(login_location).path == "/oauth/login"
+    assert URI.parse(login_location).path == "/login"
 
     login_conn =
       authorize_conn
@@ -250,7 +355,7 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
     login_params =
       login_conn
       |> html_response(200)
-      |> form_inputs("#oauth-login-form")
+      |> form_inputs("#login-form")
       |> Map.merge(%{"email" => user.email, "password" => @password})
 
     callback_conn =
@@ -260,6 +365,7 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
         "/oauth/login?resource=#{URI.encode_www_form(Resources.uri(:v1))}",
         login_params
       )
+      |> Backplane.Api.ConsentFlow.finish_login()
 
     callback_params =
       callback_conn
@@ -321,7 +427,7 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
     login_params =
       login_conn
       |> html_response(200)
-      |> form_inputs("#oauth-login-form")
+      |> form_inputs("#login-form")
       |> Map.merge(%{"email" => user.email, "password" => @password})
 
     callback_params =
@@ -331,6 +437,7 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
         "/oauth/login?resource=#{URI.encode_www_form(Resources.uri(:mcp))}",
         login_params
       )
+      |> Backplane.Api.ConsentFlow.finish_login()
       |> redirected_to(302)
       |> URI.parse()
       |> Map.get(:query)
@@ -425,7 +532,7 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
   test "reused authorization code is rejected", %{conn: conn} do
     user = auth_user_fixture!(email: "reuse-code@example.com", password: @password)
     client = oauth_client_fixture!(scopes: ["openid", "profile", "email"])
-    verifier = "reused-code-verifier-that-is-long-enough"
+    verifier = "reused-code-verifier-that-is-at-least-forty-three-characters"
 
     code =
       authorize_code!(
@@ -465,8 +572,8 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
     assert second["error"] == "invalid_grant"
   end
 
-  test "authorization rejects scopes not granted to the user through RBAC", %{conn: conn} do
-    user = auth_user_fixture!(email: "missing-rbac@example.com", password: @password)
+  test "a default user can authorize the scopes assigned to the OAuth client", %{conn: conn} do
+    user = auth_user_fixture!(email: "default-role@example.com", password: @password)
     client = oauth_client_fixture!(scopes: ["openid", "profile", "email", "app:read"])
 
     {verifier, challenge} = pkce_pair()
@@ -479,7 +586,7 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
         "redirect_uri" => hd(client.redirect_uris),
         "response_type" => "code",
         "scope" => "openid profile email app:read",
-        "state" => "state-missing-rbac",
+        "state" => "state-default-role",
         "code_challenge" => challenge,
         "code_challenge_method" => "S256"
       })
@@ -494,13 +601,14 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
     login_params =
       login_conn
       |> html_response(200)
-      |> form_inputs("#oauth-login-form")
+      |> form_inputs("#login-form")
       |> Map.merge(%{"email" => user.email, "password" => @password})
 
     callback_conn =
       login_conn
       |> recycle()
       |> post("/oauth/login", login_params)
+      |> Backplane.Api.ConsentFlow.finish_login()
 
     callback_params =
       callback_conn
@@ -509,10 +617,23 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
       |> Map.get(:query)
       |> URI.decode_query()
 
-    assert callback_params["error"] == "invalid_scope"
-    assert callback_params["state"] == "state-missing-rbac"
-    refute callback_params["code"]
-    assert is_binary(verifier)
+    refute callback_params["error"]
+    assert callback_params["state"] == "state-default-role"
+    assert is_binary(callback_params["code"])
+
+    token =
+      conn
+      |> recycle()
+      |> put_basic_auth(client.id, client.plaintext_secret)
+      |> post("/oauth/token", %{
+        "grant_type" => "authorization_code",
+        "code" => callback_params["code"],
+        "redirect_uri" => hd(client.redirect_uris),
+        "code_verifier" => verifier
+      })
+      |> json_response(200)
+
+    assert scope_includes?(token["scope"], "app:read")
   end
 
   test "disabled clients cannot authorize or use the token endpoint", %{conn: conn} do
@@ -606,13 +727,14 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
     login_params =
       login_conn
       |> html_response(200)
-      |> form_inputs("#oauth-login-form")
+      |> form_inputs("#login-form")
       |> Map.merge(%{"email" => user.email, "password" => @password})
 
     callback_conn =
       login_conn
       |> recycle()
       |> post("/oauth/login", login_params)
+      |> Backplane.Api.ConsentFlow.finish_login()
 
     assert redirected_to(callback_conn, 302) =~ @redirect_uri
 
@@ -633,7 +755,7 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
         "code_challenge_method" => "S256"
       })
 
-    assert redirected_to(next_authorize_conn, 302) == "/oauth/login"
+    assert redirected_to(next_authorize_conn, 302) =~ "/login?transaction="
   end
 
   test "mismatched redirect URI is rejected before login", %{conn: conn} do
@@ -836,13 +958,14 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
     login_params =
       login_conn
       |> html_response(200)
-      |> form_inputs("#oauth-login-form")
+      |> form_inputs("#login-form")
       |> Map.merge(%{"email" => user.email, "password" => @password})
 
     callback_uri =
       login_conn
       |> recycle()
       |> post("/oauth/login", login_params)
+      |> Backplane.Api.ConsentFlow.finish_login()
       |> redirected_to(302)
       |> URI.parse()
 
@@ -874,7 +997,9 @@ defmodule Backplane.Api.Auth.OAuthE2ETest do
   end
 
   defp put_basic_auth(conn, client_id, secret) do
-    credentials = Base.encode64("#{client_id}:#{secret}")
+    credentials =
+      Base.encode64(URI.encode_www_form(client_id) <> ":" <> URI.encode_www_form(secret))
+
     put_req_header(conn, "authorization", "Basic #{credentials}")
   end
 

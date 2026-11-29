@@ -1,0 +1,8 @@
+<.auth_panel title={@page_title}>
+  <p class="text-sm text-on-surface-variant">
+    {dgettext("common", "Confirm that you have access to this email address.")}
+  </p>
+  <.dm_form action={@action} method="post">
+    <.dm_btn native_submit variant="primary">{dgettext("common", "Verify email")}</.dm_btn>
+  </.dm_form>
+</.auth_panel>

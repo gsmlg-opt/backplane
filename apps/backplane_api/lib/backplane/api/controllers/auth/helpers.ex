@@ -5,6 +5,7 @@ defmodule Backplane.Api.Auth.Helpers do
   import Phoenix.Controller
 
   alias Backplane.Auth
+  alias Backplane.Oauth.BasicAuth
   alias Backplane.Oauth.Ecto.Client
 
   def json_error(conn, status, error, description \\ nil) do
@@ -27,27 +28,22 @@ defmodule Backplane.Api.Auth.Helpers do
   end
 
   @doc """
-  Rejects requests from clients disabled through the admin UI before they
-  reach Boruta, which has no notion of the metadata disabled flag. Missing
-  or unknown client credentials fall through so Boruta renders the proper
-  protocol error.
+  Requires an enabled client before passing a credential-bearing request
+  to the OAuth protocol implementation.
   """
   def check_client_enabled(conn, params) do
     with {:ok, client_id, _secret} <- client_credentials(conn, params),
-         %Client{} = client <- Auth.OAuth.get_client(client_id) do
-      if Auth.OAuth.client_enabled?(client), do: :ok, else: {:error, :invalid_client}
+         %Client{} <- Auth.OAuth.resolve_protocol_client(client_id) do
+      :ok
     else
-      _unknown -> :ok
+      _ -> {:error, :invalid_client}
     end
   end
 
   @doc "Extracts client credentials from HTTP basic auth or request params."
   def client_credentials(conn, params) do
-    case basic_credentials(conn) do
-      {:ok, client_id, secret} ->
-        {:ok, client_id, secret}
-
-      :error ->
+    case get_req_header(conn, "authorization") do
+      [] ->
         client_id = params["client_id"] || params[:client_id]
         secret = params["client_secret"] || params[:client_secret]
 
@@ -56,23 +52,15 @@ defmodule Backplane.Api.Auth.Helpers do
         else
           {:error, :invalid_client}
         end
-    end
-  end
 
-  defp basic_credentials(conn) do
-    conn
-    |> get_req_header("authorization")
-    |> case do
-      ["Basic " <> encoded] ->
-        with {:ok, decoded} <- Base.decode64(encoded),
-             [client_id, secret] <- String.split(decoded, ":", parts: 2) do
-          {:ok, client_id, secret}
-        else
-          _invalid -> {:error, :invalid_client}
+      [header] ->
+        case BasicAuth.decode(header) do
+          {:ok, [client_id, secret]} -> {:ok, client_id, secret}
+          {:error, _} -> {:error, :invalid_client}
         end
 
-      _headers ->
-        :error
+      _ ->
+        {:error, :invalid_client}
     end
   end
 

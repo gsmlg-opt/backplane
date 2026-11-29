@@ -1,0 +1,62 @@
+<.account_layout page={:profile} title={@page_title} flash={@flash}>
+  <div class="max-w-lg space-y-6">
+    <dl class="space-y-1">
+      <dt class="text-sm text-on-surface-variant">{dgettext("common", "Sign-in email")}</dt>
+      <dd class="break-all">{@current_user.email}</dd>
+      <dd class="text-sm text-on-surface-variant">
+        {if @current_user.email_verified_at,
+          do: dgettext("common", "Verified"),
+          else: dgettext("common", "Unverified")}
+      </dd>
+    </dl>
+    <.dm_form action={~p"/account/profile"} method="post" class="space-y-4">
+      <.dm_input
+        id="profile-name"
+        name="name"
+        label={dgettext("common", "Display name")}
+        value={@name}
+        autocomplete="name"
+        class="w-full"
+        errors={List.wrap(@name_error)}
+      />
+      <.dm_btn native_submit variant="primary">{dgettext("common", "Save changes")}</.dm_btn>
+    </.dm_form>
+    <section class="space-y-4 border-t border-outline-variant pt-5">
+      <h2 class="text-xl font-semibold">{dgettext("common", "Email address")}</h2>
+      <p :if={not @mail_available} class="text-sm text-on-surface-variant">
+        {dgettext(
+          "common",
+          "Email delivery is unavailable. Contact your administrator for help verifying or changing your address."
+        )}
+      </p>
+      <.dm_form
+        :if={@mail_available and is_nil(@current_user.email_verified_at)}
+        action={~p"/account/profile/verify-email"}
+        method="post"
+      >
+        <.dm_btn native_submit variant="outline">
+          {dgettext("common", "Send verification link")}
+        </.dm_btn>
+      </.dm_form>
+      <.dm_form
+        :if={@mail_available}
+        action={~p"/account/profile/email"}
+        method="post"
+        class="space-y-4"
+      >
+        <.dm_input
+          id="profile-email"
+          type="email"
+          name="email"
+          label={dgettext("common", "New email")}
+          autocomplete="email"
+          class="w-full"
+          required
+        />
+        <.dm_btn native_submit variant="outline">
+          {dgettext("common", "Verify new address")}
+        </.dm_btn>
+      </.dm_form>
+    </section>
+  </div>
+</.account_layout>

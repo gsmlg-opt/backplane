@@ -20,29 +20,10 @@ defmodule Backplane.Api.Auth.UserinfoController do
   end
 
   defp userinfo_response(user, claims) do
-    scope_names = scopes(claims)
-
-    %{sub: user.id}
-    |> maybe_put_email(user, scope_names)
-    |> maybe_put_profile(user, scope_names)
-  end
-
-  defp maybe_put_email(body, user, scope_names) do
-    if "email" in scope_names do
-      body
-      |> Map.put(:email, user.email)
-      |> Map.put(:email_verified, true)
-    else
-      body
-    end
-  end
-
-  defp maybe_put_profile(body, user, scope_names) do
-    if "profile" in scope_names do
-      Map.put(body, :name, user.name)
-    else
-      body
-    end
+    user
+    |> Auth.ResourceOwners.from_user()
+    |> Auth.ResourceOwners.claims(claims["scope"])
+    |> Map.put("sub", user.id)
   end
 
   defp scopes(%{"scope" => scope}) when is_binary(scope), do: String.split(scope, " ", trim: true)

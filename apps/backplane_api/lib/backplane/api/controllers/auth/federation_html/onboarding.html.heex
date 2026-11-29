@@ -1,0 +1,35 @@
+<.auth_panel title={@page_title}>
+  <p :if={@error} class="text-error" role="alert">{@error}</p>
+  <p :if={@info} class="text-on-surface" role="status">{@info}</p>
+  <.dm_form :if={!@email && !@verification} action={~p"/login/onboarding"} method="post" class="space-y-4">
+    <input type="hidden" name="attempt" value={@handle} />
+    <input type="hidden" name="submit" value="send" />
+    <.dm_input
+      id="onboarding-email"
+      name="email"
+      type="email"
+      label={dgettext("common", "Email")}
+      autocomplete="email"
+      class="w-full"
+      required
+    />
+    <.dm_btn native_submit variant="primary" class="w-full">
+      {dgettext("common", "Send verification email")}
+    </.dm_btn>
+  </.dm_form>
+  <.dm_form :if={@email || @verification} action={~p"/login/onboarding"} method="post" class="space-y-4">
+    <input type="hidden" name="attempt" value={@handle} />
+    <input :if={@verification} type="hidden" name="verification" value={@verification} />
+    <p :if={@email}>{@email}</p>
+    <.dm_input
+      id="onboarding-invitation"
+      name="invitation"
+      label={dgettext("common", "Invitation code")}
+      class="w-full"
+    />
+    <.dm_btn native_submit variant="primary" class="w-full">
+      {dgettext("common", "Create account")}
+    </.dm_btn>
+  </.dm_form>
+  <a href={~p"/login"} class="text-primary underline underline-offset-4">{dgettext("common", "Start over")}</a>
+</.auth_panel>

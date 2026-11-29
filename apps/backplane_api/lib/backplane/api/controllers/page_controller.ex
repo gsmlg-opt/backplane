@@ -72,13 +72,13 @@ defmodule Backplane.Api.PageController do
           %{
             title: dgettext("common", "Scoped access"),
             body:
-              dgettext("common", "Assign the same MCP tool scopes to the predefined client and the signing-in user. Backplane exposes permitted tools with stable prefix::tool names.")
+              dgettext("common", "Backplane checks the client's tool scopes, the MCP audience, and the approved access. Tool names use the stable prefix::tool format.")
           }
         ],
         steps: [
           dgettext("common", "Copy the exact callback URI shown in the ChatGPT app-management page. It has a shape such as https://chatgpt.com/connector/oauth/<callback_id>. Do not change the callback ID or add a trailing slash."),
           dgettext("common", "Create a predefined confidential Backplane OAuth client, keep PKCE S256 enabled, and register that exact callback URI. Copy the generated $CLIENT_ID and one-time client secret into $CLIENT_SECRET when it is shown; Backplane will not show it again."),
-          dgettext("common", "Enable MCP (/mcp), assign matching tool scopes to the client, and grant matching scopes to the signing-in user."),
+          dgettext("common", "Enable MCP (/mcp) and assign matching tool scopes to the client. Sign in with an active Backplane account and complete the consent flow."),
           dgettext("common", "Configure ChatGPT's MCP server URL as %{mcp_url}. Enter $CLIENT_ID and $CLIENT_SECRET in ChatGPT's OAuth settings, then test the connection.", mcp_url: mcp_url)
         ],
         examples: [

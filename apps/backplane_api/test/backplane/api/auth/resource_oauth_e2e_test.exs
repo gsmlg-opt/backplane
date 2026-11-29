@@ -101,6 +101,65 @@ defmodule Backplane.Api.Auth.ResourceOAuthE2ETest do
     assert called["result"]["content"]
   end
 
+  test "changing user roles preserves existing resource consent and refresh", %{conn: conn} do
+    %{client: client, user: user} = resource_principals(:mcp, ["e2e::echo"])
+    token = complete_resource_flow(conn, client, user, :mcp, "e2e::echo")
+
+    assert {:ok, role} = Auth.RBAC.create_role(%{name: "catalog_editor"})
+    assert {:ok, _} = Auth.RBAC.assign_user_role(user, role)
+    assert {:ok, _} = Auth.RBAC.delete_role(role)
+    assert [%{role: %{name: "default_user"}}] = Auth.RBAC.list_user_roles()
+
+    assert {:ok, %{scopes: ["e2e::echo"]}} =
+             Auth.Tokens.verify_resource_access_token(token["access_token"], :mcp)
+
+    rotated = refresh_token(conn, client, token["refresh_token"], nil)
+
+    assert {:ok, %{scopes: ["e2e::echo"]}} =
+             Auth.Tokens.verify_resource_access_token(rotated["access_token"], :mcp)
+
+    assert {:error, :invalid_token} =
+             Auth.Tokens.verify_resource_access_token(rotated["access_token"], :v1)
+  end
+
+  test "Skill OAuth consent permits catalog reads and skill creation after token rotation", %{
+    conn: conn
+  } do
+    %{client: client, user: user} =
+      resource_principals(:skill_protocol, ~w(skill::read skill::write))
+
+    access =
+      complete_resource_flow(conn, client, user, :skill_protocol, "skill::read skill::write")
+
+    assert {:ok, _} =
+             Auth.Tokens.verify_resource_access_token(access["access_token"], :skill_protocol)
+
+    assert {:error, :invalid_token} =
+             Auth.Tokens.verify_resource_access_token(access["access_token"], :mcp)
+
+    assert conn
+           |> recycle()
+           |> maybe_put_bearer(access["access_token"])
+           |> get("/skill-protocol/v1/catalog")
+           |> json_response(200)
+
+    rotated = refresh_token(conn, client, access["refresh_token"], nil)
+
+    attrs = %{
+      name: "OAuth skill",
+      slug: "oauth-skill",
+      description: "Created through OAuth",
+      content: "Shared content"
+    }
+
+    assert conn
+           |> recycle()
+           |> maybe_put_bearer(rotated["access_token"])
+           |> put_req_header("content-type", "application/json")
+           |> post("/skill-protocol/v1/skills", Formata.JSON.encode!(attrs))
+           |> json_response(201)
+  end
+
   test "endpoint MCP resource completes authorization code + PKCE with its own audience", %{
     conn: conn
   } do
@@ -324,7 +383,6 @@ defmodule Backplane.Api.Auth.ResourceOAuthE2ETest do
         pkce: true
       )
 
-    grant_scopes!(user, scopes)
     %{client: client, user: user}
   end
 
@@ -357,7 +415,7 @@ defmodule Backplane.Api.Auth.ResourceOAuthE2ETest do
       |> get("/oauth/authorize", params)
 
     login_location = redirected_to(authorize_conn, 302)
-    assert URI.parse(login_location).path == "/oauth/login"
+    assert URI.parse(login_location).path == "/login"
 
     login_conn =
       authorize_conn
@@ -367,13 +425,14 @@ defmodule Backplane.Api.Auth.ResourceOAuthE2ETest do
     login_params =
       login_conn
       |> html_response(200)
-      |> form_inputs("#oauth-login-form")
+      |> form_inputs("#login-form")
       |> Map.merge(%{"email" => user.email, "password" => @password})
 
     callback_params =
       login_conn
       |> recycle()
       |> post("/oauth/login", login_params)
+      |> Backplane.Api.ConsentFlow.finish_login()
       |> redirected_to(302)
       |> URI.parse()
       |> Map.get(:query)
@@ -508,22 +567,6 @@ defmodule Backplane.Api.Auth.ResourceOAuthE2ETest do
 
       if name, do: Map.put(params, name, value || ""), else: params
     end)
-  end
-
-  defp grant_scopes!(user, scopes) do
-    Enum.each(scopes, fn scope ->
-      Auth.OAuth.get_scope(scope) ||
-        Auth.OAuth.create_scope(%{name: scope, label: scope, public: true})
-    end)
-
-    role_name = "resource-e2e-#{System.unique_integer([:positive])}"
-    assert {:ok, role} = Auth.RBAC.create_role(%{name: role_name, label: role_name})
-
-    Enum.each(scopes, fn scope ->
-      assert {:ok, _role_scope} = Auth.RBAC.assign_role_scope(role, scope)
-    end)
-
-    assert {:ok, _user_role} = Auth.RBAC.assign_user_role(user, role)
   end
 
   defp restore_env(key, nil), do: Application.delete_env(:backplane, key)

@@ -1,0 +1,27 @@
+<.auth_panel title={@page_title}>
+  <p class="text-sm text-on-surface-variant">
+    {dgettext(
+      "common",
+      "Enter a code from your authenticator app or use one of your recovery codes."
+    )}
+  </p>
+  <.dm_form id="mfa-form" action={~p"/login/mfa"} method="post" class="space-y-5">
+    <input type="hidden" name="login_transaction" value={@token} />
+    <.dm_input
+      id="mfa-code"
+      name="code"
+      type="text"
+      label={dgettext("common", "Verification code")}
+      errors={List.wrap(@error)}
+      autocomplete="one-time-code"
+      autocapitalize="none"
+      spellcheck="false"
+      class="w-full"
+      required
+    />
+    <div class="flex flex-wrap gap-2">
+      <.dm_btn native_submit variant="primary">{dgettext("common", "Verify")}</.dm_btn>
+      <.dm_btn href={~p"/login"} variant="ghost">{dgettext("common", "Start over")}</.dm_btn>
+    </div>
+  </.dm_form>
+</.auth_panel>

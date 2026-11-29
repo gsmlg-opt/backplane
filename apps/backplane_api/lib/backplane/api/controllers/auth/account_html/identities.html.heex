@@ -1,0 +1,38 @@
+<.account_layout page={:identities} title={@page_title} flash={@flash}>
+  <section class="space-y-4">
+    <h2 class="text-xl font-semibold">{dgettext("common", "Linked accounts")}</h2>
+    <p :if={@identities == []} class="text-sm text-on-surface-variant">
+      {dgettext("common", "There are no linked provider accounts.")}
+    </p>
+    <ul class="space-y-3">
+      <li
+        :for={identity <- @identities}
+        class="space-y-3 rounded-xl border border-outline-variant bg-surface-container-low p-4"
+      >
+        <h3 class="break-words font-semibold">{identity.provider.name}</h3>
+        <p class="text-sm text-on-surface-variant">
+          {dgettext("common", "Linked %{date}", date: local_time(identity.inserted_at))}
+        </p>
+        <.revoke_form
+          action={~p"/account/identities/#{identity.id}/unlink"}
+          label={dgettext("common", "Unlink account")}
+          description={
+            dgettext("common", "You will need another sign-in method for this account.")
+          }
+        />
+      </li>
+    </ul>
+    <div :if={@providers != []} class="flex flex-wrap gap-2">
+      <.dm_form
+        :for={provider <- @providers}
+        action={~p"/login/providers/#{provider.slug}"}
+        method="post"
+      >
+        <input type="hidden" name="purpose" value="link" />
+        <.dm_btn native_submit variant="outline">
+          {dgettext("common", "Link %{provider}", provider: provider.name)}
+        </.dm_btn>
+      </.dm_form>
+    </div>
+  </section>
+</.account_layout>

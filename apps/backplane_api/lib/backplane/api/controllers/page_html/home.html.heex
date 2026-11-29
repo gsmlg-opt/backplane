@@ -7,6 +7,7 @@
   >
     <:logo><img class="w-10 h-10 aspect-square" src={~p"/images/backplane-logo.png"} /></:logo>
     <:user_profile>
+      <.account_link signed_in={@signed_in} />
       <div class="hidden items-center gap-2 sm:flex">
         <.dm_badge variant="info" size="sm" soft>{dgettext("common", "Public API")}</.dm_badge>
         <.dm_badge variant="success" size="sm" soft>{dgettext("common", "Docs")}</.dm_badge>
