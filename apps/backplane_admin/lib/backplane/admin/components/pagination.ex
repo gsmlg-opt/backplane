@@ -7,6 +7,7 @@ defmodule Backplane.Admin.Components.Pagination do
   attr(:page, :integer, required: true)
   attr(:pages, :integer, required: true)
   attr(:target, :any, default: nil)
+  attr(:event, :string, default: "page")
 
   def pagination(assigns) do
     ~H"""
@@ -17,7 +18,7 @@ defmodule Backplane.Admin.Components.Pagination do
             type="button"
             class="pagination-prev"
             disabled={@page == 1}
-            phx-click="page"
+            phx-click={@event}
             phx-target={@target}
             phx-value-page={@page - 1}
           >
@@ -36,7 +37,7 @@ defmodule Backplane.Admin.Components.Pagination do
             class="pagination-item"
             aria-current={if page == @page, do: "page"}
             aria-label={dgettext("common", "Page %{page}", page: page)}
-            phx-click="page"
+            phx-click={@event}
             phx-target={@target}
             phx-value-page={page}
           >
@@ -48,7 +49,7 @@ defmodule Backplane.Admin.Components.Pagination do
             type="button"
             class="pagination-next"
             disabled={@page == @pages}
-            phx-click="page"
+            phx-click={@event}
             phx-target={@target}
             phx-value-page={@page + 1}
           >

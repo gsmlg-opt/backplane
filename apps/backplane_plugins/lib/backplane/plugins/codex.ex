@@ -34,19 +34,37 @@ defmodule Backplane.Plugins.Codex do
         ids when is_list(ids) -> Enum.filter(catalog.data, &(&1.plugin_id in ids))
       end
 
+    snapshot_releases(selected, opts)
+  end
+
+  @doc "Build a native marketplace from pinned descriptors and their authorized artifact reader."
+  def snapshot_releases(
+        selected,
+        opts,
+        fetch_artifact \\ &Plugins.artifact(&1.plugin_id, &1.release_id)
+      ) do
     names = Enum.map(selected, & &1.manifest["name"])
 
     if length(names) == length(Enum.uniq(names)) do
-      snapshot_releases(selected, opts)
+      build_snapshot(selected, opts, fetch_artifact)
     else
       {:error, :duplicate_codex_plugin_name}
     end
   end
 
-  defp snapshot_releases(releases, opts) do
-    Enum.reduce_while(releases, {:ok, %{}, [], []}, fn release, {:ok, files, entries, mapping} ->
-      with {:ok, artifact} <- Plugins.artifact(release.plugin_id, release.release_id),
-           {:ok, %{files: package, modes: modes}} <- Archive.unpack_with_metadata(artifact) do
+  defp build_snapshot(releases, opts, fetch_artifact) do
+    max_bytes = Keyword.get(opts, :max_snapshot_bytes, :infinity)
+    max_files = Keyword.get(opts, :max_snapshot_files, :infinity)
+
+    Enum.reduce_while(releases, {:ok, %{}, [], [], 0}, fn release,
+                                                          {:ok, files, entries, mapping, size} ->
+      with {:ok, artifact} <- fetch_artifact.(release),
+           {:ok, %{files: package, modes: modes}} <- Archive.unpack_with_metadata(artifact),
+           size =
+             Enum.reduce(package, size, fn {path, bytes}, n ->
+               n + byte_size(path) + byte_size(bytes)
+             end),
+           true <- size <= max_bytes and map_size(files) + map_size(package) <= max_files do
         # UUID paths preserve independent identities; native Codex names must match manifests.
         path = "plugins/" <> release.plugin_id
         imported = Map.new(package, fn {name, bytes} -> {path <> "/" <> name, bytes} end)
@@ -65,13 +83,14 @@ defmodule Backplane.Plugins.Codex do
           file_modes: modes
         }
 
-        {:cont, {:ok, Map.merge(files, imported), [entry | entries], [report | mapping]}}
+        {:cont, {:ok, Map.merge(files, imported), [entry | entries], [report | mapping], size}}
       else
+        false -> {:halt, {:error, :marketplace_too_large}}
         error -> {:halt, error}
       end
     end)
     |> case do
-      {:ok, files, entries, mapping} ->
+      {:ok, files, entries, mapping, _size} ->
         marketplace = %{
           "name" => Keyword.get(opts, :name, "backplane"),
           "plugins" => Enum.reverse(entries)

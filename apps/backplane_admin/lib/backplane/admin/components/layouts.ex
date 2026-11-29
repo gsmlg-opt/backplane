@@ -18,7 +18,11 @@ defmodule Backplane.Admin.Layouts do
       %{label: dgettext("navigation", "MCP"), path: "/mcp/managed", section: :mcp},
       %{label: dgettext("navigation", "Memory"), path: "/memory", section: :memory},
       %{label: dgettext("navigation", "Skills"), path: "/skills", section: :skill},
-      %{label: dgettext("navigation", "Plugins"), path: "/plugins", section: :plugins},
+      %{
+        label: dgettext("navigation", "Plugins"),
+        path: "/plugins/marketplace",
+        section: :plugins
+      },
       %{label: dgettext("navigation", "Auth"), path: "/auth/overview", section: :auth},
       %{label: dgettext("navigation", "System"), path: "/system/clients", section: :system}
     ]
@@ -183,25 +187,25 @@ defmodule Backplane.Admin.Layouts do
       :plugins ->
         [
           %{
+            label: dgettext("navigation", "Marketplace"),
+            path: "/plugins/marketplace",
+            icon: "storefront-outline"
+          },
+          %{
             label: dgettext("navigation", "Catalog"),
             path: "/plugins",
             match: :exact,
             icon: "puzzle-outline"
           },
           %{
-            label: dgettext("navigation", "Sources"),
-            path: "/plugins/sources",
+            label: dgettext("navigation", "Craft"),
+            path: "/plugins/craft",
+            icon: "hammer-wrench"
+          },
+          %{
+            label: dgettext("navigation", "Upstreams"),
+            path: "/plugins/upstreams",
             icon: "source-repository"
-          },
-          %{
-            label: dgettext("navigation", "Releases"),
-            path: "/plugins/releases",
-            icon: "package-variant"
-          },
-          %{
-            label: dgettext("navigation", "Distribution"),
-            path: "/plugins/distribution",
-            icon: "share-variant"
           }
         ]
 

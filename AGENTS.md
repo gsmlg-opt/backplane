@@ -206,7 +206,7 @@ All operational configuration — upstream MCP servers, LLM providers, credentia
 ### Admin UI Navigation
 
 ```
-Dashboard  |  Llama  |  MCP  |  Memory  |  Skills  |  Auth  |  System
+Dashboard  |  Llama  |  MCP  |  Memory  |  Skills  |  Plugins  |  Auth  |  System
 ```
 
 Key admin routes (see `apps/backplane_admin/lib/backplane/admin/router.ex`):
@@ -220,6 +220,7 @@ Key admin routes (see `apps/backplane_admin/lib/backplane/admin/router.ex`):
 - **System → Monitor** — Plan Usage (`/system/monitor/plans`) and API Usage (`/system/monitor/api-usage`); API Usage supports add/edit/pause/delete with `/system/monitor/api-usage/new` and `/system/monitor/api-usage/:id/edit` patch routes
 - **Auth** (`/auth/overview`) — OAuth providers/clients, RBAC, and authentication audit
 - **Skills** (`/skills`) — Browse, sources, drafts, metadata, and uploads
+- **Plugins** — Marketplace (`/plugins/marketplace`) is the first menu and edits the preconfigured `backplane` marketplace. Catalog (`/plugins`) controls plugin availability and opens version details. Craft's Add page (`/plugins/craft/new`) combines local skills and MCP endpoints into a plugin. Upstreams (`/plugins/upstreams`) synchronizes entire external sources.
 - **Memory** (`/memory`) — Overview, records, events, sessions, and config
 - **Logs** (`/system/logs`) — LLM/MCP access records, audit trails, Styx job history; `/system/logs/sinks` shows Observability v2 writer/buffer health
 - **Settings** (`/system/credentials`) — System settings editor, credentials vault, managed service toggles

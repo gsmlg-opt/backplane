@@ -127,6 +127,42 @@ defmodule Backplane.Plugins.SyncTest do
     assert {:ok, _} = Plugins.artifact(release.plugin_id, release.id)
   end
 
+  test "Cursor marketplace discovery imports native plugins and honors explicit index paths", %{
+    directory: directory
+  } do
+    manifest = Formata.JSON.encode!(%{"name" => "native-cursor", "skills" => "./skills"})
+    File.mkdir_p!(Path.join(directory, "plugins/native/.cursor-plugin"))
+    File.write!(Path.join(directory, "plugins/native/.cursor-plugin/plugin.json"), manifest)
+    File.mkdir_p!(Path.join(directory, ".cursor-plugin"))
+
+    marketplace =
+      Formata.JSON.encode!(%{
+        "name" => "cursor-fixture",
+        "plugins" => [%{"name" => "native-cursor", "source" => "./plugins/native"}]
+      })
+
+    File.write!(Path.join(directory, ".cursor-plugin/marketplace.json"), marketplace)
+    File.write!(Path.join(directory, "custom-marketplace.json"), marketplace)
+    commit!(directory)
+
+    for path <- ["", "custom-marketplace.json"] do
+      {:ok, source} =
+        Plugins.create_source(%{
+          name: "cursor-source",
+          url: directory,
+          kind: "marketplace",
+          path: path
+        })
+
+      assert {:ok, %{releases: [release], diagnostics: []}} =
+               Plugins.sync_source(source.id, allow_local: true)
+
+      assert {:ok, files} = Archive.unpack(release.artifact)
+      assert files[".cursor-plugin/plugin.json"] == manifest
+      assert Formata.JSON.decode!(files["plugin.json"])["name"] == "native-cursor"
+    end
+  end
+
   test "Git marketplace publishing writes only an explicitly selected local fixture repository",
        %{directory: directory} do
     File.write!(Path.join(directory, "README.md"), "Fixture remains available")
@@ -183,11 +219,20 @@ defmodule Backplane.Plugins.SyncTest do
     {:ok, paused} =
       Plugins.create_source(%{name: "paused", url: "invalid-source", enabled: false})
 
+    {:ok, marketplace} =
+      Plugins.create_source(%{
+        name: "scheduled market",
+        url: "invalid-source",
+        kind: "marketplace"
+      })
+
     scheduler = start_supervised!(Backplane.Plugins.Scheduler)
     send(scheduler, :tick)
     assert eventually(fn -> Plugins.get_source(active.id).status == "failed" end)
     assert Plugins.get_source(active.id).last_attempt_at
     assert Plugins.get_source(paused.id).last_attempt_at == nil
+    assert eventually(fn -> Plugins.get_source(marketplace.id).status == "failed" end)
+    assert Plugins.get_source(marketplace.id).last_attempt_at
   end
 
   test "malformed marketplace entries keep valid imports and safe persistent diagnostics", %{

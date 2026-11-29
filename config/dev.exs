@@ -36,6 +36,7 @@ web_reloadable_apps = [
   :backplane_mcp_protocol,
   :backplane_memory,
   :backplane_monitor,
+  :backplane_plugins,
   :backplane_skills,
   :backplane_system,
   :backplane_telemetry,

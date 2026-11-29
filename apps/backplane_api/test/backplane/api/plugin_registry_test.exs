@@ -133,6 +133,31 @@ defmodule Backplane.Api.PluginRegistryTest do
     assert reported["actual_enabled"]
   end
 
+  test "marketplace sources expose a single synchronization operation", %{conn: conn} do
+    base = "/plugin-protocol/v1/sources"
+
+    source =
+      conn
+      |> post(base, %{name: "test", kind: "marketplace", url: "invalid"})
+      |> json_response(201)
+
+    assert source["kind"] == "marketplace"
+    refute Map.has_key?(source, "selected_plugins")
+    refute Map.has_key?(source, "credential_name")
+    path = base <> "/" <> source["id"]
+
+    assert conn |> recycle() |> post(path <> "/sync", %{}) |> json_response(422) ==
+             %{"error" => %{"code" => "source_sync_failed"}}
+
+    assert conn |> recycle() |> post(path <> "/discover", %{}) |> response(404)
+    assert conn |> recycle() |> put(path <> "/selection", %{keys: []}) |> response(404)
+
+    assert conn
+           |> recycle()
+           |> post(base <> "/" <> Ecto.UUID.generate() <> "/sync", %{})
+           |> response(404)
+  end
+
   test "malformed requests and modified client downloads fail without publishing", %{conn: conn} do
     assert conn |> get("/plugin-protocol/v1/resolve?plugin_id[]=bad") |> response(400)
 

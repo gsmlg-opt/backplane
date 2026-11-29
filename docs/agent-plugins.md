@@ -1,6 +1,61 @@
 # Agent Plugins：发布、同步、安装与会话执行
 
-实现评审，最后检查于 2026-10-23。对应已批准设计 Agent Note
+## 在 Backplane 发布自己的插件市场
+
+**Plugins → Marketplace**（`/plugins/marketplace`）是 Plugins 的第一个菜单。打开后可配置本实例向 agent 提供的插件和版本。
+
+1. 本实例已内置名为 `backplane` 的市场。点击 **Configure marketplace** 进入独立配置页（`/plugins/marketplace/backplane/edit`），可直接编辑当前已发布的插件选择。
+2. 表格列出 Catalog 的全部插件，每页 25 项。可以逐行勾选，也可以用 **Plugin** 表头复选框跨页全选或清空所有具备版本的插件。翻页保留勾选项和版本选择。新勾选项默认使用最近创建的版本，编辑时保留市场原来固定的版本。来自不同来源的同名插件在同一个市场中只能选一个。
+3. 点击 **Publish changes** 后，agent 即可从该市场获取已勾选且在 Catalog 启用的插件。取消勾选并保存可移除单项，清空勾选可发布空市场。**Cancel** 返回市场首页并丢弃未保存的修改。
+4. 将对应的市场端点配置给 agent。上游同步或全局 channel 更新后，市场仍提供这里固定的版本。要升级，回到配置页选择新版本并保存。
+
+市场的 catalog 和 resolve 返回所选版本的 `release_id` 和该市场的 `artifact_url`。`published_at` 表示全局发布时间，只在本市场发布的候选版本在此字段返回 `null`。
+
+## 管理插件和版本
+
+在 **Plugins → Catalog**（`/plugins`）可以看到本地创建和上游同步的插件，每页 25 项。**Plugin** 列显示插件名，**Source** 列显示上游来源名或本地发布者。逐行勾选，或用表头复选框选中或清空当前页。翻页保留已勾选的插件。点击 **Enable selected** 或 **Disable selected**，即可批量启用或停用各页已勾选的插件。停用后，全局 registry 和各市场停止提供该插件。记录、版本和市场选择仍然保留，重新启用后按原有 channel 或市场选择恢复分发。
+
+点击插件名进入详情。**Version history** 列出候选和已发布版本，展开 **Source and package validation** 可查看源 commit、制品摘要及验证结果。展开 **Manage global channels**，选择插件版本与 channel 名称，可发布到 `stable` 或其他全局 channel，选择较早版本可回滚。
+
+## 创建本地插件
+
+在 **Plugins → Craft**（`/plugins/craft`）点击 **Add** 进入独立创建页（`/plugins/craft/new`）。按名称勾选所需的 Skill，可多选；每个新选的 Skill 都固定到其当前 revision。可按需加入主 MCP Hub 或已启用的命名 MCP 端点，也可直接导入完整的插件归档。新插件自动使用本地发布者 `local`。需要限定工具前缀时，先在 **System → Endpoints** 配置命名端点。高级配置支持自定义 manifest 和 MCP JSON，托管 MCP 地址使用公共 API origin，认证信息由客户端提供。
+
+点击已有本地插件的 **New version** 进入 `/plugins/craft/:id/versions/new`。表单读取当时最新版本的包和 MCP 配置，保留原先勾选的 Skill 及其固定 revision。保存后基于打开表单时的 release 生成同一插件的新候选版本。要让 agent 获取新版本，在对应 Marketplace 重新选定并发布，或在 Catalog 详情更新全局 channel。
+
+## 将市场配置给 agent
+
+假设 Backplane 的公共 API 为 `https://backplane.example`，各客户端的接入方式如下。
+
+| 客户端 | 地址 | 添加方式 |
+| --- | --- | --- |
+| Codex | `https://backplane.example/marketplaces/backplane/codex.git` | `codex plugin marketplace add "$MARKETPLACE_URL"`，再执行 `codex plugin add <插件名>@backplane`。市场变更后运行 `codex plugin marketplace upgrade backplane`。 |
+| Cursor | `https://backplane.example/marketplaces/backplane/cursor.git` | 克隆后将所需插件目录放入 `~/.cursor/plugins/local/` 并重新加载。团队市场可将该仓库镜像至 Cursor 支持的 Git 托管平台，再使用 Import from Repo。 |
+| Sigma | `https://backplane.example/marketplaces/backplane/sigma` | 在 **Settings → Plugins** 保存市场地址，在市场列表中选择插件并安装。 |
+| Synapsis | `https://backplane.example/marketplaces/backplane/synapsis` | 在 **Settings → Plugins** 保存市场地址，选择并安装需要的插件。 |
+
+这些地址沿用 Plugin Protocol 的读取策略。启用鉴权时，使用具备 `plugin::read` 的 bearer。Codex 和 Git 可通过临时环境变量向指定仓库发送凭证。先将完整 Git 仓库 URL 赋给 `MARKETPLACE_URL`，从自己的凭证管理器载入 `BACKPLANE_TOKEN`，再在同一子 shell 中运行添加或升级命令。
+
+```sh
+(
+  export GIT_CONFIG_COUNT=1
+  export GIT_CONFIG_KEY_0="http.${MARKETPLACE_URL}.extraHeader"
+  export GIT_CONFIG_VALUE_0="Authorization: Bearer ${BACKPLANE_TOKEN}"
+  codex plugin marketplace add "$MARKETPLACE_URL"
+)
+```
+
+## 从外部市场导入插件
+
+在 **Plugins → Upstreams**（`/plugins/upstreams`）选择内置的 **OpenAI Plugins** 或 **Cursor Plugins**，点击 **Sync all plugins**。Backplane 会添加或复用该来源，并同步索引中的全部插件。调研时的 OpenAI 索引包含 Superpowers、Figma、Notion、Linear 等 65 项，Cursor 索引包含 Playwright 等 160 项。实际同步以配置的 ref 为准。[OpenAI 索引快照](https://github.com/openai/plugins/blob/981b02c0c44058b595f3b4180002c3ae3c806d40/.agents/plugins/marketplace.json) · [Cursor 索引快照](https://github.com/cursor/plugins/blob/4d5593ed7f5d978ab643800443aad3d8c131d289/.cursor-plugin/marketplace.json)
+
+自定义市场使用 **Add upstream**，填写 GitHub 仓库、ref 和可选索引路径。首次保存市场来源即开始同步。来源也可以是独立插件仓库或仓库中的插件目录。导入默认产生候选版本；开启来源的自动发布后，有效版本会发布到默认 channel。手动和定时同步都会读取最新索引、尝试导入所有条目，包括上游新增的插件。单个包失败时，其他有效包继续导入，诊断显示在来源列表。要控制具体 agent 可获取哪些插件，在 Marketplace 配置表中选择。
+
+标准包保留原始文件。导入原生 Codex/Cursor 包时，Backplane 从隐藏的 native manifest 添加标准根 manifest，支持默认 `skills/` 布局。远端 MCP 的 OAuth 发现参数保留在原生配置，使用 portable 配置的宿主负责鉴权。遇到 Cursor 的无 schema 根 `mcp.json` 时，Backplane 把原始字节保存在 `.backplane/native/mcp.json`，并在根目录生成标准配置。该保留路径已占用、存在未知 schema 或自定义 skill 根目录时，导入会返回诊断。[Cursor 团队市场文档](https://cursor.com/docs/plugins#add-a-team-marketplace)
+
+## 初版实现评审
+
+以下记录对应 2026-10-23 的初版和已批准设计 Agent Note
 `22fadaea-6cfe-461f-8721-3c6b446bccb2`。
 代码最初开发于 `codex/agent-plugins`，基于 `e8317e799b8c7bceb8831b6300a95bddd368d919`，
 集成时纳入 `main@512066a9` 的 `1.10.32` 基线。本文描述仓库实现；尚未发布 Hex 包或部署服务。
@@ -39,7 +94,7 @@ flowchart LR
 | `backplane_agent_runtime` | `Plugins.Session`、run 专属工具目录、skill 资源接口、MCP 连接和关闭 |
 | `backplane_host_agent` | `AgentPlugins` 的缓存、staging、升级、回滚、启用选择、状态上报和本地 Codex 导出 |
 | `backplane_system` | 共享 Repo、vault 和迁移 `20261023000000_create_plugin_registry.exs` |
-| `backplane_api` / `backplane_admin` | 公共分发/管理 API；`/plugins`、`/plugins/sources`、`/plugins/releases`、`/plugins/distribution` |
+| `backplane_api` / `backplane_admin` | 公共分发与管理 API，以及 Marketplace、Catalog 和插件详情、Craft、Upstreams 管理页面 |
 
 新增 `plugin_sources`、`plugins`、`plugin_releases`、`plugin_channels` 和
 `plugin_installations` 表。完整压缩制品保存在 release 的数据库字段中，使用现有备份边界；
@@ -59,7 +114,7 @@ schemas 随协议包提供，加载不下载 schema。缺少版本或非 SemVer 
 manifest 致命错误拒绝插件，未知字段产生警告。无效 skill 只跳过该 skill；
 无效 MCP 顶层只禁用 MCP，无效单个 server 只跳过该 server。
 扩展原样保留；共享 Runtime 先提供 portable skills/MCP，对未支持的扩展提供诊断。
-发布页面分开展示规范校验、客户端支持表和消费端组件报告；支持 shared Runtime
+Catalog 的插件详情分开展示规范校验、客户端支持表和消费端组件报告；支持 shared Runtime
 不代表 Sigma/Synapsis 已接入，Codex 专有扩展交由 native client 解释。
 
 归档拒绝路径穿越、绝对路径、重复条目、符号链接和非普通文件，并限制条目数、深度和大小。
@@ -76,10 +131,7 @@ manifest 越界拒绝插件，skill/MCP 越界仅影响对应组件，其他资�
 `publish_release/2` 发布确定 release 并选择 channel。重复内容可复用既有记录，已发布制品
 不随上游 branch、skill 或 channel 变化。选择旧 release 即可回退 channel。
 
-Git 来源先解析 ref 为 commit，再从该 commit 读取文件。根目录、子目录和 marketplace
-使用相同导入流程。marketplace 的远端条目分别固定自己的 commit；provenance 同时记录
-catalog commit 和插件来源。每个无效条目留下安全、按索引定位的诊断，其他有效条目继续导入。
-整个同步失败时保留上次发布内容和失败记录。删除来源不卸载消费端插件。
+Git 来源先把 ref 解析为 commit。同步市场时，从该 commit 读取索引和索引引用的本地目录，跨仓库条目各自固定 commit。每个版本的 provenance 同时记录市场 commit 和插件仓库。一个条目导入失败时会按索引位置记录诊断，其他有效条目继续导入。来源重新同步会保留已有版本；从上游索引移除插件也不会删除已导入的版本。已有来源升级后会在下次同步时读取整个市场。
 
 `Scheduler` 每 30 秒检查到期来源，每个来源配置自己的间隔，最短 60 秒；停用来源不参与定时同步。
 手动同步仍可使用。GitHub HTTPS 来源可引用 vault 凭证；Git 命令关闭交互认证和 hooks，
@@ -93,13 +145,13 @@ catalog commit 和插件来源。每个无效条目留下安全、按索引定�
 
 | API | 所需 scope | 行为 |
 | --- | --- | --- |
-| `GET /catalog`、`GET /resolve?plugin_id=...` | `plugin::read` | channel 默认 `stable`；resolve 可指定 `release_id` |
-| `GET /artifacts/:digest` | `plugin::read` | 仅已发布制品；gzip、ETag/304 和 digest 校验 |
+| `GET /catalog`、`GET /resolve?plugin_id=...` | `plugin::read` | 仅返回已启用的插件。channel 默认 `stable`，resolve 可指定已发布的 `release_id` |
+| `GET /artifacts/:digest` | `plugin::read` | 已启用插件的已发布制品，支持 gzip、ETag/304 和 digest 校验 |
 | `GET /installations` | `plugin::read` | 已认证消费端只能读 `client:<client_id>` 的目标记录 |
 | `POST /installations/:id/report` | `plugin::install` | 同一目标限制；实际上报与 desired 分开 |
 | `GET /plugins`、`GET /plugins/:id/releases` | `plugin::manage` | 管理目录和候选/历史版本 |
 | `POST /releases`、`POST /compose`、`POST /releases/:id/publish` | `plugin::manage` | 上传、组合与发布 |
-| `GET/POST /sources`、`PATCH/DELETE /sources/:id`、`POST /sources/:id/sync` | `plugin::manage` | 来源管理 |
+| `GET/POST /sources`、`PATCH/DELETE /sources/:id`、`POST /sources/:id/sync` | `plugin::manage` | 来源管理与全量同步，sync 返回导入的 release 和诊断 |
 | `POST /installations` | `plugin::manage` | 设置 target、plugin_id、release_id 和 enabled |
 
 上传字段为 `archive_base64`，可选 `publisher`、`identity`。
@@ -221,12 +273,10 @@ marker 资源和 MCP。真实 Codex CLI/app-server 在隔离配置/缓存下安�
 新会话发现 skill、连接 MCP、工具调用分别返回两个 marker。生成的 Git marketplace 也经
 本地 Git HTTP fixture 克隆、安装并调用 MCP；这验证 Git 通道格式，不代表远端 GitHub 写入。
 
-管理页在独立测试端口 4421、数据库 sandbox 事务和本 worktree 资产下进行浏览器检查，
-验证 LiveView 已连接、渠道回退、来源/分发页面、桌面/窄屏布局和 console。
+这份初版验收使用独立测试端口 4421 和数据库 sandbox，覆盖当时的渠道回退、来源与分发页面及桌面和窄屏布局。当前操作入口见本文开头的四个管理菜单。
 测试数据不代表生产安装状态。
 
-明确限制：GitHub 真正的远端凭证/推送未执行；完整 Git tree 中的 symlink/submodule 当前会导致
-来源快照拒绝，包含无关目录的此类条目也一样。自动源同步尚无远端生产运行证明。
+明确限制：GitHub 真正的远端凭证/推送未执行；所选插件目录中的 symlink/submodule 会使该包导入失败。自动源同步尚无远端生产运行证明。
 Gitea 的实际认证未验收；Git 子进程尚无独立的硬性超时，停滞的网络命令可能占用同步任务与数据库连接。
-尚未发布/部署，也未接入 Sigma/Synapsis 产品；独立 Host Agent 的现有 WebSocket 同步循环不会
+初版验收没有覆盖发布、部署或 Sigma/Synapsis 接入；后续消费端兼容情况见本文开头的配置表。初版独立 Host Agent 的 WebSocket 同步循环不会
 自动调用新安装 API。未运行全仓库测试、全仓库 Dialyzer 或发布 CI。

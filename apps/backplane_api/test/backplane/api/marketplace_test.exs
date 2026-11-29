@@ -1,0 +1,211 @@
+defmodule Backplane.Api.MarketplaceTest do
+  use Backplane.Api.ConnCase, async: false
+  alias Backplane.{Clients, Plugins}
+  alias Backplane.Plugins.Marketplaces
+  alias Backplane.PluginProtocol.{Archive, Manifest}
+
+  defp candidate(name, contents, attrs \\ %{}) do
+    files = %{
+      "plugin.json" => Formata.JSON.encode!(%{"$schema" => Manifest.schema(), "name" => name}),
+      "assets/example" => contents
+    }
+
+    {:ok, release} = Plugins.import_files(files, attrs)
+    release
+  end
+
+  defp publish(release) do
+    {:ok, release} = Plugins.publish_release(release.id)
+    release
+  end
+
+  test "the built-in backplane marketplace serves all four agents before any configuration", %{
+    conn: conn
+  } do
+    market = Marketplaces.backplane!()
+    assert market.release_ids == []
+    assert {:error, :built_in} = Marketplaces.delete(market)
+
+    for agent <- ~w(sigma synapsis) do
+      assert conn
+             |> get("/marketplaces/backplane/#{agent}/plugin-protocol/v1/catalog")
+             |> json_response(200) ==
+               %{"data" => [], "next_cursor" => nil}
+    end
+
+    for agent <- ~w(codex cursor) do
+      assert <<"001e# service=git-upload-pack\n0000", _::binary>> =
+               conn
+               |> get("/marketplaces/backplane/#{agent}.git/info/refs?service=git-upload-pack")
+               |> response(200)
+    end
+  end
+
+  test "marketplace pins immediately distribute candidates while global stable stays independent",
+       %{
+         conn: conn
+       } do
+    stable = candidate("tools", "global stable") |> publish()
+    chosen = candidate("tools", "selected candidate")
+    hidden = candidate("private", "other market only")
+    {:ok, market} = Marketplaces.create(%{slug: "team", release_ids: [chosen.id]})
+    {:ok, _} = Marketplaces.create(%{slug: "other", release_ids: [hidden.id]})
+
+    for agent <- ["sigma", "synapsis"] do
+      base = "/marketplaces/team/#{agent}/plugin-protocol/v1"
+
+      assert %{"data" => [descriptor], "next_cursor" => nil} =
+               conn |> get(base <> "/catalog") |> json_response(200)
+
+      assert descriptor["release_id"] == chosen.id
+      assert %{"published_at" => nil} = descriptor
+      assert descriptor["artifact_url"] == base <> "/artifacts/" <> chosen.artifact_digest
+
+      assert conn
+             |> get(base <> "/resolve", %{plugin_id: chosen.plugin_id, release_id: chosen.id})
+             |> json_response(200) == descriptor
+
+      assert conn |> get(base <> "/resolve", %{plugin_id: chosen.plugin_id}) |> json_response(200) ==
+               descriptor
+
+      bytes = conn |> get(descriptor["artifact_url"]) |> response(200)
+      assert Archive.digest(bytes) == chosen.artifact_digest
+      assert {:ok, %{"assets/example" => "selected candidate"}} = Archive.unpack(bytes)
+
+      assert conn
+             |> put_req_header("if-none-match", ~s("#{chosen.artifact_digest}"))
+             |> get(descriptor["artifact_url"])
+             |> response(304)
+
+      for denied <- [stable, hidden] do
+        assert conn
+               |> get(base <> "/resolve", %{plugin_id: denied.plugin_id, release_id: denied.id})
+               |> response(404)
+
+        assert conn |> get(base <> "/artifacts/" <> denied.artifact_digest) |> response(404)
+      end
+
+      assert conn
+             |> get(
+               "/marketplaces/other/#{agent}/plugin-protocol/v1/artifacts/" <>
+                 chosen.artifact_digest
+             )
+             |> response(404)
+    end
+
+    global = "/plugin-protocol/v1"
+    assert %{"data" => [global_release]} = conn |> get(global <> "/catalog") |> json_response(200)
+    assert global_release["release_id"] == stable.id
+
+    assert conn
+           |> get(global <> "/resolve", %{plugin_id: chosen.plugin_id, release_id: chosen.id})
+           |> response(404)
+
+    assert conn |> get(global <> "/artifacts/" <> chosen.artifact_digest) |> response(404)
+    assert conn |> get(global <> "/artifacts/" <> stable.artifact_digest) |> response(200)
+    refute Plugins.get_release(chosen.id).published_at
+
+    assert {:ok, replaced} = Marketplaces.update(market, %{release_ids: [stable.id]})
+
+    for agent <- ["sigma", "synapsis"] do
+      base = "/marketplaces/team/#{agent}/plugin-protocol/v1"
+      assert conn |> get(base <> "/artifacts/" <> stable.artifact_digest) |> response(200)
+
+      assert conn
+             |> put_req_header("if-none-match", ~s("#{chosen.artifact_digest}"))
+             |> get(base <> "/artifacts/" <> chosen.artifact_digest)
+             |> response(404)
+    end
+
+    assert {:ok, _} = Marketplaces.update(replaced, %{release_ids: []})
+
+    assert conn
+           |> get("/marketplaces/team/sigma/plugin-protocol/v1/catalog")
+           |> json_response(200) == %{"data" => [], "next_cursor" => nil}
+
+    assert conn
+           |> get(
+             "/marketplaces/team/sigma/plugin-protocol/v1/artifacts/" <> stable.artifact_digest
+           )
+           |> response(404)
+
+    assert {:ok, _} = Marketplaces.delete(market)
+    assert conn |> get("/marketplaces/team/sigma/plugin-protocol/v1/catalog") |> response(404)
+  end
+
+  test "invalid selections and duplicate native plugin names leave the previous marketplace intact" do
+    one = candidate("tools", "one") |> publish()
+    other_version = candidate("tools", "two") |> publish()
+    conflicting = candidate("tools", "from another publisher", %{publisher: "other"}) |> publish()
+    {:ok, market} = Marketplaces.create(%{slug: "team", release_ids: [one.id]})
+
+    for ids <- [
+          [one.id, other_version.id],
+          [one.id, conflicting.id],
+          [one.id, one.id],
+          ["bad-id"]
+        ] do
+      assert {:error, %Ecto.Changeset{}} = Marketplaces.update(market, %{release_ids: ids})
+      assert {:ok, [%{release_id: selected}]} = Marketplaces.catalog("team")
+      assert selected == one.id
+    end
+
+    assert {:error, %Ecto.Changeset{}} = Marketplaces.create(%{slug: "team"})
+    assert {:error, %Ecto.Changeset{}} = Marketplaces.create(%{slug: "not a slug"})
+
+    assert {:ok, edited} =
+             Marketplaces.update(market, %{slug: "rename", release_ids: [other_version.id]})
+
+    assert edited.slug == "team"
+    assert [%{slug: "backplane", release_ids: []}, %{slug: "team"} = listed] = Marketplaces.list()
+    assert listed.release_ids == [other_version.id]
+  end
+
+  test "Git reads and registry downloads use plugin read authorization", %{conn: conn} do
+    item = candidate("tools", "readable market candidate")
+    {:ok, _} = Marketplaces.create(%{slug: "team", release_ids: [item.id]})
+    {:ok, _, token} = Clients.issue_client(%{name: "reader", scopes: ["plugin::read"]})
+    {:ok, _, other} = Clients.issue_client(%{name: "other", scopes: ["skill::read"]})
+    reader = put_req_header(conn, "authorization", "Bearer " <> token)
+    other = put_req_header(conn, "authorization", "Bearer " <> other)
+
+    for agent <- ["codex.git", "cursor.git"] do
+      base = "/marketplaces/team/" <> agent
+      refs = base <> "/info/refs?service=git-upload-pack"
+      assert conn |> get(refs) |> response(401)
+      assert other |> get(refs) |> response(403)
+
+      adv =
+        reader
+        |> put_req_header("accept", "application/x-git-upload-pack-advertisement")
+        |> get(refs)
+
+      assert get_resp_header(adv, "content-type") == [
+               "application/x-git-upload-pack-advertisement"
+             ]
+
+      assert <<"001e# service=git-upload-pack\n0000", _::binary>> = response(adv, 200)
+      [_, head] = Regex.run(~r/([0-9a-f]{40}) HEAD/, adv.resp_body)
+      request = "0032want " <> head <> "\n00000009done\n"
+
+      assert <<"0008NAK\nPACK", _::binary>> =
+               reader
+               |> put_req_header("content-type", "application/x-git-upload-pack-request")
+               |> post(base <> "/git-upload-pack", request)
+               |> response(200)
+
+      assert reader |> get(base <> "/info/refs?service=git-receive-pack") |> response(404)
+    end
+
+    for path <- [
+          "catalog",
+          "resolve?plugin_id=" <> item.plugin_id,
+          "artifacts/" <> item.artifact_digest
+        ] do
+      url = "/marketplaces/team/sigma/plugin-protocol/v1/" <> path
+      assert conn |> get(url) |> response(401)
+      assert other |> get(url) |> response(403)
+      assert reader |> get(url) |> response(200)
+    end
+  end
+end

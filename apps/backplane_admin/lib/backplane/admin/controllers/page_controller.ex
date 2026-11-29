@@ -11,6 +11,8 @@ defmodule Backplane.Admin.PageController do
 
   def legacy_embedding(conn, _params), do: redirect(conn, to: ~p"/llama/embedding")
   def legacy_audio(conn, _params), do: redirect(conn, to: ~p"/llama/audio")
+  def legacy_plugin_sources(conn, _params), do: redirect(conn, to: ~p"/plugins/upstreams")
+  def legacy_plugin_releases(conn, _params), do: redirect(conn, to: ~p"/plugins")
 
   def legacy_openai(conn, %{"kind" => kind})
       when kind in ~w(decisions images speech transcription realtime) do

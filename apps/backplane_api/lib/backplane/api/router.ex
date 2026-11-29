@@ -61,7 +61,9 @@ defmodule Backplane.Api.Router do
 
   pipeline :plugin_api do
     plug(:accepts, ["json", "gz"])
+  end
 
+  pipeline :plugin_auth do
     plug(Backplane.Auth.ResourceAuthPlug,
       resource: :mcp,
       required_scope: {Backplane.Api.PluginAuthorization, :required_scope, []}
@@ -71,7 +73,7 @@ defmodule Backplane.Api.Router do
   end
 
   scope "/plugin-protocol/v1", Backplane.Api do
-    pipe_through(:plugin_api)
+    pipe_through([:plugin_api, :plugin_auth])
     get("/catalog", PluginController, :catalog)
     get("/resolve", PluginController, :resolve)
     get("/artifacts/:digest", PluginController, :artifact)
@@ -88,6 +90,15 @@ defmodule Backplane.Api.Router do
     get("/installations", PluginController, :installations)
     post("/installations", PluginController, :set_desired)
     post("/installations/:id/report", PluginController, :report)
+  end
+
+  scope "/marketplaces/:slug/:client", Backplane.Api do
+    pipe_through(:plugin_auth)
+    get("/info/refs", MarketplaceController, :advertise)
+    post("/git-upload-pack", MarketplaceController, :upload)
+    get("/plugin-protocol/v1/catalog", MarketplaceController, :catalog)
+    get("/plugin-protocol/v1/resolve", MarketplaceController, :resolve)
+    get("/plugin-protocol/v1/artifacts/:digest", MarketplaceController, :artifact)
   end
 
   scope "/", Backplane.Api do

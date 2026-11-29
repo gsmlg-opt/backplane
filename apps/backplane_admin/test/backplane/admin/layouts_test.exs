@@ -32,6 +32,34 @@ defmodule Backplane.Admin.LayoutsTest do
     assert Enum.map(links.items, & &1.to) == ["/dashboard/usage/plans", "/dashboard/usage/api"]
   end
 
+  test "Plugins opens Marketplace first and offers Catalog, Craft and Upstreams" do
+    assert %{path: "/plugins/marketplace"} =
+             Enum.find(Layouts.top_nav_items(), &(&1.section == :plugins))
+
+    assert Enum.map(Layouts.left_nav_items("/plugins/marketplace"), &{&1.label, &1.path}) == [
+             {"Marketplace", "/plugins/marketplace"},
+             {"Catalog", "/plugins"},
+             {"Craft", "/plugins/craft"},
+             {"Upstreams", "/plugins/upstreams"}
+           ]
+  end
+
+  test "legacy plugin sources redirects to Upstreams" do
+    conn = Plug.Test.conn(:get, "/plugins/sources") |> Backplane.Admin.Endpoint.call([])
+    assert Phoenix.ConnTest.redirected_to(conn) == "/plugins/upstreams"
+  end
+
+  test "legacy plugin releases redirects to Catalog" do
+    conn = Plug.Test.conn(:get, "/plugins/releases") |> Backplane.Admin.Endpoint.call([])
+    assert Phoenix.ConnTest.redirected_to(conn) == "/plugins"
+  end
+
+  test "the removed Distribution URL returns not found" do
+    Phoenix.ConnTest.assert_error_sent(404, fn ->
+      Plug.Test.conn(:get, "/plugins/distribution") |> Backplane.Admin.Endpoint.call([])
+    end)
+  end
+
   test "active navigation follows nested routes across all sections" do
     for {path, expected_id} <- [
           {"/dashboard/overview", "dashboard-overview"},
@@ -42,8 +70,9 @@ defmodule Backplane.Admin.LayoutsTest do
           {"/mcp/upstreams/new", "mcp-upstreams"},
           {"/memory/sessions/example", "memory-sessions"},
           {"/skills/browse/example", "skills-browse"},
-          {"/plugins/sources", "plugins-sources"},
-          {"/plugins/distribution", "plugins-distribution"},
+          {"/plugins/marketplace", "plugins-marketplace"},
+          {"/plugins/upstreams", "plugins-upstreams"},
+          {"/plugins/craft", "plugins-craft"},
           {"/auth/oauth/clients/example/edit", "auth-oauth-clients"},
           {"/system/credentials/new", "system-credentials"}
         ] do

@@ -9,7 +9,7 @@ defmodule Backplane.Api.PluginController do
         data:
           Enum.map(
             Plugins.list_plugins(),
-            &Map.take(&1, ~w(id identity publisher name source_id)a)
+            &Map.take(&1, ~w(id identity publisher name source_id enabled)a)
           )
       })
 
@@ -44,30 +44,29 @@ defmodule Backplane.Api.PluginController do
 
   def artifact(conn, %{"digest" => digest}) do
     if Regex.match?(~r/\A[0-9a-f]{64}\z/, digest) do
-      case Plugins.artifact_by_digest(digest) do
-        {:ok, bytes} ->
-          etag = ~s("#{digest}")
-          conn = conn |> put_resp_header("etag", etag)
-
-          if etag in get_req_header(conn, "if-none-match") do
-            send_resp(conn, 304, "")
-          else
-            conn
-            |> put_resp_content_type("application/gzip")
-            |> put_resp_header("content-length", to_string(byte_size(bytes)))
-            |> send_resp(200, bytes)
-          end
-
-        {:error, :not_found} ->
-          error(conn, 404, "not_found")
-
-        {:error, _} ->
-          error(conn, 409, "integrity_mismatch")
-      end
+      artifact_response(conn, digest, Plugins.artifact_by_digest(digest))
     else
       error(conn, 400, "invalid_digest")
     end
   end
+
+  @doc false
+  def artifact_response(conn, digest, {:ok, bytes}) do
+    etag = ~s("#{digest}")
+    conn = put_resp_header(conn, "etag", etag)
+
+    if etag in get_req_header(conn, "if-none-match") do
+      send_resp(conn, 304, "")
+    else
+      conn
+      |> put_resp_content_type("application/gzip")
+      |> put_resp_header("content-length", to_string(byte_size(bytes)))
+      |> send_resp(200, bytes)
+    end
+  end
+
+  def artifact_response(conn, _digest, {:error, :not_found}), do: error(conn, 404, "not_found")
+  def artifact_response(conn, _digest, {:error, _}), do: error(conn, 409, "integrity_mismatch")
 
   def import(conn, %{"archive_base64" => encoded} = params) when is_binary(encoded) do
     with true <- byte_size(encoded) <= 90_000_000,
@@ -155,18 +154,23 @@ defmodule Backplane.Api.PluginController do
     end
   end
 
-  def sync_source(conn, %{"id" => id}) do
-    case Plugins.sync_source(id) do
+  def sync_source(conn, %{"id" => id}), do: source_result(conn, Plugins.sync_source(id))
+
+  defp source_result(conn, outcome) do
+    case outcome do
       {:ok, result} ->
         json(conn, %{
           data: Enum.map(result.releases, &release_json/1),
           diagnostics: result.diagnostics
         })
 
-      _ ->
-        error(conn, 422, "source_sync_failed")
+      {:error, reason} ->
+        source_error(conn, reason)
     end
   end
+
+  defp source_error(conn, :not_found), do: error(conn, 404, "not_found")
+  defp source_error(conn, _reason), do: error(conn, 422, "source_sync_failed")
 
   def installations(conn, _params) do
     opts =

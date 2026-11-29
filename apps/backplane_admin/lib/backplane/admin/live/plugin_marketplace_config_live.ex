@@ -1,0 +1,175 @@
+defmodule Backplane.Admin.PluginMarketplaceConfigLive do
+  @moduledoc "Select local plugin versions for one Backplane marketplace."
+  use Backplane.Admin, :live_view
+  import Backplane.Admin.Components.Pagination, only: [pagination: 1]
+
+  alias Backplane.Admin.PluginTablePage
+  alias Backplane.Plugins
+  alias Backplane.Plugins.Marketplaces
+
+  @impl true
+  def handle_params(params, _uri, socket) do
+    market = Marketplaces.backplane!()
+    releases = Plugins.list_release_summaries()
+    grouped = Enum.group_by(releases, & &1.plugin_id)
+    choices = Enum.map(Plugins.list_plugins(), &{&1, Map.get(grouped, &1.id, [])})
+    pins = MapSet.new(market.release_ids)
+    selected = for r <- releases, MapSet.member?(pins, r.id), into: %{}, do: {r.plugin_id, r.id}
+    defaults = for {id, [latest | _]} <- grouped, into: %{}, do: {id, latest.id}
+
+    fields = %{
+      "enabled_plugins" => Map.keys(selected),
+      "versions" => Map.merge(defaults, selected)
+    }
+
+    {:noreply,
+     assign(socket,
+       current_path: "/plugins/marketplace",
+       market: market,
+       choices: choices,
+       paging: PluginTablePage.page(choices, params["page"]),
+       selectable_ids: Map.keys(defaults),
+       form: to_form(fields, as: :marketplace),
+       error: nil
+     )}
+  end
+
+  @impl true
+  def handle_event("marketplace-page", %{"page" => requested}, socket) do
+    {:noreply, assign(socket, paging: PluginTablePage.page(socket.assigns.choices, requested))}
+  end
+
+  def handle_event(event, %{"marketplace" => params} = payload, socket)
+      when event in ["change-marketplace", "save-marketplace"] do
+    with %{"enabled_plugins" => enabled} when is_list(enabled) <- params,
+         versions when is_map(versions) <- Map.get(params, "versions", %{}),
+         enabled = Enum.reject(enabled, &(&1 == "")),
+         page_ids = Enum.map(socket.assigns.paging.rows, fn {plugin, _} -> plugin.id end),
+         versions = Map.drop(versions, Enum.map(page_ids, &("_unused_" <> &1))),
+         true <- Enum.all?(enabled ++ Map.keys(versions), &(&1 in page_ids)) do
+      fields = %{
+        "enabled_plugins" =>
+          if payload["_target"] == ["marketplace", "select_all"] and event == "change-marketplace" do
+            if params["select_all"] == "true", do: socket.assigns.selectable_ids, else: []
+          else
+            (socket.assigns.form.params["enabled_plugins"] -- page_ids) ++ enabled
+          end,
+        "versions" => Map.merge(socket.assigns.form.params["versions"], versions)
+      }
+
+      socket = assign(socket, form: to_form(fields, as: :marketplace), error: nil)
+      if event == "save-marketplace", do: save(socket, fields), else: {:noreply, socket}
+    else
+      _ -> {:noreply, assign(socket, error: selection_error())}
+    end
+  end
+
+  defp save(socket, %{"enabled_plugins" => enabled, "versions" => versions}) do
+    # Only accept exact versions belonging to a checked plugin in this catalog.
+    selected =
+      for {plugin, releases} <- socket.assigns.choices,
+          plugin.id in enabled,
+          release <- releases,
+          release.id == versions[plugin.id],
+          do: release.id
+
+    result =
+      if length(selected) == length(enabled),
+        do: Marketplaces.update(socket.assigns.market, %{release_ids: selected}),
+        else: {:error, :invalid_selection}
+
+    case result do
+      {:ok, _} ->
+        {:noreply,
+         socket
+         |> put_flash(:info, dgettext("admin", "Marketplace published"))
+         |> push_navigate(to: ~p"/plugins/marketplace")}
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        errors =
+          Enum.map_join(changeset.errors, ". ", fn {field, {message, options}} ->
+            "#{field} " <> Gettext.dgettext(Backplane.Admin.Gettext, "errors", message, options)
+          end)
+
+        {:noreply, assign(socket, error: errors)}
+
+      {:error, :not_found} ->
+        {:noreply, assign(socket, error: dgettext("errors", "Marketplace not found"))}
+
+      {:error, _} ->
+        {:noreply, assign(socket, error: selection_error())}
+    end
+  end
+
+  defp selection_error,
+    do: dgettext("errors", "Select a valid version for each checked plugin.")
+
+  defp version_label(release) do
+    version = release.upstream_version || dgettext("admin", "Unversioned")
+
+    state =
+      if release.published_at,
+        do: dgettext("admin", "Published"),
+        else: dgettext("admin", "Candidate")
+
+    "#{version} · #{String.slice(release.artifact_digest, 0, 12)} · #{state}"
+  end
+
+  defp selection_header(assigns) do
+    count = length(assigns.form[:enabled_plugins].value)
+
+    state =
+      cond do
+        count == 0 -> "false"
+        count == length(assigns.selectable_ids) -> "true"
+        true -> "mixed"
+      end
+
+    assigns = assign(assigns, :selection_state, state)
+
+    ~H"""
+    <.dm_checkbox id="marketplace-select-all" name="marketplace[select_all]" value="true" hidden_input={false}
+      label={dgettext("admin", "Plugin")} aria-label={dgettext("admin", "Select all plugins with versions")}
+      checked={@selection_state == "true"} aria-checked={@selection_state} phx-hook="SkillConfigSelection"
+      disabled={@selectable_ids == []} />
+    """
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <div class="w-full min-w-0 space-y-6">
+      <header>
+        <h1 class="break-words text-3xl font-bold">{dgettext("admin", "Configure %{name} marketplace", name: "backplane")}</h1>
+        <p class="text-sm text-on-surface-variant">{dgettext("admin", "Select the plugin versions to publish through this marketplace.")}</p>
+      </header>
+      <.form for={@form} id="plugin-marketplace-form" phx-change="change-marketplace" phx-submit="save-marketplace" class="space-y-4">
+        <input type="hidden" name="marketplace[enabled_plugins][]" value="" />
+        <p :if={@choices == []} class="text-sm">{dgettext("admin", "Your Backplane catalog is empty.")} <.dm_link navigate={~p"/plugins"}>{dgettext("admin", "Open catalog")}</.dm_link></p>
+        <div :if={@choices != []} class="min-w-0 overflow-x-auto" role="region" aria-label={dgettext("admin", "Marketplace plugins")} tabindex="0">
+          <.dm_table id="marketplace-plugins" data={@paging.rows} style="min-width: 45rem" hover zebra>
+            <:col :let={{plugin, releases}} label={dgettext("admin", "Plugin")} header={selection_header(assigns)}>
+              <.dm_checkbox id={"marketplace-enable-#{plugin.id}"} name="marketplace[enabled_plugins][]" value={plugin.id} label={plugin.name} label_class="min-w-0 break-all" hidden_input={false} checked={plugin.id in @form[:enabled_plugins].value} disabled={releases == []} />
+            </:col>
+            <:col :let={{plugin, _}} label={dgettext("admin", "Publisher")}>{plugin.publisher}</:col>
+            <:col :let={{plugin, _}} label={dgettext("admin", "Catalog status")}>
+              {if plugin.enabled, do: dgettext("common", "Enabled"), else: dgettext("admin", "Disabled in Catalog")}
+            </:col>
+            <:col :let={{plugin, releases}} label={dgettext("admin", "Version")}>
+              <.dm_select :if={releases != []} id={"marketplace-release-#{plugin.id}"} name={"marketplace[versions][#{plugin.id}]"} aria-label={dgettext("admin", "Marketplace version for %{name}", name: plugin.name)} select_class="w-full min-w-0" options={Enum.map(releases, &{&1.id, version_label(&1)})} value={@form[:versions].value[plugin.id]} disabled={plugin.id not in @form[:enabled_plugins].value} />
+              <span :if={releases == []} class="text-sm">{dgettext("admin", "No versions available.")} <.dm_link navigate={~p"/plugins/#{plugin.id}"}>{dgettext("admin", "View plugin")}</.dm_link></span>
+            </:col>
+          </.dm_table>
+        </div>
+        <.pagination id="marketplace-pagination" page={@paging.page} pages={@paging.pages} event="marketplace-page" />
+        <div class="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-outline-variant bg-surface py-2">
+          <p :if={@error} id="plugin-form-error" role="alert" class="w-full text-sm text-error">{@error}</p>
+          <span role="status" class="text-sm">{dgettext("admin", "%{count} selected", count: length(@form[:enabled_plugins].value))}</span>
+          <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("admin", "Publishing…")}>{dgettext("admin", "Publish changes")}</.dm_btn>
+          <.dm_btn id="cancel-marketplace" type="button" variant="ghost" navigate={~p"/plugins/marketplace"}>{dgettext("common", "Cancel")}</.dm_btn>
+        </div>
+      </.form>
+    </div>
+    """
+  end
+end

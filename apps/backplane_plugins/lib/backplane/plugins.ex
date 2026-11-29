@@ -11,6 +11,34 @@ defmodule Backplane.Plugins do
   def get_installation(id), do: get(Installation, id)
   def get_release(id), do: get(Release, id)
 
+  @doc "Set availability for one plugin or atomically for a selection of plugin IDs."
+  def set_enabled(ids, enabled) when is_list(ids) and is_boolean(enabled) do
+    with {:ok, ids} <- Ecto.Type.cast({:array, Ecto.UUID}, ids) do
+      ids = Enum.uniq(ids)
+
+      Repo.transact(fn ->
+        query = from p in Plugin, where: p.id in ^ids
+        {count, _} = update_enabled(query, enabled)
+        if count == length(ids), do: {:ok, count}, else: {:error, :not_found}
+      end)
+    else
+      _ -> {:error, :not_found}
+    end
+  end
+
+  def set_enabled(id, enabled) when is_boolean(enabled) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         query = from(p in Plugin, where: p.id == ^id, select: p),
+         {1, [plugin]} <- update_enabled(query, enabled) do
+      {:ok, plugin}
+    else
+      _ -> {:error, :not_found}
+    end
+  end
+
+  defp update_enabled(query, enabled),
+    do: Repo.update_all(query, set: [enabled: enabled, updated_at: DateTime.utc_now()])
+
   def list_releases(plugin_id),
     do:
       Repo.all(
@@ -18,12 +46,31 @@ defmodule Backplane.Plugins do
       )
 
   def list_channels, do: Repo.all(from c in Channel, order_by: [c.name, c.plugin_id])
+
+  @doc "Release metadata for selection lists, without loading package archives."
+  def list_release_summaries(plugin_id \\ nil) do
+    fields = Release.__schema__(:fields) -- [:artifact, :raw_manifest]
+
+    query =
+      from r in Release, order_by: [r.plugin_id, desc: r.inserted_at], select: struct(r, ^fields)
+
+    query = if plugin_id, do: where(query, [r], r.plugin_id == ^plugin_id), else: query
+    Repo.all(query)
+  end
+
   def list_sources, do: Repo.all(from s in Source, order_by: s.name)
   def get_source(id), do: get(Source, id)
+
   def create_source(attrs), do: %Source{} |> Source.changeset(attrs) |> Repo.insert()
 
-  def update_source(%Source{} = source, attrs),
-    do: source |> Source.changeset(attrs) |> Repo.update()
+  def update_source(%Source{id: id}, attrs) do
+    Repo.transact(fn ->
+      case Repo.one(from s in Source, where: s.id == ^id, lock: "FOR UPDATE") do
+        nil -> {:error, :not_found}
+        source -> source |> Source.changeset(attrs) |> Repo.update()
+      end
+    end)
+  end
 
   def delete_source(%Source{} = source), do: Repo.delete(source)
   def sync_source(id, opts \\ []), do: Backplane.Plugins.Sync.run(id, opts)
@@ -34,7 +81,8 @@ defmodule Backplane.Plugins do
   end
 
   def import_files(files, attrs \\ %{}) do
-    with {:ok, package} <- PluginProtocol.load(files),
+    with {:ok, files} <- Backplane.Plugins.Package.normalize(files),
+         {:ok, package} <- PluginProtocol.load(files),
          {:ok, artifact} <- Archive.pack(files, modes: value(attrs, :file_modes, %{})) do
       manifest = package.manifest
       publisher = value(attrs, :publisher, "local")
@@ -45,8 +93,12 @@ defmodule Backplane.Plugins do
       Repo.transact(fn ->
         lock("plugin:" <> identity)
 
+        existing_plugin = Repo.get_by(Plugin, identity: identity)
+
+        if existing_plugin && value(attrs, :create_only, false), do: Repo.rollback(:plugin_exists)
+
         plugin =
-          Repo.get_by(Plugin, identity: identity) ||
+          existing_plugin ||
             unwrap(
               Repo.insert(
                 Plugin.changeset(%Plugin{}, %{
@@ -114,7 +166,7 @@ defmodule Backplane.Plugins do
     |> case do
       {:ok, composed, modes} ->
         import_files(
-          Map.put(composed, "plugin.json", Formata.JSON.encode!(manifest)),
+          put_manifest(composed, manifest),
           Map.put(attrs, :file_modes, modes)
         )
 
@@ -122,6 +174,136 @@ defmodule Backplane.Plugins do
         error
     end
   end
+
+  defp put_manifest(files, manifest) do
+    if is_binary(files["plugin.json"]) and
+         Formata.JSON.decode(files["plugin.json"]) == {:ok, manifest},
+       do: files,
+       else: Map.put(files, "plugin.json", Formata.JSON.encode!(manifest))
+  end
+
+  @doc "Available hosted MCP surfaces for plugin composition."
+  def mcp_options do
+    [{"Main MCP Hub", ""} | Enum.map(hosted_mcp_endpoints(), &{&1.name, &1.name})]
+  end
+
+  @doc """
+  Compose immutable skill bundles and selected hosted MCP endpoints.
+
+  The empty endpoint name selects the main MCP Hub. Other names must identify
+  enabled named endpoints with MCP enabled. MCP URLs use `:api_base_url`;
+  authentication is configured by the consumer for each server. Optional `:mcp`
+  attributes supply standard MCP declarations to merge with the hosted servers.
+  """
+  def compose_from_services(manifest, selections, endpoint_names, attrs \\ %{})
+
+  def compose_from_services(manifest, selections, endpoint_names, attrs)
+      when is_map(manifest) and is_list(selections) and is_list(endpoint_names) and is_map(attrs) do
+    with {:ok, config, provenance} <- service_configuration(selections, endpoint_names, attrs) do
+      files = %{"mcp.json" => Formata.JSON.encode!(config)}
+      compose(manifest, selections, files, Map.put(attrs, :provenance, provenance))
+    end
+  end
+
+  def compose_from_services(_, _, _, _), do: {:error, :invalid_service_selection}
+
+  @doc false
+  def service_configuration(selections, endpoint_names, attrs) do
+    with true <- Enum.all?(selections, &is_map/1),
+         {:ok, hosted} <- hosted_mcp_servers(endpoint_names, value(attrs, :api_base_url)),
+         {:ok, servers} <- merge_mcp_servers(value(attrs, :mcp), hosted) do
+      config = %{
+        "$schema" => "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers" => servers
+      }
+
+      composition = %{
+        "api_base_url" =>
+          if(endpoint_names == [],
+            do: nil,
+            else: String.trim_trailing(value(attrs, :api_base_url), "/")
+          ),
+        "mcp_endpoints" => Enum.uniq(endpoint_names)
+      }
+
+      pins =
+        for selection <- selections do
+          Map.new(~w(skill_id revision name)a, &{Atom.to_string(&1), value(selection, &1)})
+        end
+
+      composition = if pins == [], do: composition, else: Map.put(composition, "skills", pins)
+      {:ok, config, Map.put(value(attrs, :provenance, %{}), "composition", composition)}
+    else
+      false -> {:error, :invalid_service_selection}
+      error -> error
+    end
+  end
+
+  defp merge_mcp_servers(nil, hosted), do: {:ok, hosted}
+
+  defp merge_mcp_servers(config, hosted) when is_map(config) do
+    case Backplane.PluginProtocol.MCP.discover(Formata.JSON.encode!(config), []) do
+      {custom, []} ->
+        if Enum.any?(Map.keys(hosted), &Map.has_key?(custom, &1)),
+          do: {:error, :component_collision},
+          else: {:ok, Map.merge(custom, hosted)}
+
+      _ ->
+        {:error, :invalid_mcp_config}
+    end
+  end
+
+  defp merge_mcp_servers(_, _), do: {:error, :invalid_mcp_config}
+
+  defp hosted_mcp_servers([], _base_url), do: {:ok, %{}}
+
+  defp hosted_mcp_servers(endpoint_names, base_url) do
+    available = ["" | Enum.map(hosted_mcp_endpoints(), & &1.name)]
+
+    with true <- Enum.all?(endpoint_names, &(&1 in available)),
+         {:ok, base_url} <- public_api_base_url(base_url) do
+      servers =
+        endpoint_names
+        |> Enum.uniq()
+        |> Map.new(fn name ->
+          {server_name, path} =
+            if name == "",
+              do: {"backplane", "/mcp"},
+              else: {"backplane-" <> name, "/endpoints/" <> name <> "/mcp"}
+
+          {server_name,
+           %{
+             "type" => "streamable-http",
+             "url" => base_url <> path
+           }}
+        end)
+
+      {:ok, servers}
+    else
+      false -> {:error, :unavailable_mcp_endpoint}
+      error -> error
+    end
+  end
+
+  defp hosted_mcp_endpoints do
+    Enum.filter(Backplane.Endpoints.list(), &(&1.enabled and &1.mcp_enabled))
+  end
+
+  defp public_api_base_url(base_url) when is_binary(base_url) do
+    with {:ok, uri} <- URI.new(base_url),
+         true <- is_nil(uri.query) and is_nil(uri.fragment),
+         true <-
+           Backplane.PluginProtocol.MCP.valid?(%{
+             "type" => "streamable-http",
+             "url" => base_url
+           }) do
+      {:ok, String.trim_trailing(base_url, "/")}
+    else
+      _ -> {:error, :invalid_api_base_url}
+    end
+  end
+
+  defp public_api_base_url(_), do: {:error, :invalid_api_base_url}
 
   def publish_release(release_id, channel \\ "stable") do
     Repo.transact(fn ->
@@ -160,7 +342,7 @@ defmodule Backplane.Plugins do
           on: c.plugin_id == p.id,
           join: r in Release,
           on: r.id == c.release_id,
-          where: c.name == ^channel,
+          where: p.enabled and c.name == ^channel,
           order_by: p.identity,
           select: {p, r}
       )
@@ -169,7 +351,7 @@ defmodule Backplane.Plugins do
   end
 
   def resolve(plugin_id, release_id \\ nil, opts \\ []) do
-    with %Plugin{} = plugin <- get_plugin(plugin_id),
+    with %Plugin{enabled: true} = plugin <- get_plugin(plugin_id),
          %Release{} = release <- selected_release(plugin.id, release_id, opts),
          true <- release.plugin_id == plugin.id and not is_nil(release.published_at) do
       {:ok, descriptor(plugin, release)}
@@ -184,22 +366,26 @@ defmodule Backplane.Plugins do
   end
 
   def artifact_by_digest(digest) do
-    release =
+    artifact =
       Repo.one(
         from r in Release,
-          where: r.artifact_digest == ^digest and not is_nil(r.published_at),
+          join: p in Plugin,
+          on: p.id == r.plugin_id,
+          where: p.enabled and r.artifact_digest == ^digest and not is_nil(r.published_at),
+          select: r.artifact,
           limit: 1
       )
 
-    case release do
-      nil ->
-        {:error, :not_found}
+    verify_artifact(artifact, digest)
+  end
 
-      release ->
-        if Archive.digest(release.artifact) == digest,
-          do: {:ok, release.artifact},
-          else: {:error, :integrity_mismatch}
-    end
+  @doc false
+  def verify_artifact(nil, _digest), do: {:error, :not_found}
+
+  def verify_artifact(bytes, digest) do
+    if Archive.digest(bytes) == digest,
+      do: {:ok, bytes},
+      else: {:error, :integrity_mismatch}
   end
 
   def list_installations(opts \\ []) do
@@ -288,9 +474,15 @@ defmodule Backplane.Plugins do
   defp check_actual(_plugin_id, nil), do: :ok
 
   defp check_actual(plugin_id, release_id) do
-    case resolve(plugin_id, release_id) do
-      {:ok, _} -> :ok
-      error -> error
+    with {:ok, id} <- Ecto.UUID.cast(release_id),
+         true <-
+           Repo.exists?(
+             from r in Release,
+               where: r.id == ^id and r.plugin_id == ^plugin_id and not is_nil(r.published_at)
+           ) do
+      :ok
+    else
+      _ -> {:error, :not_found}
     end
   end
 
@@ -307,7 +499,8 @@ defmodule Backplane.Plugins do
 
   defp selected_release(_plugin_id, id, _opts), do: get_release(id)
 
-  defp descriptor(plugin, release) do
+  @doc false
+  def descriptor(plugin, release) do
     %{
       plugin_id: plugin.id,
       identity: plugin.identity,

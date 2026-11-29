@@ -7,16 +7,58 @@ defmodule Backplane.Plugins.Git do
   end
 
   def snapshot_with_metadata(url, ref, opts \\ []) do
+    with_snapshot(url, ref, opts, fn directory, commit, tree, env ->
+      with :ok <- prefetch_blobs(directory, tree, env, opts),
+           {:ok, files, modes} <- read_tree(directory, tree, env, opts),
+           do: {:ok, commit, files, modes}
+    end)
+  end
+
+  @doc "Read multiple package subtrees from one fetched commit, retaining individual errors."
+  def snapshots_with_metadata(url, ref, paths, opts \\ []) do
+    with_snapshot(url, ref, opts, fn directory, commit, tree, env ->
+      with :ok <- prefetch_blobs(directory, tree, env, Keyword.put(opts, :path_prefixes, paths)) do
+        snapshots =
+          Map.new(paths, fn path ->
+            {path, read_tree(directory, tree, env, Keyword.put(opts, :path_prefix, path))}
+          end)
+
+        {:ok, commit, snapshots}
+      end
+    end)
+  end
+
+  defp with_snapshot(url, ref, opts, callback) do
     with :ok <- validate_url(url, opts), {:ok, env} <- credential_env(opts) do
       temporary(fn directory ->
         with {:ok, _} <- command(["init", "--quiet", directory], env),
+             {:ok, _} <- command(["-C", directory, "config", "remote.origin.url", url], env),
              {:ok, _} <-
-               command(["-C", directory, "fetch", "--quiet", "--depth=1", "--", url, ref], env),
+               command(["-C", directory, "config", "remote.origin.promisor", "true"], env),
+             {:ok, _} <-
+               command(
+                 ["-C", directory, "config", "remote.origin.partialclonefilter", "blob:none"],
+                 env
+               ),
+             {:ok, _} <-
+               command(
+                 [
+                   "-C",
+                   directory,
+                   "fetch",
+                   "--quiet",
+                   "--filter=blob:none",
+                   "--depth=1",
+                   "--",
+                   "origin",
+                   ref
+                 ],
+                 env
+               ),
              {:ok, commit} <- command(["-C", directory, "rev-parse", "FETCH_HEAD"], env),
              commit <- String.trim(commit),
-             {:ok, tree} <- command(["-C", directory, "ls-tree", "-rz", commit], env),
-             {:ok, files, modes} <- read_tree(directory, tree, env) do
-          {:ok, commit, files, modes}
+             {:ok, tree} <- command(["-C", directory, "ls-tree", "-rz", commit], env) do
+          callback.(directory, commit, tree, env)
         end
       end)
     end
@@ -159,27 +201,108 @@ defmodule Backplane.Plugins.Git do
     end
   end
 
-  defp read_tree(directory, tree, env) do
+  defp read_tree(directory, tree, env, opts) do
     tree
     |> String.split(<<0>>, trim: true)
-    |> Enum.reduce_while({:ok, %{}, %{}}, fn entry, {:ok, files, modes} ->
+    |> Enum.reduce_while({:ok, %{}, %{}, 0}, fn entry, {:ok, files, modes, total} ->
       [metadata, path] = String.split(entry, "\t", parts: 2)
 
-      case String.split(metadata, " ") do
-        [mode, "blob", oid] when mode in ["100644", "100755"] ->
-          case command(["-C", directory, "cat-file", "blob", oid], env) do
-            {:ok, bytes} ->
-              {:cont,
-               {:ok, Map.put(files, path, bytes),
-                Map.put(modes, path, if(mode == "100755", do: 0o755, else: 0o644))}}
+      case {included?(path, opts), String.split(metadata, " ")} do
+        {false, _} ->
+          {:cont, {:ok, files, modes, total}}
 
-            error ->
-              {:halt, error}
+        {true, [mode, "blob", oid]} when mode in ["100644", "100755"] ->
+          with {:ok, size} <- command(["-C", directory, "cat-file", "-s", oid], env),
+               {size, ""} <- Integer.parse(String.trim(size)),
+               true <-
+                 total + size <= Keyword.get(opts, :max_total_bytes, 67_108_864) and
+                   map_size(files) < Keyword.get(opts, :max_files, 10_000),
+               {:ok, bytes} <- command(["-C", directory, "cat-file", "blob", oid], env) do
+            {:cont,
+             {:ok, Map.put(files, path, bytes),
+              Map.put(modes, path, if(mode == "100755", do: 0o755, else: 0o644)), total + size}}
+          else
+            false -> {:halt, {:error, :snapshot_too_large}}
+            {:error, _} = error -> {:halt, error}
+            _ -> {:halt, {:error, :invalid_git_entry}}
           end
 
         _ ->
           {:halt, {:error, :unsupported_git_entry}}
       end
     end)
+    |> case do
+      {:ok, files, modes, _total} -> {:ok, files, modes}
+      error -> error
+    end
+  end
+
+  defp prefetch_blobs(directory, tree, env, opts) do
+    wanted =
+      tree
+      |> String.split(<<0>>, trim: true)
+      |> Enum.flat_map(fn entry ->
+        [metadata, path] = String.split(entry, "\t", parts: 2)
+
+        case String.split(metadata, " ") do
+          [mode, "blob", oid] when mode in ["100644", "100755"] ->
+            if included?(path, opts), do: [oid], else: []
+
+          _ ->
+            []
+        end
+      end)
+      |> Enum.uniq()
+
+    with {:ok, objects} <-
+           command(
+             ["-C", directory, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
+             env
+           ) do
+      present = objects |> String.split("\n", trim: true) |> MapSet.new()
+
+      wanted
+      |> Enum.reject(&MapSet.member?(present, &1))
+      |> Enum.chunk_every(1000)
+      |> Enum.reduce_while(:ok, fn objects, :ok ->
+        case command(
+               [
+                 "-C",
+                 directory,
+                 "fetch",
+                 "--quiet",
+                 "--no-tags",
+                 "--no-write-fetch-head",
+                 "--recurse-submodules=no",
+                 "--",
+                 "origin" | objects
+               ],
+               env
+             ) do
+          {:ok, _} -> {:cont, :ok}
+          error -> {:halt, error}
+        end
+      end)
+    end
+  end
+
+  defp included?(path, opts) do
+    case Keyword.get(opts, :paths) do
+      paths when is_list(paths) ->
+        path in paths
+
+      nil ->
+        case Keyword.get(opts, :path_prefixes) do
+          prefixes when is_list(prefixes) ->
+            Enum.any?(prefixes, &(path == &1 or &1 == "" or String.starts_with?(path, &1 <> "/")))
+
+          nil ->
+            case Keyword.get(opts, :path_prefix) do
+              nil -> true
+              "" -> true
+              prefix -> path == prefix or String.starts_with?(path, prefix <> "/")
+            end
+        end
+    end
   end
 end

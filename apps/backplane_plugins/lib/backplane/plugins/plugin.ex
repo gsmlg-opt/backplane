@@ -9,6 +9,7 @@ defmodule Backplane.Plugins.Plugin do
     field :publisher, :string
     field :name, :string
     field :source_id, Ecto.UUID
+    field :enabled, :boolean, default: true
     timestamps()
   end
 

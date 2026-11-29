@@ -9,8 +9,8 @@ canonically archived; releases keep the original manifest bytes, optional upstre
 version, SHA-256 artifact digest, and source commit. Published artifact content is
 never replaced. `publish_release/2` marks a release published and changes a named
 channel, defaulting to `stable`. Explicit old releases remain resolvable after an
-upgrade. `catalog/1`, `resolve/3`, and `artifact_by_digest/1` expose published content
-only. IDs are UUID strings; descriptors include `plugin_id`, `release_id`,
+upgrade while the plugin is enabled. `catalog/1`, `resolve/3`, and
+`artifact_by_digest/1` expose published content from enabled plugins. IDs are UUID strings; descriptors include `plugin_id`, `release_id`,
 `artifact_digest`, `artifact_url`, `manifest`, `source_commit` and diagnostics.
 
 `compose/4` accepts a manifest, exact `%{skill_id: ..., revision: ..., name: ...}`
@@ -20,7 +20,8 @@ selected immutable skill archives. It never follows a moving skill revision.
 Sources store a GitHub repository URL, `ref`, `path`, `kind` (`plugin` or
 `marketplace`), optional vault `credential_name`, `auto_publish`, `enabled`, and
 `interval_seconds`. `sync_source/2` resolves one Git commit before reading files.
-Marketplace remote entries resolve their own fixed commits. Each release records
+Every sync processes the whole marketplace index, including new entries. Local
+packages use that index commit and remote entries resolve their own commits. Each release records
 both the catalog commit and plugin origin. Failed entries retain diagnostics and
 leave old published releases available. Sources preserve their last successful
 sync time when attempts fail or are partial. A source deletion does not unpublish
@@ -58,13 +59,15 @@ Source snapshots use Git with hooks disabled and never check out source content.
 Regular Git files are supported; symlinks/submodules are rejected. Local repository
 URLs are supported only through the explicit `allow_local: true` test option.
 
-The admin routes are `/plugins` (complete catalog, upload and composition),
-`/plugins/sources` (source CRUD, manual synchronization and scheduling policy),
-`/plugins/releases` (candidate publication, channel selection and rollback), and
-`/plugins/distribution` (desired/actual records and explicit Codex exports).
-Release pages distinguish package validation, a client support table, and actual
-consumer component reports. Shared Runtime portable skills/MCP support does not
-imply proprietary extension support or completed Sigma/Synapsis product integration.
+The admin offers four Plugins menus. Plugin tables show 25 rows per page. The Catalog header checkbox selects or clears the current page. The marketplace configuration header checkbox selects or clears eligible plugins across all pages. Both tables retain selections when changing pages.
+
+- **Marketplace** (`/plugins/marketplace`) opens first. The instance includes a marketplace named `backplane`. **Configure marketplace** opens its dedicated checkbox table with every local plugin and its current selection. Saving publishes the checked versions, including candidates, through the marketplace endpoints. Global channel assignments and the marketplace's exact release choices are independent.
+- **Catalog** (`/plugins`) lists plugin names alongside their upstream source name or local publisher. Select rows to enable or disable plugins in bulk. Disabling hides them from the global registry and all marketplaces. Enabling restores access through their existing channels and marketplace pins. Open a plugin to inspect its origin, validation and consumer reports, or to publish and roll back a global channel.
+- **Craft** (`/plugins/craft`) opens a dedicated creation page from **Add**. Check skills by name to pin their current revisions, optionally include hosted MCP endpoints, or import a complete archive. New plugins use the local publisher `local` automatically. **New version** starts with the package and skill pins from the release selected when the form opened. Saving creates a candidate. To upgrade a marketplace, select that candidate on the marketplace edit page and publish the change.
+- **Upstreams** (`/plugins/upstreams`) synchronizes an entire external marketplace or a standalone plugin repository. The built-in OpenAI and Cursor sources can each be configured and synchronized in one action.
+
+Sigma and Synapsis use their respective marketplace URLs in **Settings → Plugins**.
+Each consumer downloads the chosen release and verifies its digest before installing the package.
 Codex interprets its own extensions; only the sample skill and stdio MCP behavior
 are verified with Codex 0.163.0. Original metadata and diagnostics remain viewable as JSON.
 Original executable file permissions are retained in artifacts and exports.
@@ -77,6 +80,6 @@ Marketplace parsing isolates malformed entries: each gets an index-based safe
 diagnostic while valid entries continue. Invalid top-level documents leave the
 last successful source commit and releases intact. Local `.` and `./` paths mean
 the repository root; only actual traversal segments are rejected, so names such
-as `foo..bar` are supported. The current Git adapter snapshots the complete tree
-before selecting plugin subdirectories: an unrelated symlink or submodule anywhere
-in that tree still rejects the source snapshot.
+as `foo..bar` are supported. A marketplace reads its index first, then fetches the referenced package
+subtrees at the pinned commit. An unsupported file inside a package produces a
+diagnostic for that entry. Files outside the indexed package roots are skipped.

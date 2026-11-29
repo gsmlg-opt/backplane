@@ -1,30 +1,106 @@
 defmodule Backplane.Plugins.Sync do
-  @moduledoc "Pinned repository and Codex marketplace synchronization with per-entry diagnostics."
+  @moduledoc "Synchronizes repositories and whole marketplaces from pinned commits with per-entry diagnostics."
+  import Ecto.Query
   alias Backplane.Plugins
   alias Backplane.Plugins.{Git, Source}
   alias Backplane.Repo
 
+  @marketplace_paths [
+    ".agents/plugins/marketplace.json",
+    ".cursor-plugin/marketplace.json"
+  ]
+
   def run(source_id, opts \\ []) do
-    result =
-      Repo.transact(fn ->
-        Ecto.Adapters.SQL.query!(Repo, "SELECT pg_advisory_xact_lock(hashtext($1))", [
-          "plugin-source:" <> source_id
-        ])
-
-        result =
-          case Plugins.get_source(source_id) do
-            nil -> {:error, :not_found}
-            %Source{} = source -> sync(source, opts)
-          end
-
-        {:ok, result}
-      end)
-
-    case result do
-      {:ok, result} -> result
-      error -> error
+    with {:ok, id} <- Ecto.UUID.cast(source_id) do
+      # Serialize manual and scheduled imports with edits to this source.
+      case Repo.transact(
+             fn ->
+               case Repo.one(from s in Source, where: s.id == ^id, lock: "FOR UPDATE") do
+                 nil -> {:error, :not_found}
+                 source -> {:ok, sync(source, opts)}
+               end
+             end,
+             timeout: :timer.minutes(30)
+           ) do
+        {:ok, result} -> result
+        error -> error
+      end
+    else
+      :error -> {:error, :not_found}
     end
   end
+
+  defp synchronize(%Source{kind: "marketplace"} = source, adapter, opts) do
+    paths = if source.path in [nil, ""], do: @marketplace_paths, else: [source.path]
+    index_opts = Keyword.merge(opts, paths: paths, max_total_bytes: 2_097_152)
+
+    with {:ok, commit, files, _modes} <-
+           fetch_snapshot(adapter, source.url, source.ref, index_opts),
+         {:ok, entries} <- entries(source, files) do
+      snapshots = local_snapshots(source, commit, entries, adapter, opts)
+
+      import_entries(
+        source,
+        commit,
+        %{},
+        %{},
+        entries,
+        adapter,
+        Keyword.put(opts, :local_snapshots, snapshots)
+      )
+    end
+  end
+
+  defp synchronize(source, adapter, opts) do
+    with {:ok, commit, files, modes} <- fetch_snapshot(adapter, source.url, source.ref, opts) do
+      import_entries(source, commit, files, modes, [%{"path" => source.path}], adapter, opts)
+    end
+  end
+
+  defp local_snapshots(source, commit, entries, adapter, opts) do
+    paths =
+      for %{"source" => origin} <- entries,
+          path = local_path(origin),
+          is_binary(path),
+          {:ok, normalized} <- [normalize_path(path)],
+          uniq: true,
+          do: normalized
+
+    case paths do
+      [] ->
+        %{}
+
+      _ ->
+        if function_exported?(adapter, :snapshots_with_metadata, 4) do
+          case adapter.snapshots_with_metadata(source.url, commit, paths, opts) do
+            {:ok, ^commit, snapshots} -> snapshots
+            {:ok, _, _} -> Map.new(paths, &{&1, {:error, :catalog_commit_mismatch}})
+            {:error, _} = error -> Map.new(paths, &{&1, error})
+          end
+        else
+          Map.new(paths, fn path ->
+            result =
+              case fetch_snapshot(
+                     adapter,
+                     source.url,
+                     commit,
+                     Keyword.put(opts, :path_prefix, path)
+                   ) do
+                {:ok, ^commit, files, modes} -> {:ok, files, modes}
+                {:ok, _, _, _} -> {:error, :catalog_commit_mismatch}
+                error -> error
+              end
+
+            {path, result}
+          end)
+        end
+    end
+  end
+
+  defp local_path(path) when is_binary(path), do: path
+  defp local_path(%{"source" => "local", "path" => path}), do: path
+  defp local_path(%{"type" => "local", "path" => path}), do: path
+  defp local_path(_), do: nil
 
   defp sync(source, opts) do
     now = DateTime.utc_now()
@@ -32,27 +108,18 @@ defmodule Backplane.Plugins.Sync do
     opts = Keyword.put(opts, :credential_name, source.credential_name)
     adapter = Keyword.get(opts, :adapter, Git)
 
-    result =
-      with {:ok, commit, files, modes} <- fetch_snapshot(adapter, source.url, source.ref, opts) do
-        entries(source, files)
-        |> case do
-          {:ok, entries} -> import_entries(source, commit, files, modes, entries, adapter, opts)
-          error -> error
-        end
-      end
-
-    case result do
+    case synchronize(source, adapter, opts) do
       {:ok, commit, releases, diagnostics} ->
         status = if diagnostics == [], do: "synced", else: "partial"
         attrs = %{status: status, diagnostics: diagnostics, source_commit: commit}
         attrs = if diagnostics == [], do: Map.put(attrs, :last_success_at, now), else: attrs
-        {:ok, updated} = Plugins.update_source(Repo.get!(Source, source.id), attrs)
+        {:ok, updated} = Plugins.update_source(source, attrs)
         {:ok, %{source: updated, releases: releases, diagnostics: diagnostics}}
 
       {:error, reason} ->
         diagnostic = diagnostic(nil, reason)
 
-        Plugins.update_source(Repo.get!(Source, source.id), %{
+        Plugins.update_source(source, %{
           status: "failed",
           diagnostics: [diagnostic]
         })
@@ -61,11 +128,8 @@ defmodule Backplane.Plugins.Sync do
     end
   end
 
-  defp entries(%Source{kind: "plugin", path: path}, _files),
-    do: {:ok, [%{"path" => path}]}
-
   defp entries(source, files) do
-    path = if source.path in [nil, ""], do: ".agents/plugins/marketplace.json", else: source.path
+    path = marketplace_path(source.path, files)
 
     with {:ok, bytes} <- Map.fetch(files, path),
          {:ok, %{"name" => name, "plugins" => plugins}}
@@ -76,13 +140,32 @@ defmodule Backplane.Plugins.Sync do
     end
   end
 
+  defp marketplace_path(path, files) when path in [nil, ""] do
+    Enum.find(
+      @marketplace_paths,
+      ".agents/plugins/marketplace.json",
+      &Map.has_key?(files, &1)
+    )
+  end
+
+  defp marketplace_path(path, _files), do: path
+
   defp import_entries(source, catalog_commit, files, modes, entries, adapter, opts) do
+    keys =
+      for entry when is_map(entry) <- entries,
+          key = entry["id"] || entry["name"],
+          valid_identity?(key),
+          do: key
+
+    duplicate_keys = keys |> Enum.frequencies() |> Map.filter(fn {_key, count} -> count > 1 end)
+
     {releases, errors} =
       entries
       |> Enum.with_index()
       |> Enum.reduce({[], []}, fn {entry, index}, {releases, errors} ->
         result =
           with :ok <- validate_entry(entry, source.kind),
+               false <- Map.has_key?(duplicate_keys, entry["id"] || entry["name"]),
                {:ok, commit, path, package, file_modes} <-
                  package(entry, source, catalog_commit, files, modes, adapter, opts),
                {:ok, release} <-
@@ -103,6 +186,9 @@ defmodule Backplane.Plugins.Sync do
                  }),
                {:ok, release} <- maybe_publish(source, release) do
             {:ok, release}
+          else
+            true -> {:error, :ambiguous_marketplace_entry}
+            error -> error
           end
 
         case result do
@@ -129,19 +215,38 @@ defmodule Backplane.Plugins.Sync do
         remote_package(url, remote, adapter, opts)
 
       %{"source" => "local", "path" => path} ->
-        local_package(commit, files, modes, path)
+        maybe_fetch_local(commit, files, modes, path, opts)
 
       %{"type" => "local", "path" => path} ->
-        local_package(commit, files, modes, path)
+        maybe_fetch_local(commit, files, modes, path, opts)
 
       path when is_binary(path) ->
-        local_package(commit, files, modes, path)
+        maybe_fetch_local(commit, files, modes, path, opts)
 
       nil ->
-        local_package(commit, files, modes, entry["path"] || source.path || "")
+        maybe_fetch_local(
+          commit,
+          files,
+          modes,
+          entry["path"] || source.path || "",
+          opts
+        )
 
       _ ->
         {:error, :unsupported_marketplace_source}
+    end
+  end
+
+  defp maybe_fetch_local(commit, files, modes, path, opts) do
+    with {:ok, path} <- normalize_path(path) do
+      case Keyword.get(opts, :local_snapshots) do
+        nil ->
+          local_package(commit, files, modes, path)
+
+        snapshots ->
+          with {:ok, files, modes} <- Map.get(snapshots, path, {:error, :missing_plugin_path}),
+               do: local_package(commit, files, modes, path)
+      end
     end
   end
 
@@ -179,9 +284,15 @@ defmodule Backplane.Plugins.Sync do
          selectors,
          &(is_nil(&1) or (is_binary(&1) and String.valid?(&1) and not String.contains?(&1, <<0>>)))
        ) do
-      with {:ok, path} <- normalize_path(remote["path"] || remote["subdir"] || ""),
+      with :ok <- Git.validate_url(url, opts),
+           {:ok, path} <- normalize_path(remote["path"] || remote["subdir"] || ""),
            {:ok, commit, files, modes} <-
-             fetch_snapshot(adapter, url, remote["sha"] || remote["ref"] || "HEAD", opts) do
+             fetch_snapshot(
+               adapter,
+               url,
+               remote["sha"] || remote["ref"] || "HEAD",
+               Keyword.put(opts, :path_prefix, path)
+             ) do
         local_package(commit, files, modes, path)
       end
     else
