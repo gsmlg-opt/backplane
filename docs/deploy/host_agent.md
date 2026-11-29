@@ -93,23 +93,47 @@ Tools not handled locally are forwarded to the hub with the host token.
 
 ### Deploy Skills
 
-Open **System → Host Agents → [host] → Skills** to choose what the agent installs.
-The default deploys all available skill bundles. In **Selected skills**, choose tags or
-categories to include a group, and use the skill checkboxes to include or exclude
-individual skills. Group selections follow future catalog changes. The host applies
-the saved selection on its next sync.
+Open **System → Host Agents → [host] → Skills** and choose **Configure deployment**
+to set the deployment directories and choose what the agent installs.
+The default deploys all available skill bundles to `~/.agents/skills`. In
+**Selected skills**, choose tags or categories to include a group, and use the
+skill checkboxes to include or exclude individual skills. Group selections follow
+future catalog changes. **On this host** compares each cloud skill's slug with
+the latest inventory. An incomplete scan can confirm a match and shows
+**Unknown** for an unconfirmed entry.
 
-The `agents` target defaults to `~/.agents/skills`, expanded on the host for the
-user running Host Agent. Set the target's `path` in the host's TOML or YAML file to
-use another directory, then restart Host Agent. An explicit empty target list
-disables skill installation on that host. Assignments with explicit targets keep
-using those target names.
+Add a directory for each location where the agent should deploy skills for the
+`agents` target. Enter an absolute path or a path beginning with `~/`, which
+the agent expands for the user running it. Removing a directory stops future
+deployment there and preserves existing files. Remove every directory and save
+to turn off skill deployment while continuing to report the host inventory.
 
-Each installed skill has its own directory, including `SKILL.md` and any bundled
-files. Host Agent updates and removes the directories it owns. A same-name
+**Installed on this host** lists directories containing `SKILL.md` under the
+deployment paths, locally configured targets, and the standard `.agents`,
+`.codex`, and `.claude` skill directories. Filter the table by sync status or
+search by skill name or directory. A synced skill carries this host's Backplane
+ownership marker.
+
+Choose **Refresh** to rescan the host's directories. **Sync from cloud** applies
+the saved deployment policy immediately, refreshes the inventory, and reports
+installation, update, removal, unchanged, conflict, and failure counts.
+The host also applies the policy during its scheduled sync.
+
+A **Manual only** badge identifies skills with `disable-model-invocation: true`
+in their `SKILL.md` frontmatter. They remain available for deployment, upload,
+and explicit user selection. Automatic model discovery and loading exclude them.
+
+Select rows individually or use the checkbox in the table header to select
+the current page.
+**Upload** imports each selected skill and its bundled files into **Skills → Upload**.
+**Delete** asks for confirmation before removing the selected entries from this
+host. A synced skill still selected for deployment can be installed again on
+the next sync.
+
+During deployment, Host Agent updates the directories it owns. A same-name
 directory without its ownership marker is preserved and reported as a conflict.
-After changing a target path, review the old directory separately. Host Agent
-reconciles the newly configured path.
+Run an updated Host Agent to use bulk actions or to apply a list with multiple
+or zero deployment directories.
 
 The host-agent release defaults to `RELEASE_DISTRIBUTION=none` and disables
 automatic EPMD startup. Manage its lifecycle with your process manager (for

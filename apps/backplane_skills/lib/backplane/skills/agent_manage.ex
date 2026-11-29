@@ -208,6 +208,80 @@ defmodule Backplane.Skills.AgentManage do
 
   def report_config(_host_id, _config), do: {:error, :invalid_payload}
 
+  @doc "Store the latest on-disk skill inventory from a host."
+  def report_skill_inventory(host_id, inventory, channel_pid \\ nil)
+
+  def report_skill_inventory(
+        host_id,
+        %{"directories" => directories, "truncated" => truncated} = inventory,
+        channel_pid
+      )
+      when is_list(directories) and length(directories) <= 50 and is_boolean(truncated) do
+    with true <- Enum.all?(directories, &valid_skill_directory?/1),
+         true <- Enum.sum(Enum.map(directories, &length(&1["skills"]))) <= 1000,
+         {:ok, active_directories} <- active_directories(inventory),
+         {:ok, pid} <- lookup(host_id) do
+      directories =
+        Enum.map(directories, fn directory ->
+          skills =
+            Enum.map(
+              directory["skills"],
+              &Map.take(&1, ~w(name managed disable_model_invocation))
+            )
+
+          directory |> Map.take(["path", "status"]) |> Map.put("skills", skills)
+        end)
+
+      report = %{
+        "directories" => directories,
+        "active_directory" => List.first(active_directories),
+        "active_directories" => active_directories,
+        "truncated" => truncated
+      }
+
+      Manager.report_skill_inventory(pid, report, channel_pid)
+    else
+      :error -> {:error, :invalid_payload}
+      false -> {:error, :invalid_payload}
+      {:error, :not_found} -> {:error, :not_connected}
+    end
+  end
+
+  def report_skill_inventory(_host_id, _inventory, _channel_pid), do: {:error, :invalid_payload}
+
+  defp active_directories(%{"active_directories" => paths})
+       when is_list(paths) and length(paths) <= 50 do
+    if Enum.all?(paths, &(inventory_text?(&1, 1024) and Path.type(&1) == :absolute)),
+      do: {:ok, Enum.uniq(paths)},
+      else: :error
+  end
+
+  defp active_directories(%{"active_directories" => _}), do: :error
+
+  defp active_directories(%{"active_directory" => path}) when is_binary(path),
+    do: active_directories(%{"active_directories" => [path]})
+
+  defp active_directories(_inventory), do: {:ok, []}
+
+  defp valid_skill_directory?(%{"path" => path, "status" => status, "skills" => skills})
+       when is_list(skills) and length(skills) <= 1000 and
+              status in ~w(available missing unavailable) do
+    inventory_text?(path, 1024) and
+      Enum.all?(skills, fn
+        %{"name" => name, "managed" => managed} = row when is_boolean(managed) ->
+          inventory_text?(name, 255) and
+            is_boolean(Map.get(row, "disable_model_invocation", false))
+
+        _ ->
+          false
+      end)
+  end
+
+  defp valid_skill_directory?(_directory), do: false
+
+  defp inventory_text?(text, limit),
+    do: is_binary(text) and byte_size(text) in 1..limit and String.valid?(text)
+
   @doc "Record volatile sync status on the manager."
   @spec record_sync(Ecto.UUID.t(), map()) :: :ok | {:error, :not_connected}
   def record_sync(host_id, payload) when is_map(payload) do
@@ -219,6 +293,65 @@ defmodule Backplane.Skills.AgentManage do
   end
 
   def record_sync(_host_id, _payload), do: {:error, :not_connected}
+
+  @doc "Request an installed-skill operation from the connected agent."
+  def skill_action_request(host_id, request) do
+    with {:ok, request} <- skill_action(request),
+         {:ok, pid} <- lookup(host_id) do
+      Manager.skill_action_request(pid, request, skill_action_timeout(request))
+    else
+      {:error, :not_found} -> {:error, :not_connected}
+      error -> error
+    end
+  end
+
+  defp skill_action_timeout(%{"operation" => "sync"}), do: :timer.minutes(5)
+  defp skill_action_timeout(%{"operation" => "refresh"}), do: :timer.minutes(1)
+  defp skill_action_timeout(_request), do: 30_000
+
+  defp skill_action(%{"operation" => op}) when op in ["refresh", "sync"],
+    do: {:ok, %{"operation" => op}}
+
+  defp skill_action(%{"operation" => op, "path" => path, "name" => name} = request)
+       when op in ["export", "delete"] do
+    if inventory_text?(path, 1024) and Path.type(path) == :absolute and
+         inventory_text?(name, 255) and name not in [".", ".."] and
+         not String.contains?(name, ["/", "\0"]) do
+      {:ok, Map.take(request, ~w(operation path name))}
+    else
+      {:error, :invalid_request}
+    end
+  end
+
+  defp skill_action(
+         %{"operation" => "export_chunk", "transfer_id" => id, "offset" => offset} = request
+       )
+       when is_binary(id) and byte_size(id) in 1..128 and is_integer(offset) and
+              offset in 0..16_777_215,
+       do: {:ok, Map.take(request, ~w(operation transfer_id offset))}
+
+  defp skill_action(%{"operation" => "export_close", "transfer_id" => id} = request)
+       when is_binary(id) and byte_size(id) in 1..128,
+       do: {:ok, Map.take(request, ~w(operation transfer_id))}
+
+  defp skill_action(_), do: {:error, :invalid_request}
+
+  @doc "Check whether a skill action still belongs to this channel."
+  def skill_action_pending?(host_id, call_id) do
+    case lookup(host_id) do
+      {:ok, pid} -> Manager.skill_action_pending?(pid, call_id)
+      _ -> false
+    end
+  end
+
+  @doc "Deliver a skill action response from the active channel."
+  def complete_skill_action(host_id, call_id, payload) when is_map(payload) do
+    with {:ok, pid} <- lookup(host_id) do
+      Manager.complete_skill_action(pid, call_id, payload)
+    end
+  end
+
+  def complete_skill_action(_host_id, _call_id, _payload), do: {:error, :invalid_response}
 
   @doc "Call a local tool exposed by the connected host agent."
   @spec call_local_tool(Ecto.UUID.t(), String.t(), map(), pos_integer()) ::

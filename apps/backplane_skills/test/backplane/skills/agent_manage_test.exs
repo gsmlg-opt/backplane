@@ -355,6 +355,13 @@ defmodule Backplane.Skills.AgentManageTest do
     assert {:ok, %{last_heartbeat_at: last_heartbeat_at}} = AgentManage.get_agent(host.id)
     assert :ok = AgentManage.register_connection(host, auth_token, replacement_channel, %{})
 
+    inventory = %{"directories" => [], "truncated" => false}
+
+    assert {:error, :not_connected} =
+             AgentManage.report_skill_inventory(host.id, inventory, first_channel)
+
+    assert :ok = AgentManage.report_skill_inventory(host.id, inventory, replacement_channel)
+
     assert {:ok,
             %{
               status: :online,
@@ -365,6 +372,118 @@ defmodule Backplane.Skills.AgentManageTest do
     assert :ok = AgentManage.update_runtime(host.id, %{"agent_version" => "0.2.0"})
     assert {:ok, %{runtime: runtime}} = AgentManage.get_agent(host.id)
     refute Map.has_key?(runtime, :capture)
+  end
+
+  test "refresh and sync negotiate independently of bulk actions and serialize per host" do
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{"name" => "skill-controls"})
+    refresh = %{"operation" => "refresh"}
+    sync = %{"operation" => "sync"}
+
+    :ok = AgentManage.register_connection(host, token, self(), %{skill_actions_supported: true})
+    assert {:error, :unsupported} = AgentManage.skill_action_request(host.id, refresh)
+
+    :ok = AgentManage.register_connection(host, token, self(), %{skill_controls_supported: true})
+
+    assert {:ok, %{skill_controls_supported: true, skill_inventory: nil}} =
+             AgentManage.get_agent(host.id)
+
+    pending = Task.async(fn -> AgentManage.skill_action_request(host.id, refresh) end)
+
+    assert_receive {:agent_push, "skill_action_request",
+                    %{"call_id" => id, "operation" => "refresh"}}
+
+    assert {:error, :busy} = AgentManage.skill_action_request(host.id, sync)
+    :ok = AgentManage.complete_skill_action(host.id, id, %{"ok" => true, "result" => %{}})
+    assert {:ok, %{}} = Task.await(pending)
+
+    pending = Task.async(fn -> AgentManage.skill_action_request(host.id, sync) end)
+
+    assert_receive {:agent_push, "skill_action_request",
+                    %{"call_id" => id, "operation" => "sync"}}
+
+    :ok =
+      AgentManage.complete_skill_action(host.id, id, %{
+        "ok" => true,
+        "result" => %{"installed" => -1}
+      })
+
+    assert {:error, :invalid_response} = Task.await(pending)
+
+    pending = Task.async(fn -> AgentManage.skill_action_request(host.id, sync) end)
+    assert_receive {:agent_push, "skill_action_request", %{"call_id" => id}}
+    :ok = AgentManage.register_connection(host, token, self(), %{})
+    assert {:error, :not_connected} = Task.await(pending)
+    assert {:error, :not_found} = AgentManage.complete_skill_action(host.id, id, %{})
+    assert {:error, :unsupported} = AgentManage.skill_action_request(host.id, sync)
+  end
+
+  test "installed skill actions use the current connection's inventory and prune only confirmed rows" do
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{"name" => "installed-skills"})
+    request = %{"operation" => "delete", "path" => "/one", "name" => "example"}
+    :ok = AgentManage.register_connection(host, token, self(), %{})
+    assert {:error, :unsupported} = AgentManage.skill_action_request(host.id, request)
+    :ok = AgentManage.register_connection(host, token, self(), %{skill_actions_supported: true})
+    rows = for name <- ["example", "other"], do: %{"name" => name, "managed" => false}
+
+    directories =
+      for root <- ["/one", "/alias", "/other"],
+          do: %{"path" => root, "status" => "available", "skills" => rows}
+
+    inventory = %{"directories" => directories, "truncated" => false}
+    :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
+
+    assert {:error, :not_reported} =
+             AgentManage.skill_action_request(host.id, %{request | "name" => "unknown"})
+
+    assert {:error, :invalid_request} =
+             AgentManage.skill_action_request(host.id, %{request | "name" => "../example"})
+
+    pending = Task.async(fn -> AgentManage.skill_action_request(host.id, request) end)
+    assert_receive {:agent_push, "skill_action_request", %{"call_id" => stale_call}}
+    :ok = AgentManage.register_connection(host, token, self(), %{skill_actions_supported: true})
+    assert {:error, :not_connected} = Task.await(pending)
+    success = %{"ok" => true, "result" => %{}}
+    assert {:error, :not_found} = AgentManage.complete_skill_action(host.id, stale_call, success)
+    assert {:error, :not_reported} = AgentManage.skill_action_request(host.id, request)
+
+    :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
+    pending = Task.async(fn -> AgentManage.skill_action_request(host.id, request) end)
+    assert_receive {:agent_push, "skill_action_request", %{"call_id" => id}}
+
+    assert {:error, :not_connected} =
+             Task.await(
+               Task.async(fn ->
+                 AgentManage.complete_skill_action(host.id, id, success)
+               end)
+             )
+
+    aliases = [
+      %{"path" => "/alias", "name" => "example"},
+      %{"path" => "/other", "name" => "other"}
+    ]
+
+    :ok =
+      AgentManage.complete_skill_action(host.id, id, %{
+        "ok" => true,
+        "result" => %{"removed" => aliases}
+      })
+
+    assert {:ok,
+            %{
+              "removed" => [
+                %{"path" => "/one", "name" => "example"},
+                %{"path" => "/alias", "name" => "example"}
+              ]
+            }} =
+             Task.await(pending)
+
+    assert {:ok, %{skill_inventory: %{"directories" => [first, second, third]}}} =
+             AgentManage.get_agent(host.id)
+
+    assert first["skills"] == second["skills"]
+    assert first["skills"] == [%{"name" => "other", "managed" => false}]
+    assert third["skills"] == rows
+    assert {:error, :not_found} = AgentManage.complete_skill_action(host.id, id, success)
   end
 
   test "plugin actions run through the connected host-agent channel" do

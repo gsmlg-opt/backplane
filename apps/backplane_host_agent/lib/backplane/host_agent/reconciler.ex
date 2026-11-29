@@ -39,6 +39,10 @@ defmodule Backplane.HostAgent.Reconciler do
       sorted_targets(desired["targets"] || []) != sorted_targets(field(local, :targets, [])) ->
         action(:update, desired)
 
+      is_map(desired["target_paths"]) and field(local, :target_paths, %{}) != %{} and
+          desired["target_paths"] != field(local, :target_paths) ->
+        action(:update, desired)
+
       true ->
         action(:noop, desired)
     end

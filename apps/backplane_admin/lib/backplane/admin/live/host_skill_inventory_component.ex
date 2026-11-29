@@ -1,0 +1,457 @@
+defmodule Backplane.Admin.HostSkillInventoryComponent do
+  @moduledoc false
+
+  use Backplane.Admin, :live_component
+
+  import Backplane.Admin.Components.Pagination
+
+  alias Backplane.Admin.Audit
+  alias Backplane.Skills.{AgentManage, HostSkillActions}
+
+  @per_page 25
+
+  @impl true
+  def mount(socket) do
+    {:ok,
+     assign(socket,
+       page: 1,
+       query: "",
+       status: "all",
+       selected: MapSet.new(),
+       confirmation: nil,
+       operation: nil,
+       result: nil,
+       control_result: nil
+     )}
+  end
+
+  @impl true
+  def update(assigns, socket) do
+    rows =
+      for directory <- get_in(assigns.inventory, ["directories"]) || [],
+          skill <- directory["skills"],
+          do: Map.put(skill, "path", directory["path"])
+
+    selected = socket.assigns.selected
+
+    current_selection =
+      if socket.assigns.operation not in [:delete, :upload] and not assigns.inventory_stale and
+           assigns.inventory do
+        MapSet.intersection(selected, MapSet.new(rows, &entry/1))
+      else
+        selected
+      end
+
+    socket =
+      socket
+      |> assign(assigns)
+      |> assign(
+        all_rows: rows,
+        selected: current_selection,
+        reported_directories: reported_directories(assigns.inventory)
+      )
+      |> load_page()
+
+    if selected == current_selection and available?(assigns),
+      do: {:ok, socket},
+      else: {:ok, assign(socket, :confirmation, nil)}
+  end
+
+  @impl true
+  def handle_event("filter", %{"query" => query, "status" => status}, socket)
+      when is_binary(query) and status in ["all", "synced", "local"] do
+    {:noreply, socket |> assign(query: query, status: status, page: 1) |> load_page()}
+  end
+
+  def handle_event("page", %{"page" => value}, socket) do
+    case Integer.parse(value) do
+      {page, ""} when page >= 1 and page <= socket.assigns.pages ->
+        {:noreply, socket |> assign(:page, page) |> load_page()}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event(
+        event,
+        _,
+        %{assigns: %{operation: operation, confirmation: confirmation}} = socket
+      )
+      when event in ["toggle-entry", "toggle-page", "clear-selection"] and
+             (not is_nil(operation) or not is_nil(confirmation)),
+      do: {:noreply, socket}
+
+  def handle_event("toggle-entry", %{"path" => path, "name" => name}, socket) do
+    entry = %{"path" => path, "name" => name}
+
+    if MapSet.member?(socket.assigns.page_entries, entry) do
+      {:noreply,
+       assign(socket, :selected, toggle_set(socket.assigns.selected, MapSet.new([entry])))}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("toggle-page", _, socket) do
+    {:noreply,
+     assign(socket, :selected, toggle_set(socket.assigns.selected, socket.assigns.page_entries))}
+  end
+
+  def handle_event("clear-selection", _, socket),
+    do: {:noreply, assign(socket, :selected, MapSet.new())}
+
+  def handle_event("cancel", _, socket), do: {:noreply, assign(socket, :confirmation, nil)}
+
+  def handle_event(
+        event,
+        _,
+        %{assigns: %{online: true, controls_supported: true, operation: nil, confirmation: nil}} =
+          socket
+      )
+      when event in ["refresh", "sync"] do
+    host_id = socket.assigns.host.id
+    action = if event == "refresh", do: :refresh, else: :sync
+
+    {:noreply,
+     socket
+     |> assign(operation: action, control_result: nil, result: nil)
+     |> start_async({:control, action}, fn ->
+       AgentManage.skill_action_request(host_id, %{"operation" => event})
+     end)}
+  end
+
+  def handle_event(event, _, socket) when event in ["refresh", "sync"], do: {:noreply, socket}
+
+  def handle_event(event, _, socket) when event in ["upload", "delete", "confirm-delete"] do
+    %{confirmation: confirmation, selected: selected} = socket.assigns
+
+    cond do
+      not available?(socket.assigns) or socket.assigns.operation != nil or
+          MapSet.size(selected) == 0 ->
+        {:noreply, socket}
+
+      event == "confirm-delete" and is_list(confirmation) ->
+        {:noreply, start_action(socket, :delete, confirmation)}
+
+      event == "delete" and is_nil(confirmation) ->
+        {:noreply, assign(socket, :confirmation, sorted_entries(selected))}
+
+      event == "upload" and is_nil(confirmation) ->
+        {:noreply, start_action(socket, :upload, sorted_entries(selected))}
+
+      true ->
+        {:noreply, socket}
+    end
+  end
+
+  defp start_action(socket, action, entries) do
+    host_id = socket.assigns.host.id
+
+    socket
+    |> assign(operation: action, confirmation: nil, result: nil, control_result: nil)
+    |> start_async(action, fn ->
+      result = HostSkillActions.run(host_id, action, entries)
+
+      if result.succeeded != [],
+        do: Audit.record("host_agent.skills.#{action}", "host_agent", host_id)
+
+      result
+    end)
+  end
+
+  @impl true
+  def handle_async({:control, action}, {:ok, outcome}, socket) do
+    {:noreply, assign(socket, operation: nil, control_result: {action, outcome})}
+  end
+
+  def handle_async({:control, action}, {:exit, _reason}, socket) do
+    {:noreply, assign(socket, operation: nil, control_result: {action, {:error, :unconfirmed}})}
+  end
+
+  def handle_async(action, {:ok, %{succeeded: succeeded, failed: failed}}, socket) do
+    {:noreply,
+     assign(socket,
+       operation: nil,
+       result: %{action: action, succeeded: succeeded, failed: failed},
+       selected: MapSet.difference(socket.assigns.selected, MapSet.new(succeeded))
+     )}
+  end
+
+  def handle_async(action, {:exit, _reason}, socket) do
+    failed = Enum.map(sorted_entries(socket.assigns.selected), &{&1, :unconfirmed})
+
+    {:noreply,
+     assign(socket, operation: nil, result: %{action: action, succeeded: [], failed: failed})}
+  end
+
+  defp toggle_set(selected, entries) do
+    if MapSet.subset?(entries, selected),
+      do: MapSet.difference(selected, entries),
+      else: MapSet.union(selected, entries)
+  end
+
+  defp sorted_entries(entries), do: Enum.sort_by(entries, &{&1["path"], &1["name"]})
+
+  defp available?(assigns),
+    do:
+      assigns.online and assigns.actions_supported and not assigns.inventory_stale and
+        not is_nil(assigns.inventory)
+
+  defp load_page(socket) do
+    %{query: query, status: status} = socket.assigns
+    query = query |> String.trim() |> String.downcase()
+    managed = %{"all" => nil, "synced" => true, "local" => false}[status]
+
+    rows =
+      for skill <- socket.assigns.all_rows,
+          is_nil(managed) or managed == skill["managed"],
+          String.contains?(String.downcase(skill["name"]), query) or
+            String.contains?(String.downcase(skill["path"]), query),
+          do: skill
+
+    pages = max(1, ceil(length(rows) / @per_page))
+    page = min(socket.assigns.page, pages)
+    rows = Enum.slice(rows, (page - 1) * @per_page, @per_page)
+
+    assign(socket,
+      page: page,
+      pages: pages,
+      rows: rows,
+      page_entries: MapSet.new(rows, &entry/1)
+    )
+  end
+
+  defp reported_directories(%{"active_directories" => paths}) when is_list(paths), do: paths
+  defp reported_directories(%{"active_directory" => path}) when is_binary(path), do: [path]
+  defp reported_directories(_inventory), do: nil
+  defp entry(skill), do: Map.take(skill, ["path", "name"])
+
+  defp checkbox_id(skill) do
+    key = :erlang.term_to_binary({skill["path"], skill["name"]})
+    "host-skill-select-" <> Base.url_encode64(:crypto.hash(:sha256, key), padding: false)
+  end
+
+  defp failure_message(reason) when reason in [:not_connected, :disconnected, :offline],
+    do: dgettext("errors", "The Host Agent disconnected.")
+
+  defp failure_message(reason) when reason in [:unsupported, :unsupported_operation],
+    do: dgettext("errors", "This Host Agent does not support the action.")
+
+  defp failure_message(reason) when reason in [:timeout, :unconfirmed],
+    do: dgettext("errors", "The outcome was not confirmed. Check the host before retrying.")
+
+  defp failure_message(reason) when reason in [:enoent, :not_found],
+    do: dgettext("errors", "The skill is no longer available on this host.")
+
+  defp failure_message(:not_reported),
+    do: dgettext("errors", "This skill is missing from the host's latest inventory.")
+
+  defp failure_message(:stale_skill),
+    do: dgettext("errors", "The skill changed on the host. Wait for a new inventory and retry.")
+
+  defp failure_message(:slug_conflict),
+    do: dgettext("errors", "A skill with this slug already exists in the catalog.")
+
+  defp failure_message(:busy),
+    do: dgettext("errors", "Another skill operation is already in progress on this host.")
+
+  defp failure_message({:error, reason}), do: failure_message(reason)
+  defp failure_message(reason) when is_atom(reason), do: Phoenix.Naming.humanize(reason)
+  defp failure_message(_reason), do: dgettext("errors", "The action failed.")
+
+  defp selection_header(assigns) do
+    ~H"""
+    <input id="host-skill-select-page" type="checkbox" class="checkbox checkbox-sm" phx-hook="SkillConfigSelection"
+      aria-label={dgettext("admin", "Select all skills on this page")} aria-checked={@selection_state}
+      checked={@selection_state == "true"} disabled={@locked or @rows == []} phx-target={@myself} phx-click="toggle-page" />
+    """
+  end
+
+  @impl true
+  def render(assigns) do
+    count = MapSet.size(assigns.selected)
+    page_selected = MapSet.size(MapSet.intersection(assigns.page_entries, assigns.selected))
+
+    selection_state =
+      cond do
+        page_selected == 0 -> "false"
+        page_selected == MapSet.size(assigns.page_entries) -> "true"
+        true -> "mixed"
+      end
+
+    assigns =
+      assign(assigns,
+        count: count,
+        selection_state: selection_state,
+        locked: assigns.operation != nil or assigns.confirmation != nil,
+        available: available?(assigns)
+      )
+
+    ~H"""
+    <div id={@id} class="space-y-3">
+      <div class="flex flex-wrap gap-2">
+        <.dm_btn id="refresh-host-skills" type="button" size="sm" variant="outline" disabled={not @online or not @controls_supported or @locked}
+          phx-target={@myself} phx-click="refresh">{dgettext("common", "Refresh")}</.dm_btn>
+        <.dm_btn id="sync-host-skills" type="button" size="sm" variant="outline" disabled={not @online or not @controls_supported or @locked}
+          phx-target={@myself} phx-click="sync">{dgettext("admin", "Sync from cloud")}</.dm_btn>
+      </div>
+      <p :if={not @online or not @controls_supported} class="text-sm text-on-surface-variant">
+        {if @online, do: dgettext("admin", "Update this Host Agent to refresh or sync skills on demand."),
+          else: dgettext("admin", "Connect this Host Agent to refresh or sync skills.")}
+      </p>
+      <div :if={@reported_directories} id="host-skill-active-directory" class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
+        <span>{dgettext("admin", "Reported deployment directories")}</span>
+        <code :for={path <- @reported_directories} class="wrap-anywhere">{path}</code>
+        <span :if={@reported_directories == []}>{dgettext("common", "None")}</span>
+      </div>
+      <p :if={@inventory && @inventory_stale} class="text-sm text-warning">{dgettext("admin", "Showing the last reported inventory.")}</p>
+      <p :if={get_in(@inventory, ["truncated"])} class="text-sm text-warning">{dgettext("admin", "The host inventory reached its reporting limit.")}</p>
+      <p :for={directory <- get_in(@inventory, ["directories"]) || []} :if={directory["status"] == "unavailable"} class="text-sm text-warning wrap-anywhere">
+        {dgettext("admin", "Could not read %{path}", path: directory["path"])}
+      </p>
+
+      <.form :if={@inventory} for={%{}} id="host-skill-inventory-search" phx-target={@myself} phx-change="filter" phx-submit="filter"
+        class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
+        <.dm_input id="host-installed-skill-query" name="query" type="search" phx-debounce="150" label={dgettext("admin", "Search installed skills")} value={@query} />
+        <.dm_select id="host-skill-sync-filter" name="status" label={dgettext("admin", "Sync status")} value={@status}
+          options={[{"all", dgettext("common", "All")}, {"synced", dgettext("admin", "Synced")}, {"local", dgettext("admin", "Local")}]} />
+      </.form>
+
+      <div :if={@inventory} class="flex flex-wrap items-center gap-3 text-sm">
+        <span id="host-skill-selected-count" role="status">{dgettext("admin", "%{count} selected", count: @count)}</span>
+        <.dm_btn id="host-skill-clear-selection" type="button" size="sm" variant="ghost" disabled={@locked or @count == 0}
+          phx-target={@myself} phx-click="clear-selection">{dgettext("admin", "Clear selection")}</.dm_btn>
+        <.dm_btn id="host-skill-upload-selected" type="button" size="sm" variant="outline" disabled={not @available or @locked or @count == 0}
+          phx-target={@myself} phx-click="upload">{dgettext("admin", "Upload (%{count})", count: @count)}</.dm_btn>
+        <.dm_btn id="host-skill-delete-selected" type="button" size="sm" variant="error" aria-haspopup="dialog"
+          disabled={not @available or @locked or @count == 0} phx-click={JS.push("delete", target: @myself) |> JS.push_focus()}>
+          {dgettext("admin", "Delete (%{count})", count: @count)}
+        </.dm_btn>
+      </div>
+      <p :if={@inventory && !@available} role="status" class="text-sm text-warning">
+        <%= cond do %>
+          <% not @online -> %>{dgettext("admin", "Connect this Host Agent to upload or delete installed skills.")}
+          <% not @actions_supported -> %>{dgettext("admin", "This Host Agent does not support uploading or deleting installed skills.")}
+          <% true -> %>{dgettext("admin", "Waiting for an inventory from the current connection before enabling host actions.")}
+        <% end %>
+      </p>
+      <p :if={@operation} role="status" class="text-sm">
+        <%= case @operation do %>
+          <% :refresh -> %>{dgettext("admin", "Refreshing installed skills…")}
+          <% :sync -> %>{dgettext("admin", "Syncing skills from cloud…")}
+          <% :delete -> %>{dgettext("admin", "Deleting %{count} selected skills…", count: @count)}
+          <% :upload -> %>{dgettext("admin", "Uploading %{count} selected skills…", count: @count)}
+        <% end %>
+      </p>
+      <.action_result :if={@result} result={@result} />
+      <.control_feedback :if={@control_result} result={@control_result} />
+
+      <div class="overflow-x-auto" role="region" aria-labelledby="host-skill-inventory-heading" tabindex="0">
+        <.dm_table id="host-installed-skills" data={@rows} class="w-full" aria-labelledby="host-skill-inventory-heading" compact hover>
+          <:col :let={skill} label={dgettext("admin", "Select")} header={selection_header(assigns)} class="w-px">
+            <input id={checkbox_id(skill)} type="checkbox" class="checkbox checkbox-sm"
+              aria-label={dgettext("admin", "Select %{name} in %{path}", name: skill["name"], path: skill["path"])}
+              checked={MapSet.member?(@selected, entry(skill))} disabled={@locked}
+              phx-target={@myself} phx-click="toggle-entry" phx-value-path={skill["path"]} phx-value-name={skill["name"]} />
+          </:col>
+          <:col :let={skill} label={dgettext("admin", "Skill")} class="min-w-28 wrap-anywhere">
+            {skill["name"]}
+            <Backplane.Admin.SkillComponents.manual_only_badge :if={skill["disable_model_invocation"] == true} />
+          </:col>
+          <:col :let={skill} label={dgettext("admin", "Directory")} class="min-w-36 wrap-anywhere"><code>{skill["path"]}</code></:col>
+          <:col :let={skill} label={dgettext("admin", "Synced")}>
+            {if skill["managed"], do: dgettext("admin", "Synced"), else: dgettext("admin", "Local")}
+          </:col>
+        </.dm_table>
+        <p :if={@rows == []} role="status" class="p-3 text-sm text-on-surface-variant">
+          <%= cond do %>
+            <% is_nil(@inventory) and not @online -> %>{dgettext("admin", "This Host Agent is offline. Installed skills will appear after it connects and reports its inventory.")}
+            <% is_nil(@inventory) -> %>{dgettext("admin", "Waiting for a skill inventory from this Host Agent.")}
+            <% @query == "" and @status == "all" -> %>{dgettext("admin", "No skills found in the scanned directories.")}
+            <% true -> %>{dgettext("admin", "No installed skills match these filters.")}
+          <% end %>
+        </p>
+      </div>
+      <.pagination id="host-skill-inventory-pages" page={@page} pages={@pages} target={@myself} />
+      <.dm_modal :if={@confirmation} id="host-skill-delete-modal" phx-hook="OpenAIServiceModal"
+        phx-remove={JS.dispatch("click", to: "#host-skill-delete-modal .dialog-close") |> JS.pop_focus()} close_label={dgettext("common", "Close")}>
+        <:title>{dgettext("admin", "Delete installed skills")}</:title>
+        <:body class="space-y-3">
+          <p>{dngettext("admin", "Permanently delete this skill directory from %{host}?",
+            "Permanently delete these %{count} skill directories from %{host}?", length(@confirmation), host: @host.name)}</p>
+          <p :if={Enum.any?(@all_rows, &(&1["managed"] && MapSet.member?(@selected, entry(&1))))} class="text-sm text-on-surface-variant">
+            {dgettext("admin", "Skills selected for deployment may be installed again on the next sync.")}
+          </p>
+          <ul class="max-h-60 overflow-y-auto">
+            <li :for={entry <- @confirmation}><code class="wrap-anywhere">{Path.join(entry["path"], entry["name"])}</code></li>
+          </ul>
+        </:body>
+        <:footer>
+          <.dm_btn type="button" variant="ghost" autofocus phx-target={@myself} phx-click="cancel">{dgettext("common", "Cancel")}</.dm_btn>
+          <.dm_btn type="button" id="confirm-host-skill-delete" variant="error" disabled={not @available}
+            phx-target={@myself} phx-click="confirm-delete">{dgettext("admin", "Delete (%{count})", count: length(@confirmation))}</.dm_btn>
+        </:footer>
+      </.dm_modal>
+    </div>
+    """
+  end
+
+  defp control_feedback(%{result: {:refresh, {:ok, _report}}} = assigns) do
+    ~H"""
+    <p role="status" id="host-skill-control-result" class="text-sm text-success">{dgettext("admin", "Installed skills refreshed.")}</p>
+    """
+  end
+
+  defp control_feedback(%{result: {:sync, {:ok, counts}}} = assigns) do
+    assigns = assign(assigns, :counts, counts)
+
+    ~H"""
+    <div id="host-skill-control-result" role="status" class="space-y-2 text-sm">
+      <p :if={@counts["failed"] > 0} class="text-error">{dgettext("admin", "Cloud sync finished with failures.")}</p>
+      <p :if={@counts["conflicts"] > 0} class="text-warning">{dgettext("admin", "Local skills with the same name were kept.")}</p>
+      <p :if={@counts["failed"] == 0 and @counts["conflicts"] == 0} class="text-success">{dgettext("admin", "Cloud sync complete.")}</p>
+      <dl class="flex flex-wrap gap-x-4 gap-y-1">
+        <div :for={{field, label} <- [
+          {"installed", dgettext("admin", "Installed")}, {"updated", dgettext("admin", "Updated")},
+          {"removed", dgettext("admin", "Removed")}, {"unchanged", dgettext("admin", "Unchanged")},
+          {"conflicts", dgettext("admin", "Conflicts")}, {"failed", dgettext("admin", "Failed")}
+        ]} class="flex gap-1"><dt>{label}</dt><dd>{@counts[field]}</dd></div>
+      </dl>
+    </div>
+    """
+  end
+
+  defp control_feedback(%{result: {action, {:error, reason}}} = assigns) do
+    assigns = assign(assigns, action: action, reason: reason)
+
+    ~H"""
+    <p role="alert" id="host-skill-control-result" class="text-sm text-error">
+      <strong>{if @action == :refresh, do: dgettext("common", "Refresh"), else: dgettext("admin", "Sync from cloud")}</strong> —
+      {failure_message(@reason)}
+    </p>
+    """
+  end
+
+  defp action_result(assigns) do
+    ~H"""
+    <div id="host-skill-action-result" class="space-y-2 text-sm" role="status">
+      <p>
+        {if @result.action == :delete, do: dgettext("admin", "Deleted %{count}.", count: length(@result.succeeded)),
+          else: dgettext("admin", "Uploaded %{count}.", count: length(@result.succeeded))}
+        <span :if={@result.failed != []} class="text-error">{dgettext("admin", "Failed %{count}.", count: length(@result.failed))}</span>
+      </p>
+      <details :if={@result.succeeded != []}>
+        <summary>{dgettext("admin", "Successful skills")}</summary>
+        <ul><li :for={entry <- @result.succeeded}><code class="wrap-anywhere">{Path.join(entry["path"], entry["name"])}</code></li></ul>
+      </details>
+      <ul :if={@result.failed != []}>
+        <li :for={{entry, reason} <- @result.failed} class="wrap-anywhere">
+          <code>{Path.join(entry["path"], entry["name"])}</code> — {failure_message(reason)}
+        </li>
+      </ul>
+      <.link :if={@result.action == :upload} navigate={~p"/skills/upload"} class="link">{dgettext("admin", "View uploaded skills")}</.link>
+    </div>
+    """
+  end
+end

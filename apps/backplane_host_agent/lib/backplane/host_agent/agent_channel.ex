@@ -5,7 +5,7 @@ defmodule Backplane.HostAgent.AgentChannel do
 
   use Phoenix.SocketClient.Channel
 
-  alias Backplane.HostAgent.{ApiForwarder, Services}
+  alias Backplane.HostAgent.{ApiForwarder, Services, SkillActions}
   alias Phoenix.SocketClient.Channel.Helpers
 
   # Rejoining belongs to Worker, which also refreshes the capture channel
@@ -23,6 +23,36 @@ defmodule Backplane.HostAgent.AgentChannel do
       {"plugin_call_result", plugin_call_result(payload, %{channel: self()})},
       state
     )
+  end
+
+  def handle_message(
+        "skill_action_request",
+        %{"call_id" => id, "operation" => op},
+        %{topic: "host_agent:" <> _, caller: worker} = state
+      )
+      when is_binary(id) and byte_size(id) == 36 and op in ["refresh", "sync"] do
+    if is_pid(worker) and Process.alive?(worker) do
+      # The join caller owns this connection. It needs this channel to process
+      # the desired-state, bundle and inventory pushes while the action runs.
+      send(worker, {:skill_control, self(), id, op})
+      {:noreply, state}
+    else
+      Helpers.handle_push_cast(
+        {"skill_action_result", %{"call_id" => id, "ok" => false, "error" => "unavailable"}},
+        state
+      )
+    end
+  end
+
+  def handle_message(
+        "skill_action_request",
+        %{"call_id" => id} = request,
+        %{topic: "host_agent:" <> _} = state
+      )
+      when is_binary(id) and byte_size(id) == 36 do
+    {actions, state} = skill_actions(state)
+    GenServer.cast(actions, {:request, request})
+    {:noreply, state}
   end
 
   def handle_message("api_services", payload, state) when is_map(payload) do
@@ -74,6 +104,26 @@ defmodule Backplane.HostAgent.AgentChannel do
   end
 
   def handle_message(_event, _payload, state), do: {:noreply, state}
+
+  @impl true
+  def handle_info({SkillActions, :report, inventory}, %{topic: "host_agent:" <> _} = state) do
+    {actions, state} = skill_actions(state)
+    GenServer.cast(actions, {:report, inventory})
+    {:noreply, state}
+  end
+
+  def handle_info(message, state), do: super(message, state)
+
+  defp skill_actions(state) do
+    pid = state.hooks[:skill_actions]
+
+    if is_pid(pid) and Process.alive?(pid) do
+      {pid, state}
+    else
+      {:ok, actions} = SkillActions.start(self())
+      {actions, put_in(state.hooks[:skill_actions], actions)}
+    end
+  end
 
   def plugin_call_result(payload), do: plugin_call_result(payload, %{})
 

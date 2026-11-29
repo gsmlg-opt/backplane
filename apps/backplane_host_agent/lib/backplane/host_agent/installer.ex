@@ -43,8 +43,9 @@ defmodule Backplane.HostAgent.Installer do
     slug = field(skill, :slug)
 
     with :ok <- validate_slug(slug),
-         {:ok, target_plan} <- resolve_remove_targets(skill, field(config, :targets, [])) do
-      remove_targets(slug, target_plan, field(config, :host_id))
+         {:ok, target_plan} <- resolve_remove_targets(skill, config),
+         :ok <- remove_targets(slug, target_plan, field(config, :host_id)) do
+      {:ok, field(skill, :targets, [])}
     end
   end
 
@@ -64,7 +65,11 @@ defmodule Backplane.HostAgent.Installer do
     with :ok <- validate_slug(slug),
          {:ok, targets} <- resolve_install_targets(skill, field(config, :targets, [])) do
       Enum.any?(targets, fn {_name, root} ->
-        not File.regular?(Path.join([root, slug, "SKILL.md"]))
+        path = Path.join(root, slug)
+
+        not File.regular?(Path.join(path, "SKILL.md")) or
+          (field(config, :skill_directory_override) == true and
+             not managed?(path, field(config, :host_id)))
       end)
     else
       _ -> true
@@ -72,64 +77,45 @@ defmodule Backplane.HostAgent.Installer do
   end
 
   defp resolve_install_targets(skill, targets, create_missing? \\ false) do
-    skill
-    |> Map.get("targets", [])
-    |> Enum.reduce_while({:ok, []}, fn target_name, {:ok, target_plan} ->
-      case target_for_install(targets, target_name) do
-        {:error, reason} ->
-          {:halt, {:error, reason}}
+    paths = LocalStore.paths_by_name(targets)
 
-        :skip ->
-          {:cont, {:ok, target_plan}}
+    plan =
+      for name <- field(skill, :targets, []),
+          root <- Map.get(paths, name, [nil]),
+          do: {name, root}
 
-        {:ok, target} ->
-          case target_root_for_install(target, target_name, create_missing?) do
-            {:ok, target_root} -> {:cont, {:ok, [{target_name, target_root} | target_plan]}}
-            {:error, reason} -> {:halt, {:error, reason}}
-          end
-      end
-    end)
-    |> case do
-      {:ok, target_plan} -> {:ok, Enum.reverse(target_plan)}
-      error -> error
+    case Enum.find(plan, fn {_name, root} -> not installable_root?(root, create_missing?) end) do
+      nil -> {:ok, plan}
+      {name, _root} -> {:error, {:target_missing, name}}
     end
   end
 
-  defp resolve_remove_targets(skill, targets) do
-    skill
-    |> field(:targets, [])
-    |> Enum.reduce_while({:ok, []}, fn target_name, {:ok, target_plan} ->
-      case LocalStore.target_by_name(targets, target_name) do
-        nil ->
-          {:halt, {:error, {:target_missing, target_name}}}
+  defp resolve_remove_targets(skill, config) do
+    configured = LocalStore.paths_by_name(field(config, :targets, []), false)
+    recorded = field(skill, :target_paths, %{})
+    override? = field(config, :skill_directory_override) == true
 
-        target ->
-          case LocalStore.field(target, :path) do
-            target_root when is_binary(target_root) ->
-              {:cont, {:ok, [{target_name, target_root} | target_plan]}}
+    plan =
+      for name <- field(skill, :targets, []),
+          roots = Map.get(configured, name, [nil]),
+          root <- List.wrap(Map.get(recorded, name, roots)),
+          # Retired deployment directories are left on disk, even when a skill is deselected.
+          not (override? and name == "agents") or root in roots,
+          do: {name, root}
 
-            _target_root ->
-              {:halt, {:error, {:target_missing, target_name}}}
-          end
-      end
-    end)
-    |> case do
-      {:ok, target_plan} -> {:ok, Enum.reverse(target_plan)}
-      error -> error
+    case Enum.find(plan, fn {_name, root} -> not is_binary(root) end) do
+      nil -> {:ok, plan}
+      {name, _root} -> {:error, {:target_missing, name}}
     end
   end
 
   defp remove_targets(slug, target_plan, owner) do
-    Enum.reduce_while(target_plan, {:ok, []}, fn {target_name, target_root}, {:ok, removed} ->
+    Enum.reduce_while(target_plan, :ok, fn {_name, target_root}, :ok ->
       case remove_one(target_root, slug, owner) do
-        :ok -> {:cont, {:ok, [target_name | removed]}}
+        :ok -> {:cont, :ok}
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
-    |> case do
-      {:ok, removed} -> {:ok, Enum.reverse(removed)}
-      error -> error
-    end
   end
 
   defp remove_one(target_root, slug, owner) do
@@ -149,7 +135,7 @@ defmodule Backplane.HostAgent.Installer do
       end
     end)
     |> case do
-      {:ok, installed} -> {:ok, Enum.reverse(installed)}
+      {:ok, installed} -> {:ok, installed |> Enum.reverse() |> Enum.uniq()}
       error -> error
     end
   end
@@ -181,6 +167,10 @@ defmodule Backplane.HostAgent.Installer do
     end
   end
 
+  @doc "Check the ownership marker in a skill installed by this host agent."
+  def managed?(path, owner) when is_binary(owner), do: owned?(path, owner)
+  def managed?(_path, _owner), do: false
+
   defp owned?(path, owner) do
     marker = Path.join(path, @owner_file)
 
@@ -192,33 +182,15 @@ defmodule Backplane.HostAgent.Installer do
     end
   end
 
-  defp target_for_install(targets, target_name) do
-    case LocalStore.target_by_name(targets, target_name) do
-      nil ->
-        {:error, {:target_missing, target_name}}
-
-      target ->
-        if LocalStore.field(target, :enabled, true) do
-          {:ok, target}
-        else
-          :skip
-        end
+  defp installable_root?(root, create_missing?) when is_binary(root) do
+    case File.stat(root) do
+      {:ok, %{type: :directory}} -> true
+      {:error, :enoent} -> create_missing?
+      _ -> false
     end
   end
 
-  defp target_root_for_install(target, target_name, create_missing?) do
-    case LocalStore.field(target, :path) do
-      target_root when is_binary(target_root) ->
-        case File.stat(target_root) do
-          {:ok, %{type: :directory}} -> {:ok, target_root}
-          {:error, :enoent} when create_missing? -> {:ok, target_root}
-          _ -> {:error, {:target_missing, target_name}}
-        end
-
-      _target_root ->
-        {:error, {:target_missing, target_name}}
-    end
-  end
+  defp installable_root?(_root, _create_missing?), do: false
 
   defp validate_slug(slug) when is_binary(slug) do
     if Regex.match?(@slug_format, slug) do

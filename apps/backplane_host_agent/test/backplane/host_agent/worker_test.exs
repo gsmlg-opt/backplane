@@ -1,7 +1,7 @@
 defmodule Backplane.HostAgent.WorkerTest do
   use ExUnit.Case, async: false
 
-  alias Backplane.HostAgent.{Config, Manifest, Worker}
+  alias Backplane.HostAgent.{AgentChannel, Config, Installer, Manifest, Worker}
 
   defmodule FakeChannel do
     def push(_channel, event, payload) do
@@ -1007,6 +1007,159 @@ defmodule Backplane.HostAgent.WorkerTest do
   end
 
   @tag :tmp_dir
+  test "run_once scans local skills and follows a saved deployment directory with no local targets",
+       %{tmp_dir: tmp_dir} do
+    config = %{config(tmp_dir) | targets: []}
+    destination = Path.join(tmp_dir, "custom")
+    local = Path.join(destination, "local-skill")
+    managed = Path.join(destination, "managed-skill")
+    empty = Path.join(destination, "not-a-skill")
+    Enum.each([local, managed, empty], &File.mkdir_p!/1)
+    File.write!(Path.join(local, "SKILL.md"), "# Local")
+    File.write!(Path.join(managed, "SKILL.md"), "# Managed")
+    File.write!(Path.join(managed, ".backplane-host-agent"), config.host_id)
+
+    desired = %{
+      "report_skill_inventory" => true,
+      "skill_directory" => destination,
+      "skills" => [
+        %{
+          "id" => "managed",
+          "slug" => "managed-skill",
+          "checksum" => "sha256:a",
+          "targets" => ["agents"]
+        }
+      ]
+    }
+
+    assert {:ok, _state} = Worker.run_once(state(config, desired: desired))
+    assert_receive {:install, _skill, %{targets: [%{name: "agents", path: ^destination}]}}
+
+    assert_receive {:push, "skill_inventory",
+                    %{"active_directory" => ^destination, "directories" => [directory | _]}}
+
+    assert %{
+             "path" => ^destination,
+             "status" => "available",
+             "skills" => [
+               %{"name" => "local-skill", "managed" => false},
+               %{"name" => "managed-skill", "managed" => true}
+             ]
+           } = directory
+
+    other = Path.join(tmp_dir, "other")
+
+    assert {:ok, _state} =
+             Worker.run_once(state(config, desired: %{desired | "skill_directory" => other}))
+
+    assert_receive {:install, _skill, %{targets: [%{name: "agents", path: ^other}]}}
+
+    assert {:ok, %{skills: [%{target_paths: %{"agents" => ^other}}]}} =
+             Manifest.read(config.manifest_path, config.machine_name)
+
+    assert File.regular?(Path.join(local, "SKILL.md"))
+  end
+
+  @tag :tmp_dir
+  test "sync installs each selected directory, preserves conflicts and stops when all are removed",
+       %{tmp_dir: tmp_dir} do
+    first = Path.join(tmp_dir, "first")
+    second = Path.join(tmp_dir, "second")
+    commands = Path.join(tmp_dir, "commands")
+    config = %{config(tmp_dir) | targets: [%{name: "commands", path: commands}]}
+
+    run = fn directories, skills ->
+      desired = %{
+        "skill_directories" => directories,
+        "report_skill_inventory" => true,
+        "skills" => skills
+      }
+
+      Worker.run_once(%{state(config, desired: desired) | installer_module: Installer})
+    end
+
+    skill = deployment_bundle(tmp_dir, "# First version")
+    conflict = Path.join(second, "repo-review")
+    File.mkdir_p!(conflict)
+    File.write!(Path.join(conflict, "SKILL.md"), "# Local")
+
+    assert {:error, error, _} = run.([first, second], [skill])
+    assert error =~ "local_skill_conflict"
+    assert File.read!(Path.join(conflict, "SKILL.md")) == "# Local"
+    refute File.exists?(Path.join(first, "repo-review"))
+    refute_received {:push, "get_skill_bundle", _}
+    File.rename!(conflict, Path.join(second, "local"))
+
+    assert {:ok, _} = run.([first, second], [skill])
+    assert_received {:push, "get_skill_bundle", _}
+
+    assert_received {:push, "sync_result",
+                     %{
+                       "results" => [
+                         %{"status" => "installed", "targets" => ["agents", "commands"]}
+                       ]
+                     }}
+
+    assert_received {:push, "skill_inventory",
+                     %{
+                       "active_directories" => [^first, ^second],
+                       "directories" => [
+                         %{
+                           "path" => ^first,
+                           "skills" => [%{"name" => "repo-review", "managed" => true}]
+                         },
+                         %{
+                           "path" => ^second,
+                           "skills" => [
+                             %{"name" => "local", "managed" => false},
+                             %{"name" => "repo-review", "managed" => true}
+                           ]
+                         }
+                         | _
+                       ]
+                     }}
+
+    assert {:ok,
+            %{
+              skills: [%{target_paths: %{"agents" => [^first, ^second], "commands" => ^commands}}]
+            }} =
+             Manifest.read(config.manifest_path, config.machine_name)
+
+    read_skill = fn root -> File.read!(Path.join([root, "repo-review", "SKILL.md"])) end
+    assert Enum.all?([first, second, commands], &(read_skill.(&1) == "# First version"))
+
+    assert {:ok, _} = run.([second, first], [skill])
+    assert_received {:push, "sync_result", %{"results" => [%{"status" => "noop"}]}}
+    refute_received {:push, "get_skill_bundle", _}
+
+    updated = deployment_bundle(tmp_dir, "# Updated")
+    assert {:ok, _} = run.([first, second], [updated])
+    assert_received {:push, "get_skill_bundle", _}
+    assert Enum.all?([first, second, commands], &(read_skill.(&1) == "# Updated"))
+
+    next = deployment_bundle(tmp_dir, "# Only active roots")
+    assert {:ok, _} = run.([], [next])
+    assert_received {:push, "skill_inventory", %{"active_directories" => []}}
+    assert_received {:push, "sync_result", %{"results" => []}}
+    assert {:ok, _} = run.([], [])
+    refute_received {:push, "get_skill_bundle", _}
+    assert Enum.all?([first, second, commands], &(read_skill.(&1) == "# Updated"))
+
+    assert {:ok, _} = run.([second], [next])
+    assert read_skill.(first) == "# Updated"
+    assert read_skill.(second) == "# Only active roots"
+    assert read_skill.(commands) == "# Only active roots"
+
+    # Deselect the skill and retire its recorded directory in the same sync.
+    assert {:ok, _} = run.([first], [])
+    assert read_skill.(first) == "# Updated"
+    assert read_skill.(second) == "# Only active roots"
+    refute File.exists?(Path.join(commands, "repo-review"))
+    assert File.read!(Path.join([second, "local", "SKILL.md"])) == "# Local"
+    assert {:ok, %{skills: []}} = Manifest.read(config.manifest_path, config.machine_name)
+  end
+
+  @tag :tmp_dir
   test "run_once fetches desired state when not injected", %{tmp_dir: tmp_dir} do
     config = config(tmp_dir)
 
@@ -1026,7 +1179,7 @@ defmodule Backplane.HostAgent.WorkerTest do
     assert {:ok, _updated} = Worker.run_once(state(config))
 
     assert_receive {:push, "heartbeat", %{"machine_name" => "t430"}}
-    assert_receive {:push, "get_desired", %{}}
+    assert_receive {:push, "get_desired", %{"skill_directories" => true}}
     assert_receive {:install, desired_skill, install_config}
     assert desired_skill["slug"] == "repo-review"
     assert_install_config(install_config, config)
@@ -1258,6 +1411,163 @@ defmodule Backplane.HostAgent.WorkerTest do
 
     assert %{"skill_slug" => "old-skill", "status" => "removed", "skill_id" => nil} = removal
     assert {:ok, %Manifest{skills: []}} = Manifest.read(config.manifest_path, config.machine_name)
+  end
+
+  @tag :tmp_dir
+  test "manual refresh reports current disk metadata without reconciling or writing a manifest",
+       %{tmp_dir: tmp_dir} do
+    config = config(tmp_dir)
+    root = Path.join(tmp_dir, "reported")
+
+    flags = [
+      {"absent", "name: absent"},
+      {"allowed", "name: allowed\ndisable-model-invocation: false"},
+      {"disabled", "name: disabled\ndisable-model-invocation: true"},
+      {"invalid", "name: invalid\ndisable-model-invocation: 'false'"},
+      {"malformed", "["}
+    ]
+
+    for {name, header} <- flags do
+      path = Path.join(root, name)
+      File.mkdir_p!(path)
+      File.write!(Path.join(path, "SKILL.md"), "---\n#{header}\n---\nDetails.\n")
+    end
+
+    desired = %{
+      "skill_directories" => [root],
+      "skills" => [%{"slug" => "new", "targets" => ["agents"]}]
+    }
+
+    Process.put({FakeChannel, "get_desired"}, {:ok, desired})
+    worker = state(config)
+    assert %{"ok" => true, "result" => %{}} = manual_control(worker, "refresh")
+    assert_received {:push, "get_desired", _}
+    assert_received {:push, "skill_inventory", %{"directories" => [%{"skills" => skills} | _]}}
+    values = Map.new(skills, &{&1["name"], Map.fetch(&1, "disable_model_invocation")})
+
+    assert values == %{
+             "absent" => {:ok, false},
+             "allowed" => {:ok, false},
+             "disabled" => {:ok, true},
+             "invalid" => :error,
+             "malformed" => :error
+           }
+
+    refute File.exists?(config.manifest_path)
+    refute_received {:install, _, _}
+    refute_received {:push, "sync_result", _}
+    refute_received {:push, "heartbeat", _}
+    Process.put({FakeChannel, "skill_inventory"}, {:error, :not_connected})
+    assert %{"ok" => false, "error" => "refresh_failed"} = manual_control(worker, "refresh")
+
+    assert %{"ok" => false, "error" => "unavailable"} =
+             manual_control(%{worker | channel: nil}, "refresh")
+  end
+
+  @tag :tmp_dir
+  test "manual sync reports installed, repaired, unchanged, removed and skipped skills",
+       %{tmp_dir: tmp_dir} do
+    config = config(tmp_dir)
+    root = Path.join(tmp_dir, "install")
+    local = Path.join(root, "local")
+    File.mkdir_p!(local)
+    File.write!(Path.join(local, "SKILL.md"), "# Local")
+    skill = Map.put(deployment_bundle(tmp_dir, "# Published version"), "targets", ["agents"])
+    conflict = %{skill | "slug" => "local"}
+    invalid = %{skill | "slug" => "bad/slug"}
+    desired = %{"skill_directories" => [root], "skills" => [skill, conflict, invalid]}
+    worker = %{state(config) | installer_module: Installer}
+
+    sync = fn policy ->
+      Process.put({FakeChannel, "get_desired"}, {:ok, policy})
+      assert %{"ok" => true, "result" => counts} = manual_control(worker, "sync")
+      assert_received {:push, "skill_inventory", _}
+      assert_received {:push, "sync_result", _}
+      counts
+    end
+
+    assert sync.(desired) == %{
+             "installed" => 1,
+             "updated" => 0,
+             "unchanged" => 0,
+             "removed" => 0,
+             "conflicts" => 1,
+             "failed" => 1
+           }
+
+    installed = Path.join([root, "repo-review", "SKILL.md"])
+    assert File.read!(installed) == "# Published version"
+
+    assert {:ok, %{skills: [%{slug: "repo-review"}]}} =
+             Manifest.read(config.manifest_path, "t430")
+
+    assert %{"unchanged" => 1, "updated" => 0} = sync.(%{desired | "skills" => [skill]})
+    File.rm!(installed)
+    assert %{"updated" => 1} = sync.(%{desired | "skills" => [skill]})
+    assert File.read!(installed) == "# Published version"
+    assert %{"removed" => 1} = sync.(%{desired | "skills" => []})
+    refute File.exists?(installed)
+    assert File.read!(Path.join(local, "SKILL.md")) == "# Local"
+
+    assert sync.(%{desired | "skill_directories" => []}) == %{
+             "installed" => 0,
+             "updated" => 0,
+             "unchanged" => 0,
+             "removed" => 0,
+             "conflicts" => 0,
+             "failed" => 0
+           }
+
+    refute_received {:push, "config_report", _}
+
+    Process.put({FakeChannel, "skill_inventory"}, {:error, :not_connected})
+    assert %{"ok" => false, "error" => "sync_failed"} = manual_control(worker, "sync")
+  end
+
+  defp manual_control(worker, op) do
+    id = "9ef8fcdf-0aa4-4cab-8bc6-7d929024292e"
+    channel = %{caller: self(), topic: "host_agent:local", hooks: %{}}
+
+    assert {:noreply, ^channel} =
+             AgentChannel.handle_message(
+               "skill_action_request",
+               %{"call_id" => id, "operation" => op},
+               channel
+             )
+
+    assert_receive {:skill_control, _, ^id, ^op} = message
+    assert {:noreply, _} = Worker.handle_info(message, worker)
+    assert_receive {:"$gen_cast", {:push, "skill_action_result", %{"call_id" => ^id} = result}}
+    result
+  end
+
+  defp deployment_bundle(tmp_dir, contents) do
+    archive = Path.join(tmp_dir, "repo-review.tar.gz")
+
+    :ok =
+      :erl_tar.create(String.to_charlist(archive), [{~c"repo-review/SKILL.md", contents}], [
+        :compressed
+      ])
+
+    bytes = File.read!(archive)
+
+    chunk = %{
+      "chunk_index" => 0,
+      "chunk_count" => 1,
+      "encoding" => "base64",
+      "data" => Base.encode64(bytes)
+    }
+
+    Process.put({FakeChannel, "get_skill_bundle"}, {:ok, chunk})
+
+    %{
+      "id" => "repo-review",
+      "slug" => "repo-review",
+      "name" => "Repo Review",
+      "targets" => ["agents", "commands"],
+      "checksum" => "sha256:" <> Base.encode16(:crypto.hash(:sha256, bytes), case: :lower),
+      "bundle" => %{"transport" => "websocket", "event" => "get_skill_bundle"}
+    }
   end
 
   defp socket_supervisor(id) do

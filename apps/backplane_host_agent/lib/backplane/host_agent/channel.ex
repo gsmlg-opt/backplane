@@ -73,7 +73,13 @@ defmodule Backplane.HostAgent.Channel do
         Phoenix.SocketClient.Channel
       )
 
-    payload = Map.put(join_payload(config), "host_api", %{"protocol" => "host_api.v1"})
+    payload =
+      Map.merge(join_payload(config), %{
+        "host_api" => %{"protocol" => "host_api.v1"},
+        "skill_actions" => true,
+        "skill_controls" => true
+      })
+
     channel_join_module.join(socket, "host_agent:#{host_id}", payload)
   end
 

@@ -25,6 +25,7 @@ defmodule Backplane.HostAgent.Config do
     :capture,
     :telemetry,
     :diagnostics,
+    :skill_directory_override,
     interval_ms: 60_000,
     targets: [],
     http_bind: "127.0.0.1",

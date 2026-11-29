@@ -37,6 +37,18 @@ defmodule Backplane.HostAgent.MemoryDisabledConnectionTest do
       {:push, {:text, Formata.JSON.encode!(reply)}, owner}
     end
 
+    def handle_info({:skill_control, id, operation}, owner) do
+      frame = [
+        nil,
+        nil,
+        "host_agent:memory-disabled-host",
+        "skill_action_request",
+        %{"call_id" => id, "operation" => operation}
+      ]
+
+      {:push, {:text, Formata.JSON.encode!(frame)}, owner}
+    end
+
     def handle_info(_message, owner), do: {:ok, owner}
   end
 
@@ -109,7 +121,12 @@ defmodule Backplane.HostAgent.MemoryDisabledConnectionTest do
     on_exit(fn -> if Process.alive?(worker), do: GenServer.stop(worker) end)
     assert_receive {:hub_connect, ["fixture-host-token"]}, 2_000
     assert_receive {:hub_event, peer, "phx_join", offer}, 2_000
-    assert offer == %{"host_api" => %{"protocol" => "host_api.v1"}}
+
+    assert offer == %{
+             "host_api" => %{"protocol" => "host_api.v1"},
+             "skill_actions" => true,
+             "skill_controls" => true
+           }
 
     assert_receive {:hub_event, ^peer, "config_report", report}, 2_000
     assert report["memory"]["enabled"] == false
@@ -144,6 +161,20 @@ defmodule Backplane.HostAgent.MemoryDisabledConnectionTest do
     assert second.last_error == nil
     refute_received {:hub_connect, _}
     refute_received {:hub_event, _, "phx_join", _}
+
+    # The worker must still be able to push and receive inventory acknowledgments
+    # through the very channel that initiated the control request.
+    for operation <- ["refresh", "sync"] do
+      id = String.pad_trailing(operation, 36, "0")
+      send(peer, {:skill_control, id, operation})
+      assert_receive {:hub_event, ^peer, "skill_inventory", %{"directories" => _}}, 10_000
+
+      assert_receive {:hub_event, ^peer, "skill_action_result",
+                      %{"call_id" => ^id, "ok" => true, "result" => result}},
+                     10_000
+
+      if operation == "refresh", do: assert(result == %{}), else: assert(result["installed"] == 0)
+    end
 
     assert :ok = GenServer.stop(worker)
     refute Process.alive?(second.channel)

@@ -1,0 +1,112 @@
+defmodule Backplane.Skills.HostSkillActions do
+  @moduledoc "Delete installed host skills or import their bundles into Skills Upload."
+
+  alias Backplane.SkillProtocol.TemporaryStorage
+  alias Backplane.Skills
+  alias Backplane.Skills.AgentManage
+
+  @chunk_bytes 192 * 1024
+  @max_archive_bytes 16 * 1024 * 1024
+
+  def run(host_id, action, entries) when action in [:delete, :upload] and is_list(entries) do
+    {results, _removed} =
+      entries
+      |> Enum.uniq()
+      |> Enum.map_reduce(MapSet.new(), fn entry, removed ->
+        case perform(action, host_id, entry, removed) do
+          {:ok, removed} -> {{entry, :ok}, removed}
+          {:error, reason} -> {{entry, {:error, reason}}, removed}
+        end
+      end)
+
+    %{
+      succeeded: for({entry, :ok} <- results, do: entry),
+      failed: for({entry, {:error, reason}} <- results, do: {entry, reason})
+    }
+  end
+
+  defp perform(:delete, host_id, %{"path" => path, "name" => name} = entry, removed)
+       when is_binary(path) and is_binary(name) do
+    if MapSet.member?(removed, {path, name}) do
+      {:ok, removed}
+    else
+      with {:ok, %{} = result} <- request(host_id, "delete", entry),
+           aliases when is_list(aliases) <- Map.get(result, "removed", []) do
+        # Two reported roots can be aliases for one directory on the host.
+        aliases =
+          for %{"path" => root, "name" => ^name} <- aliases, is_binary(root), do: {root, name}
+
+        {:ok, Enum.into([{path, name} | aliases], removed)}
+      else
+        {:error, _} = error -> error
+        _ -> {:error, :invalid_response}
+      end
+    end
+  end
+
+  defp perform(:upload, host_id, %{"path" => path, "name" => name} = entry, removed)
+       when is_binary(path) and is_binary(name) do
+    with {:ok, transfer} <- request(host_id, "export", entry),
+         {:ok, chunks} <- download(host_id, transfer),
+         :ok <- ingest(name, chunks) do
+      {:ok, removed}
+    end
+  end
+
+  defp perform(_action, _host_id, _entry, _removed), do: {:error, :invalid_request}
+
+  defp download(host_id, %{"transfer_id" => id, "size" => size, "sha256" => digest})
+       when is_binary(id) and is_integer(size) and size in 1..@max_archive_bytes and
+              is_binary(digest) do
+    try do
+      with {:ok, chunks} <- fetch_chunks(host_id, id, size, 0, []) do
+        if Base.encode16(:crypto.hash(:sha256, chunks), case: :lower) == digest,
+          do: {:ok, chunks},
+          else: {:error, :checksum_mismatch}
+      end
+    after
+      request(host_id, "export_close", %{"transfer_id" => id})
+    end
+  end
+
+  defp download(_host_id, _transfer), do: {:error, :invalid_response}
+
+  defp fetch_chunks(_host_id, _id, size, size, chunks), do: {:ok, Enum.reverse(chunks)}
+
+  defp fetch_chunks(host_id, id, size, offset, chunks) do
+    length = min(size - offset, @chunk_bytes)
+
+    with {:ok, %{"offset" => ^offset, "data" => encoded}} when is_binary(encoded) <-
+           request(host_id, "export_chunk", %{"transfer_id" => id, "offset" => offset}),
+         true <- byte_size(encoded) == 4 * div(length + 2, 3),
+         {:ok, chunk} when byte_size(chunk) == length <- Base.decode64(encoded) do
+      fetch_chunks(host_id, id, size, offset + length, [chunk | chunks])
+    else
+      {:error, _reason} = error -> error
+      _ -> {:error, :invalid_response}
+    end
+  end
+
+  defp ingest(name, chunks) do
+    with {:ok, dir} <- TemporaryStorage.directory(System.tmp_dir!(), "backplane-host-upload") do
+      try do
+        path = Path.join(dir, "skill.tar.gz")
+
+        with :ok <- TemporaryStorage.write_file(path, chunks),
+             {:ok, _skill} <-
+               Skills.ingest_archive(%{path: path, filename: name <> ".tar.gz"}, []) do
+          :ok
+        else
+          {:error, {:slug_conflict, _}} -> {:error, :slug_conflict}
+          {:error, _reason} -> {:error, :import_failed}
+        end
+      after
+        File.rm_rf(dir)
+      end
+    end
+  end
+
+  defp request(host_id, operation, params) do
+    AgentManage.skill_action_request(host_id, Map.put(params, "operation", operation))
+  end
+end

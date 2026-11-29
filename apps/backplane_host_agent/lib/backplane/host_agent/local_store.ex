@@ -3,12 +3,20 @@ defmodule Backplane.HostAgent.LocalStore do
   Small local target lookup helpers for the host agent.
   """
 
-  def enabled_targets(targets) do
-    Enum.filter(targets, fn target -> field(target, :enabled, true) end)
-  end
+  def paths_by_name(targets, enabled_only? \\ true) do
+    targets
+    |> Enum.group_by(&field(&1, :name))
+    |> Map.new(fn {name, group} ->
+      # Only the agents target supports multiple deployment directories.
+      group = if name == "agents", do: group, else: Enum.take(group, 1)
 
-  def target_by_name(targets, name) do
-    Enum.find(targets, fn target -> field(target, :name) == name end)
+      paths =
+        for target <- group,
+            not enabled_only? or field(target, :enabled, true),
+            do: field(target, :path)
+
+      {name, Enum.uniq(paths)}
+    end)
   end
 
   def field(map, key, default \\ nil) do

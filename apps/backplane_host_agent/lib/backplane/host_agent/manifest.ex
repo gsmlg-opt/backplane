@@ -80,10 +80,14 @@ defmodule Backplane.HostAgent.Manifest do
       version: Map.get(skill, "version"),
       checksum: Map.get(skill, "checksum"),
       targets: Map.get(skill, "targets") || [],
+      target_paths: Map.get(skill, "target_paths") |> paths_map(),
       owned: Map.get(skill, "owned") != false,
       installed_at: Map.get(skill, "installed_at")
     }
   end
+
+  defp paths_map(paths) when is_map(paths), do: paths
+  defp paths_map(_paths), do: %{}
 
   defp to_json(%__MODULE__{} = manifest) do
     %{

@@ -149,6 +149,8 @@ defmodule Backplane.HostAgent.Reporter do
   defp blank_to_nil(value) when value in [nil, ""], do: nil
   defp blank_to_nil(value), do: value
 
+  defp safe_settings(nil, _keys), do: %{}
+
   defp safe_settings(config, keys) do
     config
     |> stringify_keys()

@@ -20,6 +20,54 @@ defmodule Backplane.Skills.DesiredStateTest do
   end
 
   describe "for_host/1" do
+    test "starts with the default directory and reads legacy single-directory settings" do
+      {:ok, host} = Hosts.create_agent(%{name: "deployment-default"})
+
+      for {stored, expected} <- [
+            {%{}, ["~/.agents/skills"]},
+            {%{"directory" => nil}, ["~/.agents/skills"]},
+            {%{"directory" => "/srv/host-skills"}, ["/srv/host-skills"]}
+          ] do
+        previous = %{host | skill_selection: stored}
+        assert HostSkillSelection.settings(previous)["directories"] == expected
+        assert {:ok, %{skill_directories: ^expected}} = DesiredState.for_host(previous)
+      end
+    end
+
+    test "persists multiple deployment directories and an explicit empty list for this host" do
+      {:ok, host} = Hosts.create_agent(%{name: "directory-list"})
+      paths = ["/srv/one", "~/skills/two"]
+
+      assert {:ok, host} =
+               HostSkillSelection.put(host, %{
+                 "mode" => "all",
+                 "directories" => paths ++ [" /srv/one "]
+               })
+
+      assert {:ok, host} = HostSkillSelection.put(host, %{"mode" => "selected"})
+      assert {:ok, %{skill_directories: ^paths}} = DesiredState.for_host(host)
+
+      for invalid <- ["relative", "/srv/../etc", "/", "~", nil, ""] do
+        assert {:error, :invalid_directory} =
+                 HostSkillSelection.put(host, %{
+                   "mode" => "all",
+                   "directories" => ["/ok", invalid]
+                 })
+      end
+
+      reloaded = Repo.reload!(host)
+      assert reloaded.skill_selection["directories"] == paths
+
+      assert {:ok, host} =
+               HostSkillSelection.put(reloaded, %{"mode" => "all", "directories" => []})
+
+      host = Repo.reload!(host)
+      assert HostSkillSelection.settings(host)["directories"] == []
+
+      assert {:ok, %{skill_directories: [], report_skill_inventory: true}} =
+               DesiredState.for_host(host)
+    end
+
     test "deploys all published skills by default and applies host-specific group and individual choices" do
       {:ok, host} = Hosts.create_agent(%{name: "grouped-host"})
       {:ok, other} = Hosts.create_agent(%{name: "default-host"})

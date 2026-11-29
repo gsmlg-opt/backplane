@@ -4,25 +4,43 @@ defmodule Backplane.Skills.HostSkillSelection do
   import Ecto.Query
 
   alias Backplane.Repo
-  alias Backplane.Skills.{AgentManage, Host, HostAssignment, Revision, Skill}
+  alias Backplane.Skills.{AgentManage, Host, HostAssignment, Publication, Revision, Skill}
+
+  require Publication
 
   @default_targets ["agents"]
+  @default_directory "~/.agents/skills"
+
+  def default_directory, do: @default_directory
 
   def settings(%Host{skill_selection: selection}) do
+    selection = selection || %{}
+
     Map.merge(
       %{"mode" => "all", "tags" => [], "categories" => [], "include" => [], "exclude" => []},
-      selection || %{}
+      Map.delete(selection, "directory")
     )
+    |> Map.put("directories", directories(selection))
   end
 
   def put(%Host{} = host, %{"mode" => mode} = selection) when mode in ["all", "selected"] do
     fields = Map.take(selection, ["tags", "categories", "include", "exclude"])
 
-    if Enum.all?(fields, fn {_key, value} -> is_list(value) and Enum.all?(value, &is_binary/1) end) do
+    paths =
+      if Map.has_key?(selection, "directories") or Map.has_key?(selection, "directory"),
+        do: directories(selection),
+        else: settings(host)["directories"]
+
+    with {:ok, paths} <- normalize_directories(paths),
+         true <-
+           Enum.all?(fields, fn {_key, value} ->
+             is_list(value) and Enum.all?(value, &is_binary/1)
+           end) do
       selection =
         fields
         |> Map.new(fn {key, values} -> {key, Enum.uniq(values)} end)
         |> Map.put("mode", mode)
+        |> Map.put("directories", paths)
 
       with {:ok, saved} <-
              host |> Ecto.Changeset.change(skill_selection: selection) |> Repo.update() do
@@ -30,11 +48,47 @@ defmodule Backplane.Skills.HostSkillSelection do
         {:ok, saved}
       end
     else
-      {:error, :invalid_selection}
+      false -> {:error, :invalid_selection}
+      {:error, _reason} = error -> error
     end
   end
 
   def put(_host, _selection), do: {:error, :invalid_selection}
+
+  defp directories(%{"directories" => paths}), do: paths
+  defp directories(%{"directory" => path}) when is_binary(path) and path != "", do: [path]
+  defp directories(_selection), do: [@default_directory]
+
+  defp normalize_directories(paths) when is_list(paths) and length(paths) <= 50 do
+    Enum.reduce_while(paths, {:ok, []}, fn path, {:ok, acc} ->
+      case normalize_directory(path) do
+        {:ok, normalized} -> {:cont, {:ok, [normalized | acc]}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, paths} -> {:ok, paths |> Enum.reverse() |> Enum.uniq()}
+      error -> error
+    end
+  end
+
+  defp normalize_directories(_paths), do: {:error, :invalid_directory}
+
+  defp normalize_directory(directory)
+       when is_binary(directory) and byte_size(directory) <= 1024 do
+    directory = String.trim(directory)
+
+    if String.valid?(directory) and String.starts_with?(directory, ["/", "~/"]) and
+         not String.contains?(directory, ["\0", "\r", "\n"]) and
+         Enum.any?(String.split(directory, "/", trim: true), &(&1 not in [".", "~"])) and
+         ".." not in String.split(directory, "/") do
+      {:ok, directory}
+    else
+      {:error, :invalid_directory}
+    end
+  end
+
+  defp normalize_directory(_directory), do: {:error, :invalid_directory}
 
   def selected?(%{"mode" => "all"}, _skill), do: true
 
@@ -83,6 +137,9 @@ defmodule Backplane.Skills.HostSkillSelection do
       |> offset(^((page - 1) * per_page))
       |> limit(^per_page)
       |> select([skill: s], map(s, [:id, :name, :slug, :tags, :category]))
+      |> select_merge([skill: s, revision: r], %{
+        disable_model_invocation: Publication.disable_model_invocation(s, r)
+      })
       |> Repo.all()
 
     %{skills: skills, total: total}

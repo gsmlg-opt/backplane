@@ -30,7 +30,10 @@ defmodule Backplane.Api.HostAgentChannel do
              socket.assigns.host,
              socket.assigns.auth_token,
              self(),
-             metadata
+             Map.merge(metadata, %{
+               skill_actions_supported: match?(%{"skill_actions" => true}, payload),
+               skill_controls_supported: match?(%{"skill_controls" => true}, payload)
+             })
            ) do
       PubSubBroadcaster.subscribe(PubSubBroadcaster.mcp_notifications_topic())
 
@@ -71,6 +74,18 @@ defmodule Backplane.Api.HostAgentChannel do
     invalid_payload(socket)
   end
 
+  def handle_in("skill_inventory", payload, socket) do
+    if active_token?(socket) do
+      case AgentManage.report_skill_inventory(socket.assigns.host.id, payload, self()) do
+        :ok -> {:reply, {:ok, %{"ok" => true}}, socket}
+        {:error, :not_connected} -> {:reply, {:error, %{"reason" => "not_connected"}}, socket}
+        {:error, _reason} -> invalid_payload(socket)
+      end
+    else
+      {:reply, {:error, %{"reason" => "unauthorized"}}, socket}
+    end
+  end
+
   def handle_in("api_services_registered", payload, socket) do
     Backplane.Api.HostApiChannel.registered(socket, payload, active_token?(socket))
   end
@@ -79,11 +94,15 @@ defmodule Backplane.Api.HostAgentChannel do
     Backplane.Api.HostApiChannel.response(socket, payload, active_token?(socket))
   end
 
-  def handle_in("get_desired", _payload, socket) do
+  def handle_in("get_desired", payload, socket) do
     with true <- active_token?(socket),
          %Backplane.Skills.Host{} = host <- Hosts.get_host(socket.assigns.host.id) do
       {:ok, desired_state} = DesiredState.for_host(host)
-      {:reply, {:ok, json_shape(desired_state)}, socket}
+
+      case deployment_directories(desired_state, host, payload) do
+        {:ok, desired} -> {:reply, {:ok, json_shape(desired)}, socket}
+        :unsupported -> {:reply, {:error, %{"reason" => "skill_directories_unsupported"}}, socket}
+      end
     else
       _ -> {:reply, {:error, %{"reason" => "unauthorized"}}, socket}
     end
@@ -152,6 +171,21 @@ defmodule Backplane.Api.HostAgentChannel do
 
   def handle_in("sync_error", _payload, socket) do
     invalid_payload(socket)
+  end
+
+  def handle_in("skill_action_result", %{"call_id" => id} = payload, socket)
+      when is_binary(id) and byte_size(id) == 36 do
+    host_id = socket.assigns.host.id
+
+    if active_token?(socket) do
+      case AgentManage.complete_skill_action(host_id, id, payload) do
+        :ok -> {:reply, {:ok, %{"ok" => true}}, socket}
+        {:error, _} -> invalid_payload(socket)
+      end
+    else
+      AgentManage.complete_skill_action(host_id, id, %{"ok" => false, "error" => "unauthorized"})
+      {:reply, {:error, %{"reason" => "unauthorized"}}, socket}
+    end
   end
 
   def handle_in("plugin_call_result", %{"call_id" => call_id} = payload, socket)
@@ -376,6 +410,22 @@ defmodule Backplane.Api.HostAgentChannel do
     {:noreply, socket}
   end
 
+  def handle_info({:agent_push, "skill_action_request", payload}, socket) do
+    host_id = socket.assigns.host.id
+    call_id = payload["call_id"]
+
+    if active_token?(socket) and AgentManage.skill_action_pending?(host_id, call_id) do
+      push(socket, "skill_action_request", payload)
+    else
+      AgentManage.complete_skill_action(host_id, call_id, %{
+        "ok" => false,
+        "error" => "unauthorized"
+      })
+    end
+
+    {:noreply, socket}
+  end
+
   def handle_info({:agent_push, event, payload}, socket) do
     if active_token?(socket), do: push(socket, event, payload)
     {:noreply, socket}
@@ -384,6 +434,21 @@ defmodule Backplane.Api.HostAgentChannel do
   def handle_info(:disconnect, socket) do
     {:stop, :normal, socket}
   end
+
+  defp deployment_directories(desired, _host, %{"skill_directories" => true}), do: {:ok, desired}
+
+  # Legacy agents use their local target unless an operator configured a directory.
+  defp deployment_directories(%{skill_directories: [path]} = desired, host, _payload) do
+    desired = Map.delete(desired, :skill_directories)
+    selection = host.skill_selection || %{}
+
+    if Map.has_key?(selection, "directories") or
+         (is_binary(selection["directory"]) and selection["directory"] != ""),
+       do: {:ok, Map.put(desired, :skill_directory, path)},
+       else: {:ok, desired}
+  end
+
+  defp deployment_directories(_desired, _host, _payload), do: :unsupported
 
   defp active_token?(socket) do
     host = socket.assigns.host.id

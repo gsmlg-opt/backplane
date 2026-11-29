@@ -363,6 +363,11 @@ defmodule Backplane.Admin.HostAgentsLive do
         id={"host-skills-#{@entry.host.id}"}
         host={@entry.host}
         targets={get_in(@entry.config, ["targets"])}
+        inventory={@entry.skill_inventory}
+        online={@entry.status == :online}
+        actions_supported={Map.get(@entry, :skill_actions_supported, false)}
+        controls_supported={Map.get(@entry, :skill_controls_supported, false)}
+        inventory_stale={@entry.status != :online or !Map.get(@entry, :skill_inventory_current)}
       />
       <.plugin_tab
         :if={@active_tab == "plugin"}

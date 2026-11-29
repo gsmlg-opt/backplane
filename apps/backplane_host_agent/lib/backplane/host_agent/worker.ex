@@ -18,7 +18,9 @@ defmodule Backplane.HostAgent.Worker do
     Manifest,
     MemoryProxy,
     Reconciler,
-    Reporter
+    Reporter,
+    SkillActions,
+    SkillInventory
   }
 
   alias Backplane.HostAgent.Memory.CaptureSupervisor
@@ -49,23 +51,12 @@ defmodule Backplane.HostAgent.Worker do
          {:ok, _reply} <- push(channel_module, channel, "heartbeat", Reporter.heartbeat(config)),
          {:ok, desired_state} <- desired_state(state),
          :ok <- ConfiguredMCP.apply_desired(desired_state),
-         {:ok, manifest} <- read_manifest(config) do
-      # Reconcile skills
-      actions =
-        if field(config, :targets, []) == [],
-          do: [],
-          else: Reconciler.plan(skills(desired_state), manifest)
-
-      results = execute_actions(actions, state)
-      status = sync_status(results)
-      result_payload = Reporter.sync_result(status, results, started_at)
-
-      with {:ok, _reply} <- push(channel_module, channel, "sync_result", result_payload),
-           :ok <- maybe_write_manifest(config, manifest, actions, results, status) do
-        finish_run(state, status, results)
-      else
-        {:error, reason} -> fail_run(state, reason)
-      end
+         {:ok, effective_config} <- SkillInventory.deployment_config(config, desired_state),
+         {:ok, status, results, _inventory} <-
+           reconcile_skills(state, desired_state, effective_config, started_at,
+             report_inventory?: field(desired_state, :report_skill_inventory) == true
+           ) do
+      finish_run(state, status, results)
     else
       {:error, reason} -> fail_run(state, reason)
     end
@@ -73,6 +64,59 @@ defmodule Backplane.HostAgent.Worker do
 
   def run_once(state) do
     fail_run(state, :not_configured)
+  end
+
+  defp reconcile_skills(state, desired, effective, started_at, opts) do
+    with {:ok, manifest} <- read_manifest(state.config) do
+      actions = plan_skills(desired, manifest, effective)
+      results = execute_actions(actions, %{state | config: effective})
+      status = sync_status(results)
+      inventory = if opts[:report_inventory?], do: report_inventory(state, effective), else: :ok
+
+      with {:ok, _} <-
+             push(
+               Map.get(state, :channel_module, Channel),
+               state.channel,
+               "sync_result",
+               Reporter.sync_result(status, results, started_at)
+             ),
+           :ok <- maybe_write_manifest(state.config, manifest, actions, results, status) do
+        {:ok, status, results, inventory}
+      end
+    end
+  end
+
+  defp report_inventory(state, effective) do
+    inventory = SkillInventory.scan(state.config, effective)
+
+    with {:ok, _} <-
+           push(
+             Map.get(state, :channel_module, Channel),
+             state.channel,
+             "skill_inventory",
+             inventory
+           ) do
+      SkillActions.report(state.channel, inventory)
+    end
+  end
+
+  defp plan_skills(desired_state, manifest, config) do
+    if field(config, :targets, []) == [] do
+      []
+    else
+      desired = skills(desired_state)
+
+      desired =
+        if field(desired_state, :report_skill_inventory) == true or
+             field(config, :skill_directory_override) == true do
+          paths = SkillInventory.target_paths(config)
+          Enum.map(desired, &Map.put(&1, "target_paths", Map.take(paths, targets(&1))))
+        else
+          desired
+        end
+
+      Reconciler.plan(desired, manifest)
+    end
   end
 
   @impl true
@@ -120,6 +164,27 @@ defmodule Backplane.HostAgent.Worker do
     end
   end
 
+  defp info_worker({:skill_control, channel, id, op}, state)
+       when is_pid(channel) and op in ["refresh", "sync"] do
+    response =
+      if state.channel == channel and is_map(state.config) and Process.alive?(channel) do
+        case skill_control(op, state) do
+          {:ok, result} -> %{"ok" => true, "result" => result}
+          {:error, _reason} -> %{"ok" => false, "error" => op <> "_failed"}
+        end
+      else
+        %{"ok" => false, "error" => "unavailable"}
+      end
+
+    Phoenix.SocketClient.Channel.push_async(
+      channel,
+      "skill_action_result",
+      Map.put(response, "call_id", id)
+    )
+
+    {:noreply, state}
+  end
+
   defp info_worker(:connect_retry, state) do
     cancel_timer(state.connect_retry_ref)
     connect_or_retry(%{state | connect_retry_ref: nil})
@@ -160,6 +225,38 @@ defmodule Backplane.HostAgent.Worker do
   end
 
   defp info_worker({:DOWN, _ref, :process, _channel, _reason}, state), do: {:noreply, state}
+
+  defp skill_control(op, state) do
+    with {:ok, desired} when is_map(desired) <- desired_state(state),
+         {:ok, effective} <- SkillInventory.deployment_config(state.config, desired) do
+      run_skill_control(op, state, desired, effective)
+    else
+      _ -> {:error, :invalid_desired_state}
+    end
+  end
+
+  defp run_skill_control("refresh", state, _desired, effective) do
+    with :ok <- report_inventory(state, effective), do: {:ok, %{}}
+  end
+
+  defp run_skill_control("sync", state, desired, effective) do
+    with true <- is_list(field(desired, :skills)),
+         {:ok, _status, results, :ok} <-
+           reconcile_skills(state, desired, effective, DateTime.utc_now(),
+             report_inventory?: true
+           ) do
+      counts = Map.new(~w(installed updated removed unchanged conflicts failed), &{&1, 0})
+
+      {:ok, Map.merge(counts, Enum.frequencies_by(results, &sync_bucket/1))}
+    else
+      _ -> {:error, :sync_failed}
+    end
+  end
+
+  defp sync_bucket(%{"status" => "noop"}), do: "unchanged"
+  defp sync_bucket(%{"status" => "repaired"}), do: "updated"
+  defp sync_bucket(%{"status" => "failed", "error" => "local_skill_conflict"}), do: "conflicts"
+  defp sync_bucket(%{"status" => status}), do: status
 
   @impl true
   def format_status(status) do
@@ -228,7 +325,7 @@ defmodule Backplane.HostAgent.Worker do
   defp desired_state(%{channel: channel} = state) do
     channel_module = Map.get(state, :channel_module, Channel)
 
-    push(channel_module, channel, "get_desired", %{})
+    push(channel_module, channel, "get_desired", %{"skill_directories" => true})
   end
 
   defp initial_state(opts) do
@@ -888,7 +985,17 @@ defmodule Backplane.HostAgent.Worker do
     if result && result["status"] == "repaired" do
       apply_manifest_action(skills, %{action | action: :repair}, result, now)
     else
-      skills
+      case field(action.skill, :target_paths) do
+        paths when is_map(paths) ->
+          Enum.map(skills, fn skill ->
+            if field(skill, :slug) == action.slug,
+              do: Map.put(skill, :target_paths, paths),
+              else: skill
+          end)
+
+        _ ->
+          skills
+      end
     end
   end
 
@@ -900,17 +1007,21 @@ defmodule Backplane.HostAgent.Worker do
   end
 
   defp manifest_entry(skill, result, installed_at) do
+    installed = field(result || %{}, :targets, targets(skill))
+
     %{
       name: field(skill, :name),
       slug: field(skill, :slug),
       version: field(skill, :version),
       checksum: field(skill, :checksum),
-      targets: field(result || %{}, :targets, targets(skill)),
+      targets: installed,
+      target_paths: Map.take(field(skill, :target_paths, %{}), installed),
       owned: true,
       installed_at: installed_at
     }
   end
 
+  defp format_error({:local_skill_conflict, _path}), do: "local_skill_conflict"
   defp format_error(reason) when is_binary(reason), do: reason
   defp format_error(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp format_error(reason), do: inspect(reason)

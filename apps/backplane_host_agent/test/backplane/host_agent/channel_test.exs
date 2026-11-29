@@ -181,7 +181,12 @@ defmodule Backplane.HostAgent.ChannelTest do
     Application.put_env(:backplane_host_agent, :memory_config, %{enabled: false})
     assert {:ok, %{}, _} = Channel.join(self(), "host-disabled")
     assert_receive {:join, _, "host_agent:host-disabled", payload}
-    assert payload == %{"host_api" => %{"protocol" => "host_api.v1"}}
+
+    assert payload == %{
+             "host_api" => %{"protocol" => "host_api.v1"},
+             "skill_actions" => true,
+             "skill_controls" => true
+           }
   end
 
   test "explicit join config takes precedence over previous memory settings" do
@@ -199,6 +204,8 @@ defmodule Backplane.HostAgent.ChannelTest do
 
     assert payload == %{
              "host_api" => %{"protocol" => "host_api.v1"},
+             "skill_actions" => true,
+             "skill_controls" => true,
              "memory_v2" => %{"extensions" => ["hermes_capture.v1", "openclaw_capture.v1"]}
            }
   end

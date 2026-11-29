@@ -1,7 +1,7 @@
 // LiveView owns whether the form exists; the native dialog owns focus and dismissal.
 export const OpenAIServiceModal = {
   mounted() {
-    this.onClose = () => this.pushEvent("cancel", {})
+    this.onClose = () => this.pushEventTo(this.el, "cancel", {})
     this.el.addEventListener("close", this.onClose)
     this.el.showModal()
   },

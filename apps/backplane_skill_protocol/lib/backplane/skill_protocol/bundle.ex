@@ -530,6 +530,7 @@ defmodule Backplane.SkillProtocol.Bundle do
          {:ok, before} <- File.lstat(root),
          true <- before.type == :directory,
          {:ok, names} <- File.ls(root),
+         names = names -- Keyword.get(opts, :exclude_root_files, []),
          {:ok, entries, evidence, _count, _total} <-
            collect_children(Enum.sort(names), root, root, opts, [], [], 0, 0),
          {:ok, after_stat} <- File.lstat(root),

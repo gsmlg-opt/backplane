@@ -294,6 +294,40 @@ defmodule Backplane.Api.HostAgentChannelTest do
     })
   end
 
+  test "negotiates the default, single, multiple, and empty skill deployment roots", %{
+    host: host,
+    socket: socket
+  } do
+    {:ok, _, socket} = subscribe_and_join(socket, "host_agent:#{host.id}", %{})
+
+    ref = push(socket, "get_desired", %{})
+    assert_reply(ref, :ok, legacy)
+    refute Map.has_key?(legacy, "skill_directory")
+    refute Map.has_key?(legacy, "skill_directories")
+
+    ref = push(socket, "get_desired", %{"skill_directories" => true})
+    assert_reply(ref, :ok, %{"skill_directories" => ["~/.agents/skills"]})
+
+    for directories <- [["~/.agents/skills"], ["/first", "/second"], []] do
+      {:ok, _} =
+        Backplane.Skills.HostSkillSelection.put(host, %{
+          "mode" => "all",
+          "directories" => directories
+        })
+
+      ref = push(socket, "get_desired", %{"skill_directories" => true})
+      assert_reply(ref, :ok, %{"skill_directories" => ^directories})
+
+      ref = push(socket, "get_desired", %{})
+
+      if directories == ["~/.agents/skills"] do
+        assert_reply(ref, :ok, %{"skill_directory" => "~/.agents/skills"})
+      else
+        assert_reply(ref, :error, %{"reason" => "skill_directories_unsupported"})
+      end
+    end
+  end
+
   test "get_skill_bundle returns an assigned archive chunk", %{
     host: host,
     socket: socket,
@@ -327,6 +361,61 @@ defmodule Backplane.Api.HostAgentChannelTest do
     assert chunk["chunk_size"] == 8
     assert chunk["encoding"] == "base64"
     assert Base.decode64!(chunk["data"]) == binary_part(File.read!(archive_path), 0, 8)
+  end
+
+  test "accepts bounded skill inventory from the connected host", %{host: host, socket: socket} do
+    assert {:ok, _reply, socket} = subscribe_and_join(socket, "host_agent:#{host.id}", %{})
+
+    inventory = %{
+      "active_directory" => "/tmp/host-skills",
+      "truncated" => false,
+      "directories" => [
+        %{
+          "path" => "/tmp/host-skills",
+          "status" => "available",
+          "skills" => [
+            %{
+              "name" => "local-skill",
+              "managed" => false,
+              "disable_model_invocation" => true,
+              "ignored" => true
+            }
+          ]
+        }
+      ]
+    }
+
+    ref = push(socket, "skill_inventory", inventory)
+    assert_reply(ref, :ok, %{"ok" => true})
+
+    assert {:ok, %{skill_inventory: %{"directories" => [%{"skills" => [row]}]}}} =
+             AgentManage.get_agent(host.id)
+
+    assert row == %{
+             "name" => "local-skill",
+             "managed" => false,
+             "disable_model_invocation" => true
+           }
+
+    [directory] = inventory["directories"]
+    invalid = Map.put(directory, "skills", [%{row | "disable_model_invocation" => "true"}])
+    ref = push(socket, "skill_inventory", %{inventory | "directories" => [invalid]})
+    assert_reply(ref, :error, %{"reason" => "invalid_payload"})
+
+    assert {:ok, %{skill_inventory: %{"active_directories" => ["/tmp/host-skills"]}}} =
+             AgentManage.get_agent(host.id)
+
+    ref = push(socket, "skill_inventory", Map.put(inventory, "active_directories", []))
+    assert_reply(ref, :ok, %{"ok" => true})
+
+    assert {:ok, %{skill_inventory: %{"active_directories" => [], "active_directory" => nil}}} =
+             AgentManage.get_agent(host.id)
+
+    ref = push(socket, "skill_inventory", Map.put(inventory, "active_directories", ["relative"]))
+    assert_reply(ref, :error, %{"reason" => "invalid_payload"})
+
+    ref = push(socket, "skill_inventory", %{inventory | "directories" => [%{"path" => "/tmp"}]})
+    assert_reply(ref, :error, %{"reason" => "invalid_payload"})
   end
 
   test "sync_result replies ok and persists reported skill status", %{host: host, socket: socket} do
@@ -373,6 +462,73 @@ defmodule Backplane.Api.HostAgentChannelTest do
       })
 
     assert_reply(ref, :error, %{"reason" => "invalid_payload"})
+  end
+
+  test "a connected agent can return the outcome of a cloud sync before any inventory", %{
+    host: host,
+    socket: socket
+  } do
+    {:ok, _, socket} =
+      subscribe_and_join(socket, "host_agent:#{host.id}", %{"skill_controls" => true})
+
+    task =
+      Task.async(fn -> AgentManage.skill_action_request(host.id, %{"operation" => "sync"}) end)
+
+    assert_push("skill_action_request", %{"operation" => "sync", "call_id" => id})
+
+    result = %{
+      "installed" => 2,
+      "updated" => 0,
+      "removed" => 0,
+      "unchanged" => 1,
+      "conflicts" => 1,
+      "failed" => 0
+    }
+
+    ref =
+      push(socket, "skill_action_result", %{"call_id" => id, "ok" => true, "result" => result})
+
+    assert_reply(ref, :ok, %{"ok" => true})
+    assert {:ok, ^result} = Task.await(task)
+  end
+
+  test "installed skill requests require a reported row and recheck the token before deletion", %{
+    host: host,
+    auth_token: token,
+    socket: socket
+  } do
+    {:ok, _, socket} =
+      subscribe_and_join(socket, "host_agent:#{host.id}", %{"skill_actions" => true})
+
+    request = %{"operation" => "delete", "path" => "/skills", "name" => "local"}
+    assert {:error, :not_reported} = AgentManage.skill_action_request(host.id, request)
+
+    directory = %{
+      "path" => "/skills",
+      "status" => "available",
+      "skills" => [%{"name" => "local", "managed" => false}]
+    }
+
+    ref = push(socket, "skill_inventory", %{"directories" => [directory], "truncated" => false})
+    assert_reply(ref, :ok, %{"ok" => true})
+
+    task = Task.async(fn -> AgentManage.skill_action_request(host.id, request) end)
+    assert_push("skill_action_request", %{"operation" => "delete", "call_id" => id})
+
+    Repo.delete_all(
+      from a in Backplane.Skills.HostAgentToken,
+        where: a.host_id == ^host.id and a.auth_token_id == ^token.id
+    )
+
+    ref = push(socket, "skill_action_result", %{"call_id" => id, "ok" => true, "result" => %{}})
+    assert_reply(ref, :error, %{"reason" => "unauthorized"})
+    assert {:error, :unauthorized} = Task.await(task)
+
+    assert {:ok, %{skill_inventory: %{"directories" => [^directory]}}} =
+             AgentManage.get_agent(host.id)
+
+    assert {:error, :unauthorized} = AgentManage.skill_action_request(host.id, request)
+    refute_push("skill_action_request", _)
   end
 
   test "plugin_call_result completes an admin-initiated host-agent plugin call", %{
