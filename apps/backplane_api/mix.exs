@@ -1,7 +1,7 @@
 defmodule BackplaneApi.MixProject do
   use Mix.Project
 
-  @version "1.10.113"
+  @version "1.10.114"
 
   def project do
     [
