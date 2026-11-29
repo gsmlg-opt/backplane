@@ -316,20 +316,29 @@ defmodule Backplane.Admin.SkillLiveTest do
     conn: conn,
     tmp_dir: tmp_dir
   } do
-    a = ingest_archive!(tmp_dir, "alpha-config", name: "Alpha")
+    a = ingest_archive!(tmp_dir, "alpha-config", name: "Alpha", tags: ["mobile", "debugging"])
     b = ingest_archive!(tmp_dir, "beta-config", name: "Beta")
     {:ok, view, _} = live(conn, "/skills/config")
     view |> element(~s(input[phx-value-id="#{a.id}"])) |> render_click()
+
+    view
+    |> element(~s(button[phx-click=set-selected-loading][phx-value-always=true]))
+    |> render_click()
+
     view |> form("#skill-config-filter", %{"q" => "Beta"}) |> render_change()
+    refute has_element?(view, "button[phx-click=set-selected-loading]")
     {:ok, _} = Skills.set_always_return(%{b.id => true})
     view |> element("#skill-config-selection-actions button[phx-click=save]") |> render_click()
     assert {:ok, %{always_return: true}} = Skills.get(a.id)
     assert {:ok, %{always_return: true}} = Skills.get(b.id)
     {:ok, fresh, _} = live(conn, "/skills/config")
-    assert has_element?(fresh, ~s(input[checked][phx-value-id="#{a.id}"]))
+    assert has_element?(fresh, ~s(td[data-label="Always return"] .badge), "Always return")
+    assert has_element?(fresh, ~s(td[data-label="Tags"] .badge), "mobile")
+    assert has_element?(fresh, ~s(td[data-label="Tags"] .badge), "debugging")
   end
 
-  test "select and deselect stage changes for this page or the entire library", %{conn: conn} do
+  test "table selection applies either loading mode to a page and preserves staged changes across pages",
+       %{conn: conn} do
     ids =
       for i <- 1..26 do
         slug = "batch-#{i}"
@@ -351,42 +360,51 @@ defmodule Backplane.Admin.SkillLiveTest do
       })
 
     {:ok, view, _} = live(conn, "/skills/config")
-    page_select = "button[phx-value-scope=page][phx-value-selected=true]"
-    page_deselect = "button[phx-value-scope=page][phx-value-selected=false]"
-    all_select = "button[phx-value-scope=all][phx-value-selected=true]"
-    all_deselect = "button[phx-value-scope=all][phx-value-selected=false]"
+    page_select = "#skill-config-table thead #skill-config-select-page"
+    set_always = "button[phx-click=set-selected-loading][phx-value-always=true]"
+    set_search = "button[phx-click=set-selected-loading][phx-value-always=false]"
     save = "#skill-config-selection-actions button[phx-click=save]"
     filter = fn q -> view |> form("#skill-config-filter", %{"q" => q}) |> render_change() end
 
     filter.("Batch")
-    view |> element(page_select, "Select this page (25)") |> render_click()
+    assert has_element?(view, ~s(td[data-label="Status"] .badge), "pending")
+    assert has_element?(view, page_select <> "[aria-checked=false]")
+    refute has_element?(view, "button[phx-click=bulk_select]")
+    refute has_element?(view, set_always)
+    view |> element("#skill-config-table tbody tr:first-child input") |> render_click()
+    assert has_element?(view, page_select <> "[aria-checked=mixed]")
+    assert has_element?(view, save <> "[disabled]")
+    view |> element(page_select) |> render_click()
+    assert has_element?(view, page_select <> "[aria-checked=true][checked]")
+    refute has_element?(view, "#skill-config-table tbody input:not([checked])")
+    view |> element(set_always) |> render_click()
+    refute has_element?(view, ~s(td[data-label="Always return"] .badge), "Search only")
+    assert Enum.all?(ids, fn id -> match?({:ok, %{always_return: false}}, Skills.get(id)) end)
+    view |> element(page_select) |> render_click()
+    assert has_element?(view, page_select <> "[aria-checked=false]")
+    refute has_element?(view, "#skill-config-table tbody input[checked]")
+
     view |> element(~s(#skill-config-pagination [aria-label="Page 2"])) |> render_click()
     assert has_element?(view, "#skill-config-pagination [aria-current=page]", "2")
-    refute has_element?(view, "tbody input[checked]")
-    view |> element(page_select, "Select this page (1)") |> render_click()
-    assert has_element?(view, "tbody input[checked]")
-    view |> element(page_deselect) |> render_click()
+    assert has_element?(view, page_select <> "[aria-checked=false]")
+    view |> element(page_select) |> render_click()
+    view |> element(set_always) |> render_click()
     view |> element(save) |> render_click()
+    assert Enum.all?(ids, fn id -> match?({:ok, %{always_return: true}}, Skills.get(id)) end)
 
-    assert Enum.count(ids, fn id -> match?({:ok, %{always_return: true}}, Skills.get(id)) end) ==
-             25
-
-    assert {:ok, %{always_return: false}} = Skills.get(other.id)
+    filter.("Batch")
+    view |> element(page_select) |> render_click()
+    view |> element(set_search) |> render_click()
+    refute has_element?(view, ~s(td[data-label="Always return"] .badge), "Always return")
 
     filter.("nonmatching")
     refute has_element?(view, "#skill-config-pagination")
-    assert has_element?(view, page_select <> "[disabled]")
-    assert has_element?(view, page_deselect <> "[disabled]")
-    view |> element(all_select) |> render_click()
-    assert {:ok, %{always_return: false}} = Skills.get(other.id)
+    assert has_element?(view, page_select <> "[aria-checked=false][disabled]")
     view |> element(save) |> render_click()
-    assert Enum.all?(ids, fn id -> match?({:ok, %{always_return: true}}, Skills.get(id)) end)
-    assert {:ok, %{always_return: true}} = Skills.get(other.id)
 
-    view |> element(all_deselect) |> render_click()
-    assert {:ok, %{always_return: true}} = Skills.get(other.id)
-    view |> element(save) |> render_click()
-    assert Enum.all?(ids, fn id -> match?({:ok, %{always_return: false}}, Skills.get(id)) end)
+    assert Enum.count(ids, fn id -> match?({:ok, %{always_return: false}}, Skills.get(id)) end) ==
+             25
+
     assert {:ok, %{always_return: false}} = Skills.get(other.id)
     assert has_element?(view, save <> "[disabled]")
   end

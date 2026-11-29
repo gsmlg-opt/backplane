@@ -45,6 +45,8 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
     assert LoadingTags.get() == ["mobile"]
     assert has_element?(view, "#skill-loading-tag-summary", "Loading tags: mobile")
     refute has_element?(view, ~s(input[phx-value-id="#{skill.id}"]))
+    refute has_element?(view, "#skill-config-select-page")
+    assert has_element?(view, ~s(td[data-label="Always return"] .badge), "Always return")
     refute Repo.get!(Skill, skill.id).always_return
     refute has_element?(view, "#skill-loading-tags-modal")
 
@@ -120,6 +122,11 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
 
     {:ok, view, _html} = live(conn, "/skills/config")
     view |> element(~s(input[phx-value-id="#{skill.id}"])) |> render_click()
+
+    view
+    |> element("button[phx-click=set-selected-loading][phx-value-always=true]")
+    |> render_click()
+
     view |> element("#edit-skill-search-categories") |> render_click()
     too_long = String.duplicate("x", 513)
 
@@ -132,7 +139,7 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
            )
 
     assert render(view) =~ "Each category must fit within 512 UTF-8 bytes."
-    assert has_element?(view, ~s(input[checked][phx-value-id="#{skill.id}"]))
+    assert has_element?(view, ~s(td[data-label="Always return"] .badge), "Always return")
     assert SearchCategories.list() == []
     assert Repo.get!(Skill, skill.id).always_return == false
 
@@ -149,7 +156,7 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
     |> render_submit()
 
     assert SearchCategories.list() == ["Android debugging"]
-    assert has_element?(view, ~s(input[checked][phx-value-id="#{skill.id}"]))
+    assert has_element?(view, ~s(td[data-label="Always return"] .badge), "Always return")
     assert Repo.get!(Skill, skill.id).enabled
     assert Repo.get!(Skill, skill.id).always_return == false
 

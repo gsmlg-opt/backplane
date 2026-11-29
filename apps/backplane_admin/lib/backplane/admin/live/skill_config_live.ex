@@ -16,6 +16,7 @@ defmodule Backplane.Admin.SkillConfigLive do
        current_path: "/skills/config",
        q: "",
        page: 1,
+       selected: MapSet.new(),
        changes: %{},
        loading_tag_options: nil,
        loading_tag_error: nil,
@@ -42,55 +43,58 @@ defmodule Backplane.Admin.SkillConfigLive do
 
   def handle_event("page", _params, socket), do: {:noreply, socket}
 
-  def handle_event("toggle", %{"id" => id}, %{assigns: %{loading_tags: nil}} = socket) do
-    case Enum.find(socket.assigns.skills, &(&1.id == id)) do
-      nil ->
+  def handle_event("toggle-selection", %{"id" => id}, %{assigns: %{loading_tags: nil}} = socket) do
+    selected = socket.assigns.selected
+
+    cond do
+      MapSet.member?(selected, id) ->
+        {:noreply, assign(socket, :selected, MapSet.delete(selected, id))}
+
+      Enum.any?(socket.assigns.skills, &(&1.id == id)) ->
+        {:noreply, assign(socket, :selected, MapSet.put(selected, id))}
+
+      true ->
         {:noreply, socket}
-
-      skill ->
-        changes = socket.assigns.changes
-        selected = not Map.get(changes, id, skill.always_return)
-
-        changes = put_selection(changes, id, skill.always_return, selected)
-        {:noreply, assign(socket, :changes, changes)}
     end
   end
 
-  def handle_event(
-        "bulk_select",
-        %{"scope" => scope, "selected" => value},
-        %{assigns: %{loading_tags: nil}} = socket
-      )
-      when scope in ["page", "all"] and value in ["true", "false"] do
-    selected = value == "true"
-
-    selections =
-      case scope do
-        "page" -> Enum.map(socket.assigns.skills, &{&1.id, &1.always_return})
-        "all" -> Skills.always_return_selections()
-      end
-
-    changes =
-      Enum.reduce(selections, socket.assigns.changes, fn {id, saved}, changes ->
-        put_selection(changes, id, saved, selected)
-      end)
-
-    {:noreply, socket |> assign(:changes, changes) |> load()}
+  def handle_event("toggle-page-selection", _params, %{assigns: %{loading_tags: nil}} = socket) do
+    page_ids = MapSet.new(socket.assigns.skills, & &1.id)
+    selected = if socket.assigns.selected == page_ids, do: MapSet.new(), else: page_ids
+    {:noreply, assign(socket, :selected, selected)}
   end
 
-  def handle_event("save", _, %{assigns: %{loading_tags: nil}} = socket) do
-    {:ok, :saved} = Skills.set_always_return(socket.assigns.changes)
+  def handle_event(
+        "set-selected-loading",
+        %{"always" => always},
+        %{assigns: %{loading_tags: nil, selected: selected}} = socket
+      )
+      when always in ["true", "false"] do
+    changes =
+      Enum.reduce(socket.assigns.skills, socket.assigns.changes, fn skill, changes ->
+        if MapSet.member?(selected, skill.id),
+          do: put_selection(changes, skill.id, skill.always_return, always == "true"),
+          else: changes
+      end)
+
+    {:noreply, assign(socket, :changes, changes)}
+  end
+
+  def handle_event("save", _, %{assigns: %{loading_tags: nil, changes: changes}} = socket)
+      when map_size(changes) > 0 do
+    {:ok, :saved} = Skills.set_always_return(changes)
     Backplane.Admin.Audit.record("skill.always_return_updated", "skill")
 
     {:noreply,
      socket
-     |> assign(:changes, %{})
+     |> assign(changes: %{}, selected: MapSet.new())
      |> put_flash(:info, dgettext("admin", "Skill configuration saved."))
      |> load()}
   end
 
-  def handle_event(event, _params, socket) when event in ~w(toggle bulk_select save),
-    do: {:noreply, socket}
+  def handle_event(event, _params, socket)
+      when event in ~w(toggle-selection toggle-page-selection set-selected-loading save),
+      do: {:noreply, socket}
 
   def handle_event("edit_loading_tags", _params, socket) do
     selected = LoadingTags.get()
@@ -204,16 +208,54 @@ defmodule Backplane.Admin.SkillConfigLive do
         include_disabled: true
       )
 
-    library_total =
-      if socket.assigns.q == "", do: total, else: Skills.count(include_disabled: true)
+    loading_tags = LoadingTags.get()
+
+    selected =
+      if is_nil(loading_tags),
+        do: MapSet.intersection(socket.assigns.selected, MapSet.new(skills, & &1.id)),
+        else: MapSet.new()
 
     assign(socket,
       skills: skills,
-      loading_tags: LoadingTags.get(),
-      library_total: library_total,
+      loading_tags: loading_tags,
+      selected: selected,
       pages: max(1, ceil(total / @page_size))
     )
   end
+
+  defp selection_header(assigns) do
+    state =
+      case MapSet.size(assigns.selected) do
+        0 -> "false"
+        count when count == length(assigns.skills) -> "true"
+        _ -> "mixed"
+      end
+
+    assigns = assign(assigns, :selection_state, state)
+
+    ~H"""
+    <input
+      id="skill-config-select-page"
+      type="checkbox"
+      class="checkbox checkbox-sm"
+      aria-label={dgettext("admin", "Select all skills on this page")}
+      aria-checked={@selection_state}
+      checked={@selection_state == "true"}
+      disabled={@skills == []}
+      phx-hook="SkillConfigSelection"
+      phx-click="toggle-page-selection"
+    />
+    """
+  end
+
+  defp status_variant(%{enabled: false}), do: "neutral"
+  defp status_variant(%{publication_status: "ready"}), do: "success"
+  defp status_variant(%{publication_status: "pending"}), do: "warning"
+  defp status_variant(%{publication_status: "invalid"}), do: "error"
+  defp status_variant(_skill), do: "neutral"
+
+  defp always_return?(skill, nil, changes), do: Map.get(changes, skill.id, skill.always_return)
+  defp always_return?(skill, tags, _changes), do: Enum.any?(skill.tags || [], &(&1 in tags))
 
   @impl true
   def render(assigns) do
@@ -250,45 +292,50 @@ defmodule Backplane.Admin.SkillConfigLive do
         <.dm_input name="q" type="search" label={dgettext("admin", "Search skills")} value={@q} phx-debounce="200" />
       </.form>
       <div :if={is_nil(@loading_tags)} id="skill-config-selection-actions" class="flex flex-wrap items-center gap-3">
-        <.dm_btn phx-click="bulk_select" phx-value-scope="page" phx-value-selected="true" disabled={@skills == []}>
-          {dgettext("admin", "Select this page (%{count})", count: length(@skills))}
-        </.dm_btn>
-        <.dm_btn phx-click="bulk_select" phx-value-scope="page" phx-value-selected="false" disabled={@skills == []}>
-          {dgettext("admin", "Deselect this page (%{count})", count: length(@skills))}
-        </.dm_btn>
-        <.dm_btn phx-click="bulk_select" phx-value-scope="all" phx-value-selected="true" disabled={@library_total == 0}>
-          {dgettext("admin", "Select entire library (%{count})", count: @library_total)}
-        </.dm_btn>
-        <.dm_btn phx-click="bulk_select" phx-value-scope="all" phx-value-selected="false" disabled={@library_total == 0}>
-          {dgettext("admin", "Deselect entire library (%{count})", count: @library_total)}
-        </.dm_btn>
+        <div :if={MapSet.size(@selected) > 0} class="flex flex-wrap items-center gap-2">
+          <.dm_btn type="button" variant="outline" phx-click="set-selected-loading" phx-value-always="true">
+            {dgettext("admin", "Set Always return")}
+          </.dm_btn>
+          <.dm_btn type="button" variant="outline" phx-click="set-selected-loading" phx-value-always="false">
+            {dgettext("admin", "Set Search only")}
+          </.dm_btn>
+        </div>
         <.dm_btn type="button" variant="primary" phx-click="save" disabled={map_size(@changes) == 0}>
           {dgettext("admin", "Save")}
         </.dm_btn>
       </div>
-      <div class="overflow-x-auto">
-        <table class="table w-full">
-          <thead><tr>
-            <th>{dgettext("admin", "Skill")}</th><th>{dgettext("admin", "Status")}</th><th>{dgettext("admin", "Tags")}</th><th>{dgettext("admin", "Always return")}</th>
-          </tr></thead>
-          <tbody>
-            <tr :for={skill <- @skills}>
-              <td>{skill.name}</td>
-              <td>{if skill.enabled, do: skill.publication_status, else: dgettext("admin", "Disabled")}</td>
-              <td class="break-words">{Enum.join(skill.tags || [], ", ")}</td>
-              <td>
-                <input :if={is_nil(@loading_tags)} type="checkbox" class="checkbox" checked={Map.get(@changes, skill.id, skill.always_return)}
-                  aria-label={dgettext("admin", "Always return %{skill}", skill: skill.name)}
-                  phx-click="toggle" phx-value-id={skill.id} />
-                <span :if={@loading_tags != nil}>
-                  {if Enum.any?(skill.tags || [], &(&1 in @loading_tags)),
-                    do: dgettext("admin", "Always return"),
-                    else: dgettext("admin", "Search only")}
-                </span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="overflow-x-auto" role="region" aria-label={dgettext("admin", "Skill configuration table")} tabindex="0">
+        <.dm_table id="skill-config-table" data={@skills} class="w-full" compact hover>
+          <:col :if={is_nil(@loading_tags)} :let={skill} label={dgettext("admin", "Select")} header={selection_header(assigns)} class="w-px">
+            <input
+              type="checkbox"
+              class="checkbox checkbox-sm"
+              checked={MapSet.member?(@selected, skill.id)}
+              aria-label={dgettext("admin", "Select %{skill}", skill: skill.name)}
+              phx-click="toggle-selection"
+              phx-value-id={skill.id}
+            />
+          </:col>
+          <:col :let={skill} label={dgettext("admin", "Skill")} class="min-w-36 wrap-anywhere">
+            {skill.name}
+          </:col>
+          <:col :let={skill} label={dgettext("admin", "Status")}>
+            <.dm_badge variant={status_variant(skill)} size="sm">
+              {if skill.enabled, do: skill.publication_status, else: dgettext("admin", "Disabled")}
+            </.dm_badge>
+          </:col>
+          <:col :let={skill} label={dgettext("admin", "Tags")}>
+            <div class="flex flex-wrap gap-1">
+              <.dm_badge :for={tag <- skill.tags || []} variant="neutral" outline size="sm" class="h-auto wrap-anywhere">{tag}</.dm_badge>
+            </div>
+          </:col>
+          <:col :let={skill} label={dgettext("admin", "Always return")}>
+            <% always_return = always_return?(skill, @loading_tags, @changes) %>
+            <.dm_badge variant={if always_return, do: "primary", else: "neutral"} size="sm" class="whitespace-nowrap">
+              {if always_return, do: dgettext("admin", "Always return"), else: dgettext("admin", "Search only")}
+            </.dm_badge>
+          </:col>
+        </.dm_table>
         <p :if={@skills == []}>{dgettext("admin", "No skills found.")}</p>
       </div>
       <.pagination id="skill-config-pagination" page={@page} pages={@pages} />

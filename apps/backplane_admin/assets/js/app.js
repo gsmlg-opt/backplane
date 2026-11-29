@@ -22,6 +22,15 @@ const SkillBrowseScroll = {
   }
 }
 
+function syncSelectionCheckbox() {
+  this.el.indeterminate = this.el.getAttribute("aria-checked") === "mixed"
+}
+
+const SkillConfigSelection = {
+  mounted: syncSelectionCheckbox,
+  updated: syncSelectionCheckbox
+}
+
 function isEditableReplayTarget(target) {
   if (!(target instanceof Element)) return false
 
@@ -279,7 +288,7 @@ const ThemeSegmentControl = {
 let csrfToken = document.querySelector("meta[name='csrf-token']")?.getAttribute("content")
 let liveSocket = new LiveSocket("/live", Socket, {
   params: {_csrf_token: csrfToken},
-  hooks: {...DuskmoonHooks, DuskmoonLeftMenu: SessionLeftMenu, AdminSidebarSession, ReplayKeyboard, ThemeSegmentControl, OpenAIServiceModal, SkillBrowseScroll}
+  hooks: {...DuskmoonHooks, DuskmoonLeftMenu: SessionLeftMenu, AdminSidebarSession, ReplayKeyboard, ThemeSegmentControl, OpenAIServiceModal, SkillBrowseScroll, SkillConfigSelection}
 })
 
 liveSocket.connect()
