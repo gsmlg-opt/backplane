@@ -26,7 +26,7 @@ defmodule Backplane.Oauth.Request.Authorize do
                | TokenRequest.t()
                | HybridRequest.t()}
   def request(%{query_params: query_params} = request, resource_owner) do
-    with client <- ClientsAdapter.get_client(query_params["client_id"]),
+    with client <- ClientsAdapter.resolve_protocol_client(query_params["client_id"]),
          {:ok, unsigned_params} <- fetch_unsigned_request(request, client),
          {:ok, params} <-
            Validator.validate(

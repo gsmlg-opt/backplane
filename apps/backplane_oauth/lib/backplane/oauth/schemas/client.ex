@@ -12,7 +12,10 @@ defmodule Backplane.Oauth.Client do
   end
 
   @enforce_keys [:id]
+  @derive {Inspect, except: [:secret, :private_key]}
   defstruct id: nil,
+            public_identifier: nil,
+            registration_source: "static",
             name: nil,
             secret: nil,
             confidential: nil,
@@ -43,6 +46,8 @@ defmodule Backplane.Oauth.Client do
 
   @type t :: %__MODULE__{
           id: any(),
+          public_identifier: String.t() | nil,
+          registration_source: String.t(),
           secret: String.t(),
           confidential: boolean(),
           name: String.t(),
@@ -88,6 +93,10 @@ defmodule Backplane.Oauth.Client do
   @spec grant_types() :: grant_types :: list(String.t())
   def grant_types, do: @grant_types
 
+  @doc "Returns the stable client identifier exposed on protocol responses."
+  def protocol_id(%{id: id, public_identifier: public_identifier}),
+    do: public_identifier || id
+
   @spec grant_type_supported?(client :: t(), grant_type :: String.t()) :: boolean()
   def grant_type_supported?(%__MODULE__{supported_grant_types: supported_grant_types}, "code") do
     Enum.member?(supported_grant_types, "authorization_code")
@@ -103,6 +112,12 @@ defmodule Backplane.Oauth.Client do
 
   @spec check_redirect_uri(client :: t(), redirect_uri :: String.t()) ::
           :ok | {:error, String.t()}
+  def check_redirect_uri(%__MODULE__{registration_source: "cimd", redirect_uris: registered}, uri) do
+    if registered_redirect?(registered, uri),
+      do: :ok,
+      else: {:error, "Client redirect_uri do not match."}
+  end
+
   def check_redirect_uri(%__MODULE__{redirect_uris: client_redirect_uris}, redirect_uri) do
     case Enum.any?(client_redirect_uris, fn client_redirect_uri ->
            redirect_uri_regex =
@@ -121,10 +136,32 @@ defmodule Backplane.Oauth.Client do
     end
   end
 
+  @doc "Compares exact registered redirects and permits a variable port on IP loopback redirects."
+  def registered_redirect?(registered, redirect_uri) do
+    Enum.any?(registered, fn uri ->
+      uri == redirect_uri or loopback_redirect_match?(URI.parse(uri), URI.parse(redirect_uri))
+    end)
+  end
+
+  defp loopback_redirect_match?(
+         %URI{scheme: "http", host: host, userinfo: nil, fragment: nil} = registered,
+         %URI{scheme: "http", host: host, userinfo: nil, fragment: nil} = candidate
+       )
+       when host in ["127.0.0.1", "::1"] do
+    candidate.path == registered.path and candidate.query == registered.query and
+      candidate.port in 1..65_535
+  end
+
+  defp loopback_redirect_match?(_, _), do: false
+
   @spec should_check_secret?(client :: t(), grant_type :: String.t()) :: boolean()
   def should_check_secret?(_client, grant_type)
       when grant_type in ["implicit", "code"],
       do: false
+
+  def should_check_secret?(%__MODULE__{confidential: true} = client, "refresh_token") do
+    Backplane.Oauth.Config.require_s256_pkce?() or not public_refresh_token?(client)
+  end
 
   def should_check_secret?(client, grant_type) when grant_type in ["refresh_token", "revoke"] do
     not apply(__MODULE__, :"public_#{grant_type}?", [client])

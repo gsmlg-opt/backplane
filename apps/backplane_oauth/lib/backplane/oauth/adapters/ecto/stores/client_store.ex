@@ -2,7 +2,7 @@
 defmodule Backplane.Oauth.Ecto.ClientStore do
   @moduledoc false
 
-  import Backplane.Oauth.Config, only: [cache_backend: 0]
+  import Backplane.Oauth.Config, only: [cache_backend: 0, cache_credentials?: 0]
 
   alias Backplane.Oauth.Client
 
@@ -16,7 +16,7 @@ defmodule Backplane.Oauth.Ecto.ClientStore do
   end
 
   defp get_by_id(id) do
-    cache_backend().get({Client, id})
+    if cache_credentials?(), do: cache_backend().get({Client, id}), else: {:ok, nil}
   end
 
   def authorized_scopes(%Client{id: id}) do
@@ -29,13 +29,17 @@ defmodule Backplane.Oauth.Ecto.ClientStore do
   @spec put(client :: Backplane.Oauth.Client.t()) ::
           {:ok, client :: Backplane.Oauth.Client.t()} | {:error, reason :: String.t()}
   def put(client) do
-    with :ok <- cache_backend().put({Client, client.id}, client) do
+    with :ok <- maybe_put(client) do
       {:ok, client}
     end
   end
 
+  defp maybe_put(client) do
+    if cache_credentials?(), do: cache_backend().put({Client, client.id}, client), else: :ok
+  end
+
   @spec invalidate(client :: %Client{}) :: :ok
   def invalidate(client) do
-    cache_backend().delete({Client, client.id})
+    if cache_credentials?(), do: cache_backend().delete({Client, client.id}), else: :ok
   end
 end

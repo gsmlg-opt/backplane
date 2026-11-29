@@ -22,6 +22,11 @@ defmodule Backplane.Oauth.Ecto.Client do
   alias Backplane.Oauth.Client
 
   @type t :: %__MODULE__{
+          public_identifier: String.t() | nil,
+          registration_source: String.t(),
+          metadata_revision: pos_integer(),
+          metadata_expires_at: DateTime.t() | nil,
+          metadata_policy: String.t() | nil,
           secret: String.t(),
           authorize_scope: boolean(),
           redirect_uris: list(String.t()),
@@ -46,6 +51,7 @@ defmodule Backplane.Oauth.Ecto.Client do
         }
 
   @token_endpoint_auth_methods [
+    "none",
     "client_secret_basic",
     "client_secret_post",
     "client_secret_jwt",
@@ -82,8 +88,13 @@ defmodule Backplane.Oauth.Ecto.Client do
   @foreign_key_type :binary_id
   @timestamps_opts type: :utc_datetime
   schema "oauth_clients" do
+    field(:public_identifier, :string)
+    field(:registration_source, :string, default: "static")
+    field(:metadata_revision, :integer, default: 1)
+    field(:metadata_expires_at, :utc_datetime_usec)
+    field(:metadata_policy, :string)
     field(:name, :string)
-    field(:secret, :string)
+    field(:secret, :string, redact: true)
     field(:confidential, :boolean, default: false)
     field(:authorize_scope, :boolean, default: false)
     field(:redirect_uris, {:array, :string}, default: [])
@@ -103,7 +114,7 @@ defmodule Backplane.Oauth.Ecto.Client do
     field(:id_token_kid, :string)
 
     field(:public_key, :string)
-    field(:private_key, :string)
+    field(:private_key, :string, redact: true)
 
     field(:token_endpoint_auth_methods, {:array, :string},
       default: ["client_secret_basic", "client_secret_post"]
@@ -129,11 +140,26 @@ defmodule Backplane.Oauth.Ecto.Client do
     timestamps()
   end
 
+  @doc false
+  def static_protocol_id?(id) when is_binary(id),
+    do: Regex.match?(~r/\A[A-Za-z0-9][-A-Za-z0-9._~]{0,127}\z/, id)
+
+  def static_protocol_id?(_), do: false
+
+  @doc false
+  def protocol_uuid(id) when is_binary(id) and byte_size(id) == 36, do: Ecto.UUID.cast(id)
+  def protocol_uuid(_), do: :error
+
   def create_changeset(client, attrs) do
     client
     |> repo().preload(:authorized_scopes)
     |> cast(attrs, [
       :id,
+      :public_identifier,
+      :registration_source,
+      :metadata_revision,
+      :metadata_expires_at,
+      :metadata_policy,
       :name,
       :secret,
       :confidential,
@@ -163,6 +189,9 @@ defmodule Backplane.Oauth.Ecto.Client do
     |> validate_required_allow_empty([:trusted_authorities, :trusted_hosts])
     |> validate_required([:redirect_uris])
     |> unique_constraint(:id, name: :clients_pkey)
+    |> unique_constraint(:id, name: :oauth_clients_pkey)
+    |> unique_constraint(:public_identifier)
+    |> check_constraint(:public_identifier, name: :oauth_clients_registration_source)
     |> change_access_token_ttl()
     |> change_authorization_code_ttl()
     |> change_id_token_ttl()
@@ -259,7 +288,7 @@ defmodule Backplane.Oauth.Ecto.Client do
     |> validate_inclusion(:access_token_ttl, 1..access_token_max_ttl())
     |> validate_inclusion(:authorization_code_ttl, 1..authorization_code_max_ttl())
     |> validate_inclusion(:refresh_token_ttl, 1..refresh_token_max_ttl())
-    |> validate_inclusion(:refresh_token_ttl, 1..id_token_max_ttl())
+    |> validate_inclusion(:id_token_ttl, 1..id_token_max_ttl())
     |> validate_subset(:token_endpoint_auth_methods, @token_endpoint_auth_methods)
     |> validate_inclusion(
       :token_endpoint_jwt_auth_alg,

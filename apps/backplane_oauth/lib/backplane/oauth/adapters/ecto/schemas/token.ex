@@ -28,7 +28,11 @@ defmodule Backplane.Oauth.Ecto.Token do
           revoked_at: DateTime.t(),
           refresh_token_revoked_at: DateTime.t(),
           previous_token: String.t() | nil,
-          previous_code: String.t() | nil
+          previous_code: String.t() | nil,
+          authenticated_at: DateTime.t() | nil,
+          authentication_methods: [String.t()] | nil,
+          family_id: Ecto.UUID.t() | nil,
+          generation: non_neg_integer() | nil
         }
 
   @primary_key {:id, Ecto.UUID, autogenerate: true}
@@ -36,19 +40,23 @@ defmodule Backplane.Oauth.Ecto.Token do
   @timestamps_opts type: :utc_datetime_usec
   schema "oauth_tokens" do
     field(:type, :string)
-    field(:value, :string)
-    field(:refresh_token, :string)
-    field(:previous_token, :string)
-    field(:previous_code, :string)
-    field(:state, :string)
-    field(:nonce, :string)
+    field(:value, :string, redact: true)
+    field(:refresh_token, :string, redact: true)
+    field(:previous_token, :string, redact: true)
+    field(:previous_code, :string, redact: true)
+    field(:authenticated_at, :utc_datetime_usec)
+    field(:authentication_methods, {:array, :string})
+    belongs_to(:family, Oauth.Ecto.RefreshFamily)
+    field(:generation, :integer)
+    field(:state, :string, redact: true)
+    field(:nonce, :string, redact: true)
     field(:scope, :string, default: "")
     field(:redirect_uri, :string)
     field(:expires_at, :integer)
     field(:revoked_at, :utc_datetime_usec)
     field(:refresh_token_revoked_at, :utc_datetime_usec)
-    field(:code_challenge, :string, virtual: true)
-    field(:code_challenge_hash, :string)
+    field(:code_challenge, :string, virtual: true, redact: true)
+    field(:code_challenge_hash, :string, redact: true)
     field(:code_challenge_method, :string, default: "plain")
     field(:access_token_ttl, :integer, virtual: true)
     field(:authorization_code_ttl, :integer, virtual: true)
@@ -71,7 +79,9 @@ defmodule Backplane.Oauth.Ecto.Token do
       :nonce,
       :scope,
       :access_token_ttl,
-      :previous_code
+      :previous_code,
+      :authenticated_at,
+      :authentication_methods
     ])
     |> validate_required([:access_token_ttl])
     |> validate_required([:client_id])
@@ -92,10 +102,16 @@ defmodule Backplane.Oauth.Ecto.Token do
       :nonce,
       :scope,
       :previous_token,
-      :previous_code
+      :previous_code,
+      :authenticated_at,
+      :authentication_methods,
+      :family_id,
+      :generation
     ])
     |> validate_required([:access_token_ttl, :client_id])
     |> foreign_key_constraint(:client_id)
+    |> foreign_key_constraint(:family_id)
+    |> unique_constraint([:family_id, :generation])
     |> put_change(:type, "access_token")
     |> put_value()
     |> put_refresh_token()
@@ -111,7 +127,9 @@ defmodule Backplane.Oauth.Ecto.Token do
       :redirect_uri,
       :state,
       :nonce,
-      :scope
+      :scope,
+      :authenticated_at,
+      :authentication_methods
     ])
     |> validate_required([:authorization_code_ttl, :client_id, :sub, :redirect_uri])
     |> foreign_key_constraint(:client_id)
@@ -131,6 +149,8 @@ defmodule Backplane.Oauth.Ecto.Token do
       :state,
       :nonce,
       :scope,
+      :authenticated_at,
+      :authentication_methods,
       :code_challenge,
       :code_challenge_method
     ])

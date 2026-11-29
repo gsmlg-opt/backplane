@@ -6,6 +6,7 @@ defmodule Backplane.Oauth.Ecto.Admin.Clients do
   import Backplane.Oauth.Config, only: [repo: 0]
   import Ecto.Query, warn: false
 
+  alias Backplane.Oauth.Ecto.QueryOptions
   alias Backplane.Oauth.Ecto.Client
   alias Backplane.Oauth.Ecto.Clients
   alias Backplane.Oauth
@@ -20,7 +21,7 @@ defmodule Backplane.Oauth.Ecto.Admin.Clients do
 
   """
   def list_clients do
-    clients = repo().all(Client)
+    clients = repo().all(Client, QueryOptions.credentials())
 
     repo().preload(clients, :authorized_scopes)
   end
@@ -40,7 +41,7 @@ defmodule Backplane.Oauth.Ecto.Admin.Clients do
 
   """
   def get_client!(id) do
-    client = repo().get!(Client, id)
+    client = repo().get!(Client, id, QueryOptions.credentials())
 
     repo().preload(client, :authorized_scopes)
   end
@@ -60,7 +61,7 @@ defmodule Backplane.Oauth.Ecto.Admin.Clients do
   def create_client(attrs) do
     %Client{}
     |> Client.create_changeset(attrs)
-    |> repo().insert()
+    |> repo().insert(QueryOptions.credentials())
   end
 
   @doc """
@@ -73,7 +74,8 @@ defmodule Backplane.Oauth.Ecto.Admin.Clients do
 
   """
   def regenerate_client_secret(%Client{} = client, secret \\ nil) do
-    with {:ok, client} <- client |> Client.secret_changeset(secret) |> repo().update(),
+    with {:ok, client} <-
+           client |> Client.secret_changeset(secret) |> repo().update(QueryOptions.credentials()),
          :ok <- Clients.invalidate(%Oauth.Client{id: client.id}) do
       {:ok, client}
     end
@@ -101,7 +103,7 @@ defmodule Backplane.Oauth.Ecto.Admin.Clients do
     with {:ok, client} <-
            client
            |> Client.key_pair_changeset(params)
-           |> repo().update(),
+           |> repo().update(QueryOptions.credentials()),
          :ok <- Clients.invalidate(%Oauth.Client{id: client.id}) do
       {:ok, client}
     end
@@ -120,7 +122,8 @@ defmodule Backplane.Oauth.Ecto.Admin.Clients do
 
   """
   def update_client(%Client{} = client, attrs) do
-    with {:ok, client} <- client |> Client.update_changeset(attrs) |> repo().update(),
+    with {:ok, client} <-
+           client |> Client.update_changeset(attrs) |> repo().update(QueryOptions.credentials()),
          :ok <- Clients.invalidate(%Oauth.Client{id: client.id}) do
       {:ok, client}
     end
@@ -140,7 +143,7 @@ defmodule Backplane.Oauth.Ecto.Admin.Clients do
   """
   def delete_client(%Client{} = client) do
     with :ok <- Clients.invalidate(%Oauth.Client{id: client.id}) do
-      repo().delete(client)
+      repo().delete(client, QueryOptions.credentials())
     end
   end
 end

@@ -4,7 +4,10 @@ defmodule Backplane.Oauth.Revoke do
   """
 
   alias Backplane.Oauth.Authorization
+  alias Backplane.Oauth.AccessTokensAdapter
+  alias Backplane.Oauth.Client
   alias Backplane.Oauth.RevokeRequest
+  alias Backplane.Oauth.Token
 
   @doc """
   Revokes token according to the given `Backplane.Oauth.RevokeRequest`
@@ -26,7 +29,7 @@ defmodule Backplane.Oauth.Revoke do
         token: value,
         token_type_hint: token_type_hint
       }) do
-    with {:ok, _client} <-
+    with {:ok, %Client{id: id}} <-
            Authorization.Client.authorize(
              id: client_id,
              source: client_source,
@@ -34,7 +37,7 @@ defmodule Backplane.Oauth.Revoke do
            ) do
       value
       |> find_token(token_type_hint)
-      |> revoke_token()
+      |> revoke_token(id, value)
     end
   end
 
@@ -50,12 +53,16 @@ defmodule Backplane.Oauth.Revoke do
     end
   end
 
-  # Return :ok even for unexisting tokens.
-  defp revoke_token(nil), do: :ok
+  defp revoke_token(%Token{client: %Client{id: id}, refresh_token: value} = token, id, value) do
+    with {:ok, _token} <- AccessTokensAdapter.revoke_refresh_family(token), do: :ok
+  end
 
-  defp revoke_token(token) do
-    with {:ok, _token} <- Backplane.Oauth.AccessTokensAdapter.revoke(token) do
+  defp revoke_token(%Token{client: %Client{id: id}} = token, id, _value) do
+    with {:ok, _token} <- AccessTokensAdapter.revoke(token) do
       :ok
     end
   end
+
+  # Unknown tokens and tokens belonging to other clients are indistinguishable.
+  defp revoke_token(_token, _id, _value), do: :ok
 end

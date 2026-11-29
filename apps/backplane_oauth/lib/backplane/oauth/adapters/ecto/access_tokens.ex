@@ -6,47 +6,43 @@ defmodule Backplane.Oauth.Ecto.AccessTokens do
   import Backplane.Oauth.Ecto.OauthMapper, only: [to_oauth_schema: 1]
   import Ecto.Query, only: [from: 2]
 
+  alias Backplane.Oauth.Ecto.QueryOptions
   alias Backplane.Oauth.Ecto.Errors
+  alias Backplane.Oauth.Ecto.Exchange
+  alias Backplane.Oauth.Ecto.RefreshFamily
   alias Backplane.Oauth.Ecto.Token
   alias Backplane.Oauth.Ecto.TokenStore
   alias Backplane.Oauth
   alias Backplane.Oauth.Client
 
   @impl Backplane.Oauth.AccessTokens
-  def get_by(attrs) do
-    case get_by(:from_cache, attrs) do
-      {:ok, token} -> token
-      {:error, _reason} -> get_by(:from_database, attrs)
-    end
-  end
+  def get_by([{key, value}] = attrs)
+      when key in [:value, :refresh_token] and is_binary(value) do
+    query = from token in Token, where: token.type == "access_token"
 
-  defp get_by(:from_cache, attrs), do: TokenStore.get(attrs)
-
-  defp get_by(:from_database, value: value) do
-    with %Token{} = token <-
-           repo().one(
-             from t in Token,
-               left_join: c in assoc(t, :client),
-               where: t.type == "access_token" and t.value == ^value
-           ),
-         {:ok, token} <- token |> to_oauth_schema() |> TokenStore.put() do
+    with %Token{} = token <- repo().get_by(query, attrs, QueryOptions.credentials()),
+         {:ok, token} <- token |> to_oauth_schema() |> TokenStore.maybe_put() do
       token
     end
   end
 
-  defp get_by(:from_database, refresh_token: refresh_token) do
-    with %Token{} = token <-
-           repo().one(
-             from t in Token,
-               left_join: c in assoc(t, :client),
-               where: t.type == "access_token" and t.refresh_token == ^refresh_token
-           ),
-         {:ok, token} <- token |> to_oauth_schema() |> TokenStore.put() do
-      token
-    end
-  end
+  def get_by(_), do: nil
 
   @impl Backplane.Oauth.AccessTokens
+  def create(%{client: %Client{} = client} = params, refresh_token: true)
+      when not is_map_key(params, :family_id) do
+    with {:ok, token} <-
+           Exchange.transaction(fn ->
+             with {:ok, family} <- RefreshFamily.create(client, params[:sub]) do
+               params
+               |> Map.merge(%{family_id: family.id, generation: family.generation})
+               |> create(refresh_token: true)
+             end
+           end) do
+      TokenStore.maybe_put(token)
+    end
+  end
+
   def create(
         %{client: %Client{id: client_id, access_token_ttl: access_token_ttl}, scope: scope} =
           params,
@@ -67,7 +63,11 @@ defmodule Backplane.Oauth.Ecto.AccessTokens do
       scope: scope,
       access_token_ttl: access_token_ttl,
       previous_token: previous_token,
-      previous_code: previous_code
+      previous_code: previous_code,
+      authenticated_at: params[:authenticated_at],
+      authentication_methods: params[:authentication_methods],
+      family_id: params[:family_id],
+      generation: params[:generation]
     }
 
     changeset =
@@ -77,8 +77,8 @@ defmodule Backplane.Oauth.Ecto.AccessTokens do
         [%Token{resource_owner: resource_owner}, token_attributes]
       )
 
-    with {:ok, token} <- repo().insert(changeset),
-         {:ok, token} <- token |> to_oauth_schema() |> TokenStore.put() do
+    with {:ok, token} <- repo().insert(changeset, QueryOptions.credentials()),
+         {:ok, token} <- token |> to_oauth_schema() |> TokenStore.maybe_put() do
       {:ok, token}
     else
       {:error, %Ecto.Changeset{} = changeset} ->
@@ -91,9 +91,19 @@ defmodule Backplane.Oauth.Ecto.AccessTokens do
   defp changeset_method(refresh_token: true), do: :changeset_with_refresh_token
   defp changeset_method(_options), do: :changeset
 
+  def revoke_refresh_family(%Oauth.Token{family_id: family_id} = token)
+      when is_binary(family_id) do
+    with {:ok, :revoked} <- RefreshFamily.revoke(family_id) do
+      TokenStore.invalidate(token)
+    end
+  end
+
+  def revoke_refresh_family(token), do: revoke(token)
+
   @impl Backplane.Oauth.AccessTokens
   def revoke(%Oauth.Token{client: client, value: value}) do
-    with %Token{} = token <- repo().get_by(Token, client_id: client.id, value: value),
+    with %Token{} = token <-
+           repo().get_by(Token, [client_id: client.id, value: value], QueryOptions.credentials()),
          {:ok, token} <-
            token
            |> Token.revoke_changeset()
@@ -107,7 +117,8 @@ defmodule Backplane.Oauth.Ecto.AccessTokens do
 
   @impl Backplane.Oauth.AccessTokens
   def revoke_refresh_token(%Oauth.Token{client: client, value: value}) do
-    with %Token{} = token <- repo().get_by(Token, client_id: client.id, value: value),
+    with %Token{} = token <-
+           repo().get_by(Token, [client_id: client.id, value: value], QueryOptions.credentials()),
          {:ok, token} <-
            token
            |> Token.revoke_refresh_token_changeset()

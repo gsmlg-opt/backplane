@@ -21,6 +21,7 @@ defmodule Backplane.Oauth.Authorization.Client do
 
   alias Backplane.Oauth.ClientsAdapter
   alias Backplane.Oauth.Client
+  alias Backplane.Oauth.Config
   alias Backplane.Oauth.Error
 
   @doc """
@@ -65,9 +66,10 @@ defmodule Backplane.Oauth.Authorization.Client do
              }}
   def authorize(id: id, source: source, grant_type: grant_type)
       when not is_nil(id) do
-    with %Client{} = client <- ClientsAdapter.get_client(id),
+    with %Client{} = client <- ClientsAdapter.resolve_protocol_client(id),
          true <- Client.grant_type_supported?(client, grant_type),
-         {:ok, client} <- maybe_check_client_secret(client, source, grant_type) do
+         {:ok, client} <- maybe_check_client_secret(client, source, grant_type),
+         :ok <- validate_issuance_lifetimes(client, grant_type) do
       {:ok, client}
     else
       false ->
@@ -86,6 +88,9 @@ defmodule Backplane.Oauth.Authorization.Client do
            error_description: "Invalid client_id or client_secret."
          }}
 
+      {:error, %Error{} = error} ->
+        {:error, error}
+
       {:error, reason} ->
         {:error,
          %Error{
@@ -98,10 +103,11 @@ defmodule Backplane.Oauth.Authorization.Client do
 
   def authorize(id: id, source: source, redirect_uri: redirect_uri, grant_type: grant_type)
       when not is_nil(id) and not is_nil(redirect_uri) do
-    with %Client{} = client <- ClientsAdapter.get_client(id),
+    with %Client{} = client <- ClientsAdapter.resolve_protocol_client(id),
          :ok <- Client.check_redirect_uri(client, redirect_uri),
          true <- Client.grant_type_supported?(client, grant_type),
-         {:ok, client} <- maybe_check_client_secret(client, source, grant_type) do
+         {:ok, client} <- maybe_check_client_secret(client, source, grant_type),
+         :ok <- validate_issuance_lifetimes(client, grant_type) do
       {:ok, client}
     else
       false ->
@@ -111,6 +117,9 @@ defmodule Backplane.Oauth.Authorization.Client do
            error: :unsupported_grant_type,
            error_description: "Client do not support given grant type."
          }}
+
+      {:error, %Error{} = error} ->
+        {:error, error}
 
       _ ->
         {:error,
@@ -130,11 +139,12 @@ defmodule Backplane.Oauth.Authorization.Client do
         code_verifier: code_verifier
       )
       when not is_nil(id) and not is_nil(redirect_uri) do
-    with %Client{} = client <- ClientsAdapter.get_client(id),
+    with %Client{} = client <- ClientsAdapter.resolve_protocol_client(id),
          :ok <- Client.check_redirect_uri(client, redirect_uri),
          :ok <- validate_pkce(client, code_verifier),
          true <- Client.grant_type_supported?(client, grant_type),
-         {:ok, client} <- maybe_check_client_secret(client, source, grant_type) do
+         {:ok, client} <- maybe_check_client_secret(client, source, grant_type),
+         :ok <- validate_issuance_lifetimes(client, grant_type) do
       {:ok, client}
     else
       false ->
@@ -152,6 +162,9 @@ defmodule Backplane.Oauth.Authorization.Client do
            error: :invalid_request,
            error_description: "PKCE request invalid."
          }}
+
+      {:error, %Error{} = error} ->
+        {:error, error}
 
       _ ->
         {:error,
@@ -172,6 +185,35 @@ defmodule Backplane.Oauth.Authorization.Client do
      }}
   end
 
+  defp validate_issuance_lifetimes(client, grant_type)
+       when grant_type in ["code", "authorization_code", "refresh_token"] do
+    if Config.client_ttls_valid?(client) do
+      :ok
+    else
+      {:error,
+       %Error{
+         status: :bad_request,
+         error: :unauthorized_client,
+         error_description: "The client exceeds the configured credential lifetime limits."
+       }}
+    end
+  end
+
+  defp validate_issuance_lifetimes(_client, _grant_type), do: :ok
+
+  defp maybe_check_client_secret(
+         %Client{registration_source: "cimd"} = client,
+         source,
+         grant_type
+       )
+       when grant_type in ["code", "authorization_code", "refresh_token", "revoke"] do
+    case source do
+      nil -> {:ok, client}
+      %{type: "post", value: nil} -> {:ok, client}
+      _credentials -> {:error, invalid_client_credentials()}
+    end
+  end
+
   defp maybe_check_client_secret(client, source, grant_type) do
     case Client.should_check_secret?(client, grant_type) do
       false ->
@@ -182,6 +224,14 @@ defmodule Backplane.Oauth.Authorization.Client do
           check_client_secret(client, secret)
         end
     end
+  end
+
+  defp invalid_client_credentials do
+    %Error{
+      status: :unauthorized,
+      error: :invalid_client,
+      error_description: "Invalid client credentials."
+    }
   end
 
   defp check_client_secret(client, secret) do
@@ -330,8 +380,18 @@ defmodule Backplane.Oauth.Authorization.Client do
     do_extract_secret(source, %{client | token_endpoint_auth_methods: methods}, message)
   end
 
-  defp validate_pkce(%Client{pkce: false}, _code_verifier), do: :ok
-  defp validate_pkce(%Client{pkce: true}, ""), do: {:error, :invalid_pkce_request}
-  defp validate_pkce(%Client{pkce: true}, nil), do: {:error, :invalid_pkce_request}
-  defp validate_pkce(%Client{pkce: true}, _code_verifier), do: :ok
+  defp validate_pkce(%Client{pkce: pkce}, verifier) do
+    cond do
+      Config.require_s256_pkce?() ->
+        if is_binary(verifier) and Regex.match?(~r/\A[A-Za-z0-9._~-]{43,128}\z/, verifier),
+          do: :ok,
+          else: {:error, :invalid_pkce_request}
+
+      pkce and verifier in ["", nil] ->
+        {:error, :invalid_pkce_request}
+
+      true ->
+        :ok
+    end
+  end
 end

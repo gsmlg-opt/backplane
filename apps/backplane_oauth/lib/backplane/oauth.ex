@@ -28,13 +28,17 @@ defmodule Backplane.Oauth do
   """
 
   @behaviour Backplane.Oauth.OauthModule
+  require Logger
 
   alias Backplane.Oauth.Authorization
+  alias Backplane.Oauth.AuthorizationCodeRequest
   alias Backplane.Oauth.AuthorizeResponse
+  alias Backplane.Oauth.Config
   alias Backplane.Oauth.Error
   alias Backplane.Oauth.Introspect
   alias Backplane.Oauth.IntrospectResponse
   alias Backplane.Oauth.Request
+  alias Backplane.Oauth.RefreshTokenRequest
   alias Backplane.Oauth.ResourceOwner
   alias Backplane.Oauth.Revoke
   alias Backplane.Oauth.TokenResponse
@@ -47,8 +51,22 @@ defmodule Backplane.Oauth do
   @spec token(conn :: Plug.Conn.t() | map(), module :: atom()) :: any()
   @impl true
   def token(%Plug.Conn{} = conn, module) when is_atom(module) do
+    token(conn, module, [])
+  end
+
+  @doc """
+  Exchanges a code or refresh token with application-specific persistence.
+
+  The optional `:validate` callback receives the authenticated predecessor and
+  returns `{:ok, context}` or an OAuth error. The `:persist` callback receives the
+  successor and that context and returns `:ok` or an OAuth error. Both run within
+  the exchange transaction. The optional `:replay` callback receives a confirmed
+  replay predecessor after its family is revoked, within the same transaction.
+  Response callbacks run after the transaction.
+  """
+  def token(%Plug.Conn{} = conn, module, options) when is_atom(module) do
     with {:ok, request} <- Request.token_request(conn),
-         {:ok, tokens} <- Authorization.token(request),
+         {:ok, tokens} <- protect_issuance(fn -> issue_token(request, options) end),
          %TokenResponse{} = response <- TokenResponse.from_token(tokens) do
       module.token_success(
         conn,
@@ -58,15 +76,35 @@ defmodule Backplane.Oauth do
       {:error, %Error{} = error} ->
         module.token_error(conn, error)
 
-      {:error, reason} ->
-        error = %Error{
-          status: :internal_server_error,
-          error: :unknown_error,
-          error_description: inspect(reason)
-        }
-
-        module.token_error(conn, error)
+      {:error, _reason} ->
+        module.token_error(conn, issuance_error())
     end
+  end
+
+  defp issue_token(%AuthorizationCodeRequest{} = request, options),
+    do: Config.exchange().token(request, options)
+
+  defp issue_token(%RefreshTokenRequest{} = request, options),
+    do: Config.exchange().token(request, options)
+
+  defp issue_token(request, []), do: Authorization.token(request)
+
+  defp issue_token(_request, _options), do: {:error, issuance_error()}
+
+  defp issuance_error do
+    %Error{
+      status: :internal_server_error,
+      error: :server_error,
+      error_description: "OAuth credential issuance failed."
+    }
+  end
+
+  defp protect_issuance(fun) do
+    fun.()
+  rescue
+    error ->
+      Logger.warning("OAuth issuance failed (#{inspect(error.__struct__)})")
+      {:error, issuance_error()}
   end
 
   @doc """
@@ -113,8 +151,20 @@ defmodule Backplane.Oauth do
   @impl true
   def authorize(%Plug.Conn{} = conn, %ResourceOwner{} = resource_owner, module)
       when is_atom(module) do
+    authorize(conn, resource_owner, module, [])
+  end
+
+  @doc """
+  Issues an authorization code and application state in a single transaction.
+
+  The optional `:persist` callback receives the issued code and returns `:ok`
+  or an OAuth error. Call at the request boundary to send the response after
+  the transaction commits.
+  """
+  def authorize(%Plug.Conn{} = conn, %ResourceOwner{} = resource_owner, module, options)
+      when is_atom(module) do
     with {:ok, request} <- Request.authorize_request(conn, resource_owner),
-         {:ok, tokens} <- Authorization.token(request),
+         {:ok, tokens} <- protect_issuance(fn -> issue_authorization(request, options) end),
          %AuthorizeResponse{} = response <- AuthorizeResponse.from_tokens(tokens, request) do
       module.authorize_success(
         conn,
@@ -124,16 +174,23 @@ defmodule Backplane.Oauth do
       {:error, %Error{} = error} ->
         formatted_authorize_error(conn, resource_owner, module, error)
 
-      {:error, reason} ->
-        error = %Error{
-          status: :internal_server_error,
-          error: :unknown_error,
-          error_description: inspect(reason)
-        }
-
-        formatted_authorize_error(conn, resource_owner, module, error)
+      {:error, _reason} ->
+        formatted_authorize_error(conn, resource_owner, module, issuance_error())
     end
   end
+
+  defp issue_authorization(request, []), do: Authorization.token(request)
+
+  defp issue_authorization(%Backplane.Oauth.CodeRequest{} = request, options) do
+    Config.exchange().transaction(fn ->
+      with {:ok, %{code: code} = tokens} <- Authorization.token(request),
+           :ok <- Keyword.fetch!(options, :persist).(code) do
+        {:ok, tokens}
+      end
+    end)
+  end
+
+  defp issue_authorization(_request, _options), do: {:error, issuance_error()}
 
   defp formatted_authorize_error(conn, resource_owner, module, error) do
     case Request.authorize_request(conn, resource_owner) do

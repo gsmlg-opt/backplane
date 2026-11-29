@@ -6,9 +6,8 @@ defmodule Backplane.Oauth.Supervisor do
   use Application
 
   def start(_type, _args) do
-    children = [
-      Backplane.Oauth.Cache
-    ]
+    children =
+      if Backplane.Oauth.Config.cache_credentials?(), do: [Backplane.Oauth.Cache], else: []
 
     Supervisor.start_link(children, strategy: :one_for_one, name: Backplane.Oauth.Supervisor)
   end

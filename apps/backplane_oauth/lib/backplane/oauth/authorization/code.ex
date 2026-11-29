@@ -6,6 +6,7 @@ defmodule Backplane.Oauth.Authorization.Code do
 
   alias Backplane.Oauth.CodesAdapter
   alias Backplane.Oauth.Client
+  alias Backplane.Oauth.Config
   alias Backplane.Oauth.Error
   alias Backplane.Oauth.Token
 
@@ -24,7 +25,7 @@ defmodule Backplane.Oauth.Authorization.Code do
         }) ::
           {:error,
            %Error{
-             :error => :invalid_code,
+             :error => :invalid_grant | :invalid_request,
              :error_description => String.t(),
              :format => nil,
              :redirect_uri => nil,
@@ -34,44 +35,12 @@ defmodule Backplane.Oauth.Authorization.Code do
   def authorize(%{
         value: value,
         redirect_uri: redirect_uri,
-        client: %Client{id: client_id, pkce: false}
-      }) do
-    case CodesAdapter.get_by(value: value, redirect_uri: redirect_uri) do
-      %Token{client: %Client{id: ^client_id}} = token ->
-        case Token.ensure_valid(token) do
-          :ok ->
-            {:ok, token}
-
-          {:error, _error} ->
-            CodesAdapter.revoke_previous_token(token)
-
-            {:error,
-             %Error{
-               status: :bad_request,
-               error: :invalid_grant,
-               error_description: "Given authorization code is invalid, revoked, or expired."
-             }}
-        end
-
-      _ ->
-        {:error,
-         %Error{
-           status: :bad_request,
-           error: :invalid_grant,
-           error_description: "Given authorization code is invalid, revoked, or expired."
-         }}
-    end
-  end
-
-  def authorize(%{
-        value: value,
-        redirect_uri: redirect_uri,
-        client: %Client{id: client_id, pkce: true},
+        client: %Client{id: client_id} = client,
         code_verifier: code_verifier
       }) do
     with %Token{client: %Client{id: ^client_id}} = token <-
            CodesAdapter.get_by(value: value, redirect_uri: redirect_uri),
-         :ok <- check_code_challenge(token, code_verifier),
+         :ok <- check_code_challenge(client, token, code_verifier),
          :ok <- Token.ensure_valid(token) do
       {:ok, token}
     else
@@ -93,30 +62,40 @@ defmodule Backplane.Oauth.Authorization.Code do
     end
   end
 
-  defp check_code_challenge(
-         %Token{
-           code_challenge_hash: code_challenge_hash,
-           code_challenge_method: "plain"
-         },
-         code_verifier
-       ) do
-    case Token.hash(code_verifier) == code_challenge_hash do
-      true -> :ok
-      false -> {:error, :invalid_code_verifier}
+  defp check_code_challenge(client, token, verifier) do
+    cond do
+      Config.require_s256_pkce?() and token.code_challenge_method != "S256" ->
+        {:error, :invalid_code_verifier}
+
+      Config.require_s256_pkce?() or client.pkce ->
+        verify_challenge(token, verifier)
+
+      true ->
+        :ok
     end
   end
 
-  defp check_code_challenge(
-         %Token{
-           code_challenge_hash: code_challenge_hash,
-           code_challenge_method: "S256"
-         },
-         code_verifier
-       ) do
-    case :crypto.hash(:sha256, code_verifier) |> Base.url_encode64(padding: false) |> Token.hash() ==
-           code_challenge_hash do
-      true -> :ok
-      false -> {:error, :invalid_code_verifier}
-    end
+  defp verify_challenge(%Token{code_challenge_method: "plain"} = token, verifier)
+       when is_binary(verifier) do
+    compare_challenge(token, verifier)
   end
+
+  defp verify_challenge(%Token{code_challenge_method: "S256"} = token, verifier)
+       when is_binary(verifier) do
+    compare_challenge(
+      token,
+      :sha256 |> :crypto.hash(verifier) |> Base.url_encode64(padding: false)
+    )
+  end
+
+  defp verify_challenge(_token, _verifier), do: {:error, :invalid_code_verifier}
+
+  defp compare_challenge(%Token{code_challenge_hash: expected}, challenge)
+       when is_binary(expected) do
+    if Plug.Crypto.secure_compare(Token.hash(challenge), expected),
+      do: :ok,
+      else: {:error, :invalid_code_verifier}
+  end
+
+  defp compare_challenge(_token, _challenge), do: {:error, :invalid_code_verifier}
 end

@@ -3,6 +3,8 @@ defmodule Backplane.Oauth.Json.Schema do
   alias Formata.Schema
 
   @uuid_pattern "\^[0-9a-fA-F]{8}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{12}\$"
+  @static_client_id_pattern "^[A-Za-z0-9][-A-Za-z0-9._~]{0,127}$"
+  @client_id_pattern @static_client_id_pattern <> "|^https://[^\\s]{1,1016}$"
 
   def client_credentials do
     %{
@@ -61,7 +63,7 @@ defmodule Backplane.Oauth.Json.Schema do
         "grant_type" => %{"type" => "string", "pattern" => "authorization_code"},
         "client_id" => %{
           "type" => "string",
-          "pattern" => @uuid_pattern
+          "pattern" => @client_id_pattern
         },
         "client_authentication" => %{
           "type" => "object",
@@ -140,7 +142,7 @@ defmodule Backplane.Oauth.Json.Schema do
         "response_mode" => %{"type" => "string", "pattern" => "^(query|fragment)$"},
         "client_id" => %{
           "type" => "string",
-          "pattern" => @uuid_pattern
+          "pattern" => @client_id_pattern
         },
         "state" => %{"type" => "string"},
         "nonce" => %{"type" => "string"},
@@ -163,7 +165,7 @@ defmodule Backplane.Oauth.Json.Schema do
       "properties" => %{
         "client_id" => %{
           "type" => "string",
-          "pattern" => @uuid_pattern
+          "pattern" => @static_client_id_pattern
         },
         "client_authentication" => %{
           "type" => "object",

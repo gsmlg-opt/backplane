@@ -3,10 +3,11 @@ defmodule Backplane.Oauth.IdToken do
   OpenID Connect id token schema and utilities
   """
 
-  import Backplane.Oauth.Config, only: [resource_owners: 0, issuer: 0]
+  import Backplane.Oauth.Config, only: [issuer: 0]
 
   alias Backplane.Oauth
   alias Backplane.Oauth.Client
+  alias Backplane.Oauth.ResourceOwner
 
   @type claims :: %{
           String.t() => String.t() | claims()
@@ -33,12 +34,15 @@ defmodule Backplane.Oauth.IdToken do
           }
         }
 
-  @spec generate(tokens :: tokens(), nonce :: String.t()) :: id_token :: Oauth.Token.t()
+  @spec generate(tokens :: tokens(), nonce :: String.t() | nil) ::
+          Oauth.Token.t() | {:error, :id_token_signing_failed}
   def generate(tokens, nonce) do
     {base_token, payload} = payload(tokens, nonce, %{})
 
-    value = Client.Crypto.id_token_sign(payload, base_token.client)
-    %{base_token | type: "id_token", value: value}
+    case Client.Crypto.id_token_sign(payload, base_token.client) do
+      value when is_binary(value) -> %{base_token | type: "id_token", value: value}
+      {:error, _reason} -> {:error, :id_token_signing_failed}
+    end
   end
 
   defp payload(%{code: code} = tokens, nonce, acc) do
@@ -65,26 +69,28 @@ defmodule Backplane.Oauth.IdToken do
            client: client,
            inserted_at: inserted_at,
            scope: scope,
-           resource_owner: resource_owner
+           resource_owner: resource_owner,
+           authenticated_at: authenticated_at,
+           authentication_methods: authentication_methods
          },
          nonce
        ) do
     iat = DateTime.to_unix(inserted_at)
 
-    auth_time =
-      case resource_owner.last_login_at do
-        nil -> :os.system_time(:seconds)
-        last_login_at -> DateTime.to_unix(last_login_at)
-      end
-
-    resource_owners().claims(resource_owner, scope)
-    |> Map.merge(resource_owner.extra_claims)
+    ResourceOwner.claims(resource_owner, scope)
     |> Map.put("sub", sub)
     |> Map.put("iss", issuer())
-    |> Map.put("aud", client.id)
+    |> Map.put("aud", Client.protocol_id(client))
     |> Map.put("iat", iat)
-    |> Map.put("auth_time", auth_time)
     |> Map.put("exp", iat + client.id_token_ttl)
-    |> Map.put("nonce", nonce)
+    |> put_claim("auth_time", unix(authenticated_at || resource_owner.authenticated_at))
+    |> put_claim("amr", authentication_methods || resource_owner.authentication_methods)
+    |> put_claim("nonce", nonce)
   end
+
+  defp unix(nil), do: nil
+  defp unix(time), do: DateTime.to_unix(time)
+
+  defp put_claim(claims, key, value) when value in [nil, []], do: Map.delete(claims, key)
+  defp put_claim(claims, key, value), do: Map.put(claims, key, value)
 end

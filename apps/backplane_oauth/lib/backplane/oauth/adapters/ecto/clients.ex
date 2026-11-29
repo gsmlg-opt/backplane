@@ -7,6 +7,7 @@ defmodule Backplane.Oauth.Ecto.Clients do
   import Backplane.Oauth.Config, only: [repo: 0]
   import Backplane.Oauth.Ecto.OauthMapper, only: [to_oauth_schema: 1]
 
+  alias Backplane.Oauth.Ecto.QueryOptions
   alias Backplane.Oauth.Ecto
   alias Backplane.Oauth.Ecto.ClientStore
   alias Backplane.Oauth.HttpClient
@@ -14,9 +15,53 @@ defmodule Backplane.Oauth.Ecto.Clients do
 
   @impl Backplane.Oauth.Clients
   def get_client(id) do
-    case get_client(:from_cache, id) do
-      {:ok, client} -> client
-      {:error, _reason} -> get_client(:from_database, id)
+    if repo().in_transaction?() do
+      get_client(:from_database, id)
+    else
+      case get_client(:from_cache, id) do
+        {:ok, client} -> client
+        {:error, _reason} -> get_client(:from_database, id)
+      end
+    end
+  end
+
+  @doc false
+  def resolve_protocol_client(id) when is_binary(id) do
+    case lookup_protocol_client(id) do
+      %Ecto.Client{} = client -> to_oauth_schema(client)
+      nil -> nil
+    end
+  end
+
+  def resolve_protocol_client(_), do: nil
+
+  @doc false
+  def lookup_protocol_client("https://" <> _ = id) do
+    if byte_size(id) <= 1024 and String.valid?(id) and not String.contains?(id, <<0>>) do
+      repo().get_by(
+        Ecto.Client,
+        [public_identifier: id, registration_source: "cimd"],
+        QueryOptions.credentials()
+      )
+    end
+  end
+
+  def lookup_protocol_client(id) do
+    case Ecto.Client.protocol_uuid(id) do
+      {:ok, uuid} ->
+        case repo().get(Ecto.Client, uuid, QueryOptions.credentials()) do
+          %Ecto.Client{public_identifier: nil, registration_source: "static"} = client -> client
+          _ -> nil
+        end
+
+      :error ->
+        if Ecto.Client.static_protocol_id?(id) do
+          repo().get_by(
+            Ecto.Client,
+            [public_identifier: id, registration_source: "static"],
+            QueryOptions.credentials()
+          )
+        end
     end
   end
 
@@ -24,8 +69,9 @@ defmodule Backplane.Oauth.Ecto.Clients do
 
   defp get_client(:from_database, id) do
     with {:ok, id} <- Elixir.Ecto.UUID.cast(id),
-         %Ecto.Client{} = client <- repo().get_by(Ecto.Client, id: id),
-         {:ok, client} <- client |> to_oauth_schema() |> ClientStore.put() do
+         %Ecto.Client{} = row <- repo().get(Ecto.Client, id, QueryOptions.credentials()) do
+      client = to_oauth_schema(row)
+      unless repo().in_transaction?(), do: ClientStore.put(client)
       client
     else
       _error -> nil
@@ -38,15 +84,19 @@ defmodule Backplane.Oauth.Ecto.Clients do
 
   @impl Backplane.Oauth.Clients
   def authorized_scopes(client) do
-    case ClientStore.authorized_scopes(client) do
-      {:ok, authorized_scopes} -> authorized_scopes
-      {:error, _reason} -> authorized_scopes(:from_database, client)
+    if repo().in_transaction?() do
+      client.authorized_scopes
+    else
+      case ClientStore.authorized_scopes(client) do
+        {:ok, authorized_scopes} -> authorized_scopes
+        {:error, _reason} -> authorized_scopes(:from_database, client)
+      end
     end
   end
 
   @impl Backplane.Oauth.Clients
   def list_clients_jwk do
-    clients = repo().all(Ecto.Client)
+    clients = repo().all(Ecto.Client, QueryOptions.credentials())
 
     Enum.map(clients, &rsa_key/1)
     |> Enum.uniq_by(fn %{"kid" => kid} -> kid end)
@@ -57,7 +107,7 @@ defmodule Backplane.Oauth.Ecto.Clients do
     with {:ok, client} <-
            %Ecto.Client{}
            |> Ecto.Client.registration_changeset(registration_params)
-           |> repo().insert() do
+           |> repo().insert(QueryOptions.credentials()) do
       client |> to_oauth_schema() |> ClientStore.put()
     end
   end
@@ -65,7 +115,7 @@ defmodule Backplane.Oauth.Ecto.Clients do
   @impl Backplane.Oauth.Openid.Clients
   def refresh_jwk_from_jwks_uri(client_id) do
     with %Ecto.Client{jwks_uri: "" <> jwks_uri} = client <-
-           repo().get_by(Ecto.Client, id: client_id),
+           repo().get(Ecto.Client, client_id, QueryOptions.credentials()),
          %URI{scheme: "" <> _scheme} <- URI.parse(jwks_uri),
          {:ok, %{body: jwks, status: 200}} <-
            HttpClient.get(jwks_uri, client.trusted_authorities, client.trusted_hosts),
@@ -75,7 +125,7 @@ defmodule Backplane.Oauth.Ecto.Clients do
              jwk: jwk,
              token_endpoint_jwt_auth_alg: jwk["alg"]
            })
-           |> repo().update() do
+           |> repo().update(QueryOptions.credentials()) do
       {:ok, jwt_public_key}
     else
       {:error, error} ->
@@ -87,7 +137,7 @@ defmodule Backplane.Oauth.Ecto.Clients do
   end
 
   defp authorized_scopes(:from_database, %Oauth.Client{id: id}) do
-    case repo().get_by(Ecto.Client, id: id) do
+    case repo().get(Ecto.Client, id, QueryOptions.credentials()) do
       %Ecto.Client{} = client ->
         {:ok, client} = to_oauth_schema(client) |> ClientStore.put()
         client.authorized_scopes

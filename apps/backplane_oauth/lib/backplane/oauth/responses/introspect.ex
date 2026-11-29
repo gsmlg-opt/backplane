@@ -7,6 +7,7 @@ defmodule Backplane.Oauth.IntrospectResponse do
   @type t :: %__MODULE__{
           active: boolean(),
           client_id: String.t(),
+          internal_client_id: String.t(),
           username: String.t(),
           scope: String.t(),
           sub: String.t(),
@@ -19,6 +20,7 @@ defmodule Backplane.Oauth.IntrospectResponse do
   @enforce_keys [:active]
   defstruct active: nil,
             client_id: nil,
+            internal_client_id: nil,
             username: nil,
             scope: nil,
             sub: nil,
@@ -35,7 +37,7 @@ defmodule Backplane.Oauth.IntrospectResponse do
 
   @spec from_token(token :: Token.t()) :: introspect_response :: t()
   def from_token(%Token{
-        client: %Client{id: id, private_key: private_key},
+        client: %Client{id: id, private_key: private_key} = client,
         sub: sub,
         resource_owner: resource_owner,
         expires_at: expires_at,
@@ -50,7 +52,8 @@ defmodule Backplane.Oauth.IntrospectResponse do
 
     %IntrospectResponse{
       active: true,
-      client_id: id,
+      client_id: Client.protocol_id(client),
+      internal_client_id: id,
       username: username,
       scope: scope,
       sub: sub,

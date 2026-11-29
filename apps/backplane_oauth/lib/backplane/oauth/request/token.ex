@@ -9,6 +9,7 @@ defmodule Backplane.Oauth.Request.Token do
   alias Backplane.Oauth.ClientCredentialsRequest
   alias Backplane.Oauth.Error
   alias Backplane.Oauth.PasswordRequest
+  alias Backplane.Oauth.RefreshTokenRequest
   alias Backplane.Oauth.Validator
 
   @spec request(conn :: Plug.Conn.t() | map()) ::
@@ -24,9 +25,10 @@ defmodule Backplane.Oauth.Request.Token do
              oauth_request ::
                AuthorizationCodeRequest.t()
                | ClientCredentialsRequest.t()
-               | PasswordRequest.t()}
+               | PasswordRequest.t()
+               | RefreshTokenRequest.t()}
   def request(%{body_params: body_params} = request) do
-    with client <- ClientsAdapter.get_client(body_params["client_id"]),
+    with client <- ClientsAdapter.resolve_protocol_client(body_params["client_id"]),
          {:ok, unsigned_params} <- fetch_unsigned_request(request, client),
          {:ok, client_authentication_params} <- fetch_client_authentication(request),
          {:ok, params} <-

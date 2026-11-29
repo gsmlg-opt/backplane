@@ -3,15 +3,16 @@ defmodule Backplane.Oauth.Token do
   OAuth access token and code schema and utilities
   """
 
-  import Backplane.Oauth.Config, only: [resource_owners: 0]
-
   alias Backplane.Oauth.Client
   alias Backplane.Oauth.Error
   alias Backplane.Oauth.ResourceOwner
   alias Backplane.Oauth.Token
 
   @enforce_keys [:type]
+  @derive {Inspect,
+           except: [:value, :refresh_token, :state, :nonce, :code_challenge, :code_challenge_hash]}
   defstruct type: nil,
+            id: nil,
             value: nil,
             state: nil,
             nonce: nil,
@@ -23,6 +24,10 @@ defmodule Backplane.Oauth.Token do
             resource_owner: nil,
             refresh_token: nil,
             inserted_at: nil,
+            authenticated_at: nil,
+            authentication_methods: nil,
+            family_id: nil,
+            generation: nil,
             revoked_at: nil,
             refresh_token_revoked_at: nil,
             code_challenge: nil,
@@ -32,6 +37,7 @@ defmodule Backplane.Oauth.Token do
   # TODO manage nil attribute values and watch for aftereffects of them
   @type t :: %__MODULE__{
           type: String.t(),
+          id: Ecto.UUID.t() | nil,
           value: String.t() | nil,
           state: String.t() | nil,
           nonce: String.t() | nil,
@@ -46,6 +52,10 @@ defmodule Backplane.Oauth.Token do
           code_challenge_hash: String.t() | nil,
           code_challenge_method: String.t() | nil,
           inserted_at: DateTime.t() | nil,
+          authenticated_at: DateTime.t() | nil,
+          authentication_methods: [String.t()] | nil,
+          family_id: Ecto.UUID.t() | nil,
+          generation: non_neg_integer() | nil,
           revoked_at: DateTime.t() | nil,
           refresh_token_revoked_at: DateTime.t() | nil
         }
@@ -140,12 +150,7 @@ defmodule Backplane.Oauth.Token do
   end
 
   def userinfo(%Token{resource_owner: %ResourceOwner{} = resource_owner, scope: scope}) do
-    userinfo =
-      resource_owner
-      |> resource_owners().claims(scope)
-      |> Map.put(:sub, resource_owner.sub)
-
-    {:ok, userinfo}
+    {:ok, ResourceOwner.claims(resource_owner, scope)}
   end
 
   def userinfo(_token) do

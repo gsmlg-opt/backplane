@@ -135,6 +135,14 @@ defmodule Backplane.Oauth.Request.Base do
      }}
   end
 
+  def fetch_unsigned_request(request, %Client{registration_source: "cimd"}) do
+    params = [Map.get(request, :query_params, %{}), Map.get(request, :body_params, %{})]
+
+    if Enum.any?(params, &(Map.has_key?(&1, "request") or Map.has_key?(&1, "request_uri"))),
+      do: {:error, "Client metadata documents do not enable request objects."},
+      else: {:ok, %{}}
+  end
+
   def fetch_unsigned_request(%{query_params: %{"request" => request}}, _client)
       when is_binary(request) do
     case Joken.peek_claims(request) do

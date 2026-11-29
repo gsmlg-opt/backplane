@@ -6,6 +6,7 @@ defmodule Backplane.Oauth.Ecto.Admin.Tokens do
   import Backplane.Oauth.Config, only: [repo: 0]
   import Ecto.Query, warn: false
 
+  alias Backplane.Oauth.Ecto.QueryOptions
   alias Backplane.Oauth.Ecto.Token
 
   @doc """
@@ -22,7 +23,7 @@ defmodule Backplane.Oauth.Ecto.Admin.Tokens do
   def list_active_tokens(queryable \\ Token) do
     queryable
     |> active_tokens_query()
-    |> repo().all()
+    |> repo().all(QueryOptions.credentials())
   end
 
   @spec delete_inactive_tokens() ::

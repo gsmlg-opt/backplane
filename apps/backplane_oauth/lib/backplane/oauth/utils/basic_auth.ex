@@ -1,8 +1,8 @@
 defmodule Backplane.Oauth.BasicAuth do
   @moduledoc """
-  HTTP BasicAuth utilities
+  Decodes OAuth client credentials carried by HTTP Basic authentication.
 
-  Provide utilities to decode Basic authorization header as stated in [RFC 7617 - The 'Basic' HTTP Authentication Scheme](https://tools.ietf.org/html/rfc7617)
+  OAuth form-encodes each credential before building the Basic header.
   """
 
   @doc """
@@ -13,20 +13,24 @@ defmodule Backplane.Oauth.BasicAuth do
       {:ok, ["username", "password"]}
 
       iex> Backplane.Oauth.BasicAuth.decode("bad_authorization_header")
-      {:error, "`bad_authorization_header` is not a valid Basic authorization header."}
+      {:error, "Invalid Basic authorization credentials."}
 
   """
   @spec decode(authorization_header :: String.t()) ::
           {:ok, list(String.t())} | {:error, String.t()}
-  def decode("Basic " <> encoded) do
-    with {:ok, decoded} <- Base.decode64(encoded),
-         [username, password] <- String.split(decoded, ":") do
+  def decode(authorization_header) when is_binary(authorization_header) do
+    with [scheme, encoded] <- String.split(authorization_header, " ", parts: 2),
+         "basic" <- String.downcase(scheme, :ascii),
+         {:ok, decoded} <- Base.decode64(encoded),
+         [raw_username, raw_password] <- String.split(decoded, ":", parts: 2),
+         username = URI.decode_www_form(raw_username),
+         password = URI.decode_www_form(raw_password),
+         true <- username != "" and text?(username) and text?(password) do
       {:ok, [username, password]}
     else
-      _ -> {:error, "Given credentials are invalid."}
+      _ -> {:error, "Invalid Basic authorization credentials."}
     end
   end
 
-  def decode(string) when is_binary(string),
-    do: {:error, "`#{string}` is not a valid Basic authorization header."}
+  defp text?(value), do: String.valid?(value) and not String.contains?(value, <<0>>)
 end

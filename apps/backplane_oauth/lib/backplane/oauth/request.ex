@@ -41,9 +41,8 @@ defmodule Backplane.Oauth.Request do
              oauth_request ::
                Backplane.Oauth.AuthorizationCodeRequest.t()
                | Backplane.Oauth.ClientCredentialsRequest.t()
-               | Backplane.Oauth.AuthorizationCodeRequest.t()
-               | Backplane.Oauth.TokenRequest.t()
-               | Backplane.Oauth.PasswordRequest.t()}
+               | Backplane.Oauth.PasswordRequest.t()
+               | Backplane.Oauth.RefreshTokenRequest.t()}
   defdelegate token_request(conn), to: Request.Token, as: :request
 
   @doc """

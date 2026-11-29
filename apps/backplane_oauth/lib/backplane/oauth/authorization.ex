@@ -153,15 +153,10 @@ defimpl Backplane.Oauth.Authorization, for: Backplane.Oauth.PasswordRequest do
 end
 
 defimpl Backplane.Oauth.Authorization, for: Backplane.Oauth.AuthorizationCodeRequest do
-  alias Backplane.Oauth.AccessTokensAdapter
-  alias Backplane.Oauth.CodesAdapter
   alias Backplane.Oauth.Authorization
   alias Backplane.Oauth.AuthorizationCodeRequest
   alias Backplane.Oauth.AuthorizationSuccess
-  alias Backplane.Oauth.IdToken
   alias Backplane.Oauth.ResourceOwner
-  alias Backplane.Oauth.Scope
-  alias Backplane.Oauth.Token
 
   def preauthorize(%AuthorizationCodeRequest{
         client_id: client_id,
@@ -200,40 +195,7 @@ defimpl Backplane.Oauth.Authorization, for: Backplane.Oauth.AuthorizationCodeReq
     end
   end
 
-  def token(request) do
-    with {:ok,
-          %AuthorizationSuccess{
-            client: client,
-            code: code,
-            redirect_uri: redirect_uri,
-            sub: sub,
-            scope: scope,
-            nonce: nonce
-          }} <-
-           preauthorize(request),
-         {:ok, access_token} <-
-           AccessTokensAdapter.create(
-             %{
-               client: client,
-               redirect_uri: redirect_uri,
-               previous_code: code.value,
-               sub: sub,
-               scope: scope
-             },
-             refresh_token: true
-           ),
-         {:ok, _code} <- CodesAdapter.revoke(code) do
-      case String.match?(scope, ~r/#{Scope.openid().name}/) do
-        true ->
-          id_token = IdToken.generate(%{token: access_token}, nonce)
-
-          {:ok, %{token: access_token, id_token: id_token}}
-
-        false ->
-          {:ok, %{token: access_token}}
-      end
-    end
-  end
+  def token(request), do: Backplane.Oauth.Config.exchange().token(request, [])
 end
 
 defimpl Backplane.Oauth.Authorization, for: Backplane.Oauth.TokenRequest do
@@ -342,8 +304,9 @@ defimpl Backplane.Oauth.Authorization, for: Backplane.Oauth.TokenRequest do
   defp maybe_generate_base_id_token(scope, base_token, nonce) do
     case String.match?(scope, ~r/#{Scope.openid().name}/) do
       true ->
-        id_token = IdToken.generate(%{base_token: base_token}, nonce)
-        {:ok, %{id_token: id_token}}
+        with %Token{} = id_token <- IdToken.generate(%{base_token: base_token}, nonce) do
+          {:ok, %{id_token: id_token}}
+        end
 
       false ->
         {:ok, %{}}
@@ -353,8 +316,9 @@ defimpl Backplane.Oauth.Authorization, for: Backplane.Oauth.TokenRequest do
   defp maybe_generate_id_token(scope, tokens, nonce) do
     case String.match?(scope, ~r/#{Scope.openid().name}/) do
       true ->
-        id_token = IdToken.generate(tokens, nonce)
-        {:ok, Map.put(tokens, :id_token, id_token)}
+        with %Token{} = id_token <- IdToken.generate(tokens, nonce) do
+          {:ok, Map.put(tokens, :id_token, id_token)}
+        end
 
       false ->
         {:ok, tokens}
@@ -462,16 +426,21 @@ defimpl Backplane.Oauth.Authorization, for: Backplane.Oauth.CodeRequest do
           code_challenge :: String.t(),
           code_challenge_method :: String.t()
         ) :: :ok | {:error, :invalid_code_challenge}
-  defp check_code_challenge(%Client{pkce: false}, _code_challenge, _code_challenge_method),
-    do: :ok
+  defp check_code_challenge(%Client{pkce: pkce}, challenge, method) do
+    cond do
+      Backplane.Oauth.Config.require_s256_pkce?() ->
+        if method == "S256" and is_binary(challenge) and
+             Regex.match?(~r/\A[A-Za-z0-9_-]{43}\z/, challenge),
+           do: :ok,
+           else: {:error, :invalid_code_challenge}
 
-  defp check_code_challenge(%Client{pkce: true}, "", _code_challenge_method),
-    do: {:error, :invalid_code_challenge}
+      pkce and challenge in [nil, ""] ->
+        {:error, :invalid_code_challenge}
 
-  defp check_code_challenge(%Client{pkce: true}, nil, _code_challenge_method),
-    do: {:error, :invalid_code_challenge}
-
-  defp check_code_challenge(%Client{pkce: true}, _code_challenge, _code_challenge_method), do: :ok
+      true ->
+        :ok
+    end
+  end
 end
 
 defimpl Backplane.Oauth.Authorization, for: Backplane.Oauth.HybridRequest do
@@ -564,8 +533,9 @@ defimpl Backplane.Oauth.Authorization, for: Backplane.Oauth.HybridRequest do
   defp maybe_generate_id_token(scope, tokens, nonce) do
     case String.match?(scope, ~r/#{Scope.openid().name}/) do
       true ->
-        id_token = IdToken.generate(tokens, nonce)
-        {:ok, Map.put(tokens, :id_token, id_token)}
+        with %Token{} = id_token <- IdToken.generate(tokens, nonce) do
+          {:ok, Map.put(tokens, :id_token, id_token)}
+        end
 
       false ->
         {:ok, tokens}
@@ -574,7 +544,6 @@ defimpl Backplane.Oauth.Authorization, for: Backplane.Oauth.HybridRequest do
 end
 
 defimpl Backplane.Oauth.Authorization, for: Backplane.Oauth.RefreshTokenRequest do
-  alias Backplane.Oauth.AccessTokensAdapter
   alias Backplane.Oauth.Authorization
   alias Backplane.Oauth.AuthorizationSuccess
   alias Backplane.Oauth.Error
@@ -617,28 +586,5 @@ defimpl Backplane.Oauth.Authorization, for: Backplane.Oauth.RefreshTokenRequest 
     end
   end
 
-  def token(request) do
-    with {:ok,
-          %AuthorizationSuccess{
-            client: client,
-            sub: sub,
-            scope: scope,
-            access_token: previous_token
-          }} <-
-           preauthorize(request) do
-      with {:ok, access_token} <-
-             AccessTokensAdapter.create(
-               %{
-                 previous_token: previous_token.value,
-                 client: client,
-                 sub: sub,
-                 scope: scope
-               },
-               refresh_token: true
-             ),
-           {:ok, _token} <- AccessTokensAdapter.revoke_refresh_token(previous_token) do
-        {:ok, %{token: access_token}}
-      end
-    end
-  end
+  def token(request), do: Backplane.Oauth.Config.exchange().token(request, [])
 end
