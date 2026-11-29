@@ -1,11 +1,166 @@
 defmodule Backplane.Admin.HostAgentsLiveTest do
   use Backplane.Admin.LiveCase
 
-  alias Backplane.Skills.{AgentManage, Hosts}
+  alias Backplane.Repo
+  alias Backplane.Skills.{AgentManage, AgentMcpServers, DesiredState, Hosts, Revision, Skill}
 
   setup do
     AgentManage.clear()
     on_exit(fn -> AgentManage.clear() end)
+  end
+
+  test "the host Skills tab saves groups and individual exceptions for one host", %{conn: conn} do
+    {:ok, host} = Hosts.create_agent(%{name: "skills-host"})
+    {:ok, other} = Hosts.create_agent(%{name: "other-skills-host"})
+
+    for {slug, tags, category} <- [
+          {"android", ["mobile"], nil},
+          {"ios", [], "Debugging"},
+          {"helper", [], nil}
+        ] do
+      digest = "sha256:" <> Base.encode16(:crypto.hash(:sha256, slug), case: :lower)
+      revision = String.replace_prefix(digest, "sha256:", "r-")
+
+      skill =
+        Repo.insert!(%Skill{
+          id: slug,
+          slug: slug,
+          name: slug,
+          content: "# " <> slug,
+          tags: tags,
+          category: category,
+          current_revision: revision,
+          publication_status: "ready",
+          source_kind: "github"
+        })
+
+      Repo.insert!(%Revision{
+        skill_id: skill.id,
+        revision: revision,
+        artifact_digest: digest,
+        blob_ref: "sha256/#{String.replace_prefix(digest, "sha256:", "")}.tar.gz",
+        manifest: %{},
+        published_at: DateTime.utc_now()
+      })
+    end
+
+    path = "/system/host-agents/#{host.id}/skills"
+    {:ok, view, html} = live(conn, path)
+    assert html =~ "~/.agents/skills"
+    assert has_element?(view, "#host-skill-mode option[value=all][selected]")
+
+    view |> form("#host-skill-selection", selection: %{mode: "selected"}) |> render_change()
+    params = %{mode: "selected", groups: "true", tags: ["mobile"], categories: ["Debugging"]}
+    view |> form("#host-skill-selection", selection: params) |> render_change()
+    assert has_element?(view, ~s(input[phx-value-id="android"][checked]))
+    assert has_element?(view, ~s(input[phx-value-id="ios"][checked]))
+    view |> element(~s(input[phx-value-id="android"])) |> render_click()
+    view |> element(~s(input[phx-value-id="helper"])) |> render_click()
+    view |> form("#host-skill-selection", selection: params) |> render_submit()
+
+    assert {:ok, %{skills: [%{slug: "helper"}, %{slug: "ios"}]}} =
+             DesiredState.for_host(Hosts.get_host(host.id))
+
+    assert {:ok, %{skills: [%{slug: "android"}, %{slug: "helper"}, %{slug: "ios"}]}} =
+             DesiredState.for_host(other)
+
+    {:ok, reopened, _html} = live(conn, path)
+    refute has_element?(reopened, ~s(input[phx-value-id="android"][checked]))
+    assert has_element?(reopened, ~s(input[phx-value-id="helper"][checked]))
+  end
+
+  test "the Host Agent MCP catalog and host selection share the same entries", %{conn: conn} do
+    {:ok, host} = Hosts.create_agent(%{name: "mcp-host"})
+    {:ok, other_host} = Hosts.create_agent(%{name: "other-mcp-host"})
+
+    {:ok, global} =
+      AgentMcpServers.create(%{
+        name: "Sample MCP",
+        prefix: "sample",
+        url: "http://localhost:4343/mcp"
+      })
+
+    {:ok, private} =
+      AgentMcpServers.create(%{
+        name: "Other Host MCP",
+        prefix: "private",
+        url: "http://localhost:4344/mcp",
+        host_id: other_host.id
+      })
+
+    {:ok, catalog, _} = live(conn, "/mcp/agent")
+    assert has_element?(catalog, "h1", "Host Agent MCP")
+    assert has_element?(catalog, "#host-mcp-catalog-cdp", "backplane_cdp")
+    assert has_element?(catalog, "#host-agent-mcp-catalog", "Sample MCP")
+    refute has_element?(catalog, "#host-agent-mcp-catalog th", "Connection")
+    refute has_element?(catalog, "h2", "Backplane MCP Services")
+
+    path = "/system/host-agents/#{host.id}/config"
+    {:ok, view, _html} = live(conn, path)
+    assert has_element?(view, ~s(input[value="builtin:cdp"][checked]))
+    assert has_element?(view, ~s|input[value="#{global.id}"]:not([checked])|)
+    refute has_element?(view, ~s(input[value="#{private.id}"]))
+
+    view
+    |> form("#host-mcp-selection", mcp: %{selection: ["builtin:cdp", global.id]})
+    |> render_submit()
+
+    {:ok, updated} = DesiredState.for_host(Hosts.get_host(host.id))
+    assert updated.native_mcp_prefixes == ["cdp"]
+    assert [%{id: id}] = updated.mcp_servers
+    assert id == global.id
+
+    {:ok, other} = DesiredState.for_host(Hosts.get_host(other_host.id))
+    assert "day" in other.native_mcp_prefixes
+    assert other.mcp_servers == []
+    assert {:error, :invalid_mcp_selection} = AgentMcpServers.select_for_host(host, [private.id])
+
+    {:ok, reopened, _html} = live(conn, path)
+    assert has_element?(reopened, ~s(input[value="#{global.id}"][checked]))
+
+    render_submit(reopened, "save_host_mcp", %{"mcp" => %{"present" => "true"}})
+    assert Hosts.get_host(host.id).mcp_selection == []
+  end
+
+  test "Proxied saves selected Backplane servers for the chosen host", %{conn: conn} do
+    alias Backplane.Registry.ToolRegistry
+
+    {:ok, host} = Hosts.create_agent(%{name: "proxied-mcp-host"})
+    {:ok, other} = Hosts.create_agent(%{name: "other-proxied-host"})
+    on_exit(fn -> ToolRegistry.deregister_managed("proxy_fixture") end)
+
+    :ok =
+      ToolRegistry.register_managed("proxy_fixture", [
+        %{
+          name: "proxy_fixture::echo",
+          description: "Echo",
+          input_schema: %{},
+          handler: &{:ok, &1}
+        }
+      ])
+
+    {:ok, view, _html} = live(conn, "/mcp/agent")
+    view |> element(~s(a[href="/mcp/agent/proxied"])) |> render_click()
+    assert_patch(view, "/mcp/agent/proxied")
+    assert has_element?(view, "a[aria-current=page]", "Proxied")
+    refute has_element?(view, "#host-agent-mcp-catalog")
+
+    view
+    |> form("#proxied-mcp-host", host: %{id: host.id})
+    |> render_change()
+
+    assert_patch(view, "/mcp/agent/proxied?host=#{host.id}")
+
+    view
+    |> form("#proxied-mcp-selection", proxied: %{selection: ["managed:proxy_fixture"]})
+    |> render_submit()
+
+    assert Hosts.get_host(host.id).mcp_proxy_selection == ["managed:proxy_fixture"]
+    assert Hosts.get_host(other.id).mcp_proxy_selection == []
+    assert has_element?(view, ~s(input[value="managed:proxy_fixture"][checked]))
+
+    render_submit(view, "save_proxied_mcp", %{"proxied" => %{"present" => "true"}})
+    assert Hosts.get_host(host.id).mcp_proxy_selection == []
   end
 
   test "/system/host-agents lists durable agents with manager runtime state", %{conn: conn} do

@@ -4,10 +4,11 @@ defmodule Backplane.HostAgent.ChromeDevToolsMCP do
   import Plug.Conn
   alias Backplane.CDP
   alias Backplane.CDP.MCP
+  alias Backplane.HostAgent.Services.CDP, as: CDPService
 
   def call(conn) do
     cond do
-      not CDP.enabled?() -> send_resp(conn, 404, "")
+      not CDPService.enabled?() -> send_resp(conn, 404, "")
       not allowed_origin?(conn) -> send_resp(conn, 403, "")
       true -> handle(conn)
     end

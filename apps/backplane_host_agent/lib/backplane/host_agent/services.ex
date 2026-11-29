@@ -3,6 +3,8 @@ defmodule Backplane.HostAgent.Services do
   Registry for stateless host-agent local MCP services.
   """
 
+  alias Backplane.HostAgent.ConfiguredMCP
+
   @default_services [
     Backplane.HostAgent.Services.Plugins,
     Backplane.HostAgent.Services.Day,
@@ -11,7 +13,12 @@ defmodule Backplane.HostAgent.Services do
   ]
 
   def services do
-    Application.get_env(:backplane_host_agent, :local_services, @default_services)
+    services = Application.get_env(:backplane_host_agent, :local_services, @default_services)
+
+    case ConfiguredMCP.native_prefixes() do
+      nil -> services
+      prefixes -> Enum.filter(services, &(&1 not in @default_services or &1.prefix() in prefixes))
+    end
   end
 
   def list_tools do

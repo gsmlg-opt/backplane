@@ -38,15 +38,29 @@ defmodule Backplane.Skills.AgentMcpServer do
     |> cast(attrs, @required_fields ++ @optional_fields)
     |> validate_required(@required_fields)
     |> validate_inclusion(:transport, ~w(http stdio))
+    |> validate_format(:prefix, ~r/\A[a-zA-Z0-9_.-]+\z/)
+    |> validate_exclusion(:prefix, ~w(memory cdp day math host_agent))
     |> validate_transport_fields()
+    |> foreign_key_constraint(:host_id)
     |> unique_constraint([:host_id, :prefix], name: :agent_mcp_servers_host_id_prefix_idx)
   end
 
   defp validate_transport_fields(changeset) do
     case get_field(changeset, :transport) do
-      "http" -> validate_required(changeset, [:url])
+      "http" -> changeset |> validate_required([:url]) |> validate_change(:url, &validate_url/2)
       "stdio" -> validate_required(changeset, [:command])
       _ -> changeset
+    end
+  end
+
+  defp validate_url(:url, url) do
+    case URI.new(url) do
+      {:ok, %URI{scheme: scheme, host: host}}
+      when scheme in ["http", "https"] and host not in [nil, ""] ->
+        []
+
+      _ ->
+        [url: "must be an HTTP or HTTPS URL"]
     end
   end
 end

@@ -46,6 +46,36 @@ defmodule Backplane.HostAgent.InstallerTest do
   end
 
   @tag :tmp_dir
+  test "creates the deployment root and preserves a manual skill at the same path", %{
+    tmp_dir: tmp_dir
+  } do
+    archive =
+      skill_archive_from_entries(tmp_dir, "repo-review", [
+        {"repo-review/SKILL.md", "# Repo Review"},
+        {"repo-review/examples/SKILL.md", "# Example"}
+      ])
+
+    skill = archive_skill(archive)
+    root = Path.join(tmp_dir, "custom/skills")
+    config = Map.put(archive_config(tmp_dir, root, archive), :host_id, "host-1")
+    skill_dir = Path.join(root, "repo-review")
+
+    assert Installer.repair_needed?(skill, config)
+    assert {:ok, ["agents"]} = Installer.install(skill, config)
+    assert File.read!(Path.join(skill_dir, "examples/SKILL.md")) == "# Example"
+    refute Installer.repair_needed?(skill, config)
+    assert {:ok, ["agents"]} = Installer.install(skill, config)
+    assert {:ok, ["agents"]} = Installer.remove(skill, config)
+    refute File.exists?(skill_dir)
+
+    File.mkdir_p!(skill_dir)
+    File.write!(Path.join(skill_dir, "SKILL.md"), "# Local skill")
+    assert {:error, {:local_skill_conflict, ^skill_dir}} = Installer.install(skill, config)
+    assert {:ok, ["agents"]} = Installer.remove(skill, config)
+    assert File.read!(Path.join(skill_dir, "SKILL.md")) == "# Local skill"
+  end
+
+  @tag :tmp_dir
   test "downloads an HTTP archive with the host token and installs it", %{tmp_dir: tmp_dir} do
     archive = skill_archive(tmp_dir, "repo-review", "# Repo Review")
     archive_bytes = File.read!(archive)

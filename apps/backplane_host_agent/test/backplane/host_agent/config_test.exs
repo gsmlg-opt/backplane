@@ -131,6 +131,8 @@ defmodule Backplane.HostAgent.ConfigTest do
     assert {:ok, config} = Config.load(config_path)
     assert config.http_bind == "127.0.0.1"
     assert config.http_port == 4222
+    assert [%{name: "agents", path: path, enabled: true}] = config.targets
+    assert path == Path.expand("~/.agents/skills")
   end
 
   test "sample config includes the local memory API listen port" do

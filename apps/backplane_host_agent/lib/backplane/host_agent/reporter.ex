@@ -244,6 +244,5 @@ defmodule Backplane.HostAgent.Reporter do
   end
 
   defp stringify_keys(list) when is_list(list), do: Enum.map(list, &stringify_keys/1)
-  defp stringify_keys(nil), do: %{}
   defp stringify_keys(value), do: value
 end

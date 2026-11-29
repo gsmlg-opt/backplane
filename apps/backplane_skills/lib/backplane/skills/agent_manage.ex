@@ -10,8 +10,7 @@ defmodule Backplane.Skills.AgentManage do
   import Ecto.Query
 
   alias Backplane.Repo
-  alias Backplane.Skills, as: SkillsContext
-  alias Backplane.Skills.{Host, HostAgentToken, HostAssignment, HostAuthToken, Skill}
+  alias Backplane.Skills.{Blob, Host, HostAgentToken, HostAuthToken, HostSkillSelection, Hosts}
   alias Backplane.Skills.AgentManage.Manager
 
   @registry Backplane.Skills.AgentManage.Registry
@@ -245,37 +244,28 @@ defmodule Backplane.Skills.AgentManage do
     end
   end
 
-  @doc "Return one base64 encoded skill archive chunk for an assigned skill."
-  @spec skill_bundle_chunk(Ecto.UUID.t(), String.t(), non_neg_integer(), pos_integer()) ::
-          {:ok, map()} | {:error, term()}
-  def skill_bundle_chunk(host_id, slug_or_id, chunk_index, chunk_size \\ 49_152)
+  @doc "Return one base64 encoded bundle chunk for a skill selected by the host."
+  def skill_bundle_chunk(host_id, slug_or_id, chunk_index, chunk_size \\ 49_152, checksum \\ nil)
       when is_binary(host_id) and is_binary(slug_or_id) and is_integer(chunk_index) and
              chunk_index >= 0 and is_integer(chunk_size) and chunk_size > 0 do
-    with %Skill{} = skill <- assigned_archive_skill(host_id, slug_or_id),
-         {:ok, stream} <- SkillsContext.archive_stream(skill) do
-      archive = Enum.into(stream, <<>>)
-      chunks = chunk_binary(archive, chunk_size)
-      chunk_count = length(chunks)
-
-      case Enum.at(chunks, chunk_index) do
-        nil ->
-          {:error, :chunk_not_found}
-
-        chunk ->
-          {:ok,
-           %{
-             "id" => skill.id,
-             "slug" => skill.slug,
-             "checksum" => skill.content_hash,
-             "chunk_index" => chunk_index,
-             "chunk_count" => chunk_count,
-             "chunk_size" => chunk_size,
-             "encoding" => "base64",
-             "data" => Base.encode64(chunk)
-           }}
-      end
+    with %Host{} = host <- Hosts.get_host(host_id),
+         %{blob_ref: ref} = skill <- HostSkillSelection.deployment(host, slug_or_id),
+         true <- is_nil(checksum) or checksum == skill.checksum,
+         {:ok, chunk, count} <- Blob.read_chunk(ref, chunk_index, chunk_size) do
+      {:ok,
+       %{
+         "id" => skill.id,
+         "slug" => skill.slug,
+         "checksum" => skill.checksum,
+         "chunk_index" => chunk_index,
+         "chunk_count" => count,
+         "chunk_size" => chunk_size,
+         "encoding" => "base64",
+         "data" => Base.encode64(chunk)
+       }}
     else
       nil -> {:error, :not_found}
+      false -> {:error, :bundle_changed}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -364,30 +354,6 @@ defmodule Backplane.Skills.AgentManage do
     |> where([_auth_token, agent_token], agent_token.host_id == ^host_id)
     |> order_by([auth_token, _agent_token], auth_token.name)
     |> Repo.all()
-  end
-
-  defp assigned_archive_skill(host_id, slug_or_id) do
-    HostAssignment
-    |> where([assignment], assignment.host_id == ^host_id and assignment.enabled == true)
-    |> join(:inner, [assignment], skill in Skill, on: skill.id == assignment.skill_id)
-    |> where(
-      [_assignment, skill],
-      skill.enabled == true and skill.source_kind == "archive" and not is_nil(skill.archive_ref) and
-        (skill.slug == ^slug_or_id or skill.id == ^slug_or_id)
-    )
-    |> select([_assignment, skill], skill)
-    |> Repo.one()
-  end
-
-  defp chunk_binary(binary, chunk_size), do: chunk_binary(binary, chunk_size, [])
-
-  defp chunk_binary(<<>>, _chunk_size, []), do: [<<>>]
-  defp chunk_binary(<<>>, _chunk_size, chunks), do: Enum.reverse(chunks)
-
-  defp chunk_binary(binary, chunk_size, chunks) do
-    size = min(byte_size(binary), chunk_size)
-    <<chunk::binary-size(^size), rest::binary>> = binary
-    chunk_binary(rest, chunk_size, [chunk | chunks])
   end
 
   defp normalize_runtime(payload) do

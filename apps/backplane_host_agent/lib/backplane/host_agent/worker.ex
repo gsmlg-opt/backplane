@@ -11,6 +11,7 @@ defmodule Backplane.HostAgent.Worker do
   alias Backplane.HostAgent.{
     Channel,
     Config,
+    ConfiguredMCP,
     Connector,
     HttpServer,
     Installer,
@@ -47,10 +48,14 @@ defmodule Backplane.HostAgent.Worker do
            push(channel_module, channel, "config_report", Reporter.config_report(config, state)),
          {:ok, _reply} <- push(channel_module, channel, "heartbeat", Reporter.heartbeat(config)),
          {:ok, desired_state} <- desired_state(state),
+         :ok <- ConfiguredMCP.apply_desired(desired_state),
          {:ok, manifest} <- read_manifest(config) do
       # Reconcile skills
-      desired = skills(desired_state)
-      actions = Reconciler.plan(desired, manifest)
+      actions =
+        if field(config, :targets, []) == [],
+          do: [],
+          else: Reconciler.plan(skills(desired_state), manifest)
+
       results = execute_actions(actions, state)
       status = sync_status(results)
       result_payload = Reporter.sync_result(status, results, started_at)
@@ -710,9 +715,17 @@ defmodule Backplane.HostAgent.Worker do
     end
   end
 
-  defp execute_action(%{action: :noop} = planned, _state) do
-    result(planned, :noop, targets(planned.skill))
+  defp execute_action(%{action: :noop, skill: %{"id" => _}} = planned, state) do
+    if Map.get(state, :installer_module, Installer) == Installer and
+         Installer.repair_needed?(planned.skill, state.config) do
+      execute_action(%{planned | action: :repair}, state)
+    else
+      result(planned, :noop, targets(planned.skill))
+    end
   end
+
+  defp execute_action(%{action: :noop} = planned, _state),
+    do: result(planned, :noop, targets(planned.skill))
 
   defp execute_action(%{action: :remove} = planned, state) do
     installer_module = Map.get(state, :installer_module, Installer)
@@ -821,8 +834,6 @@ defmodule Backplane.HostAgent.Worker do
     Map.get(map, key, Map.get(map, Atom.to_string(key), default))
   end
 
-  defp maybe_write_manifest(_config, _manifest, _actions, _results, :failed), do: :ok
-
   defp maybe_write_manifest(config, manifest, actions, results, _status) do
     next_manifest = apply_manifest_actions(manifest, actions, results)
 
@@ -873,12 +884,11 @@ defmodule Backplane.HostAgent.Worker do
     end
   end
 
-  defp apply_manifest_action(skills, %{action: :noop, slug: slug}, _result, _now) do
-    skills
-    |> Enum.find(&(field(&1, :slug) == slug))
-    |> case do
-      nil -> skills
-      existing -> [existing | Enum.reject(skills, &(field(&1, :slug) == slug))]
+  defp apply_manifest_action(skills, %{action: :noop} = action, result, now) do
+    if result && result["status"] == "repaired" do
+      apply_manifest_action(skills, %{action | action: :repair}, result, now)
+    else
+      skills
     end
   end
 

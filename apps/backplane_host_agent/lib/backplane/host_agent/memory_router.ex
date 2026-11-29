@@ -21,7 +21,7 @@ defmodule Backplane.HostAgent.MemoryRouter do
 
   require Logger
 
-  alias Backplane.HostAgent.HubProxy
+  alias Backplane.HostAgent.{ConfiguredMCP, HubProxy}
   alias Backplane.HostAgent.Memory.Hooks
   alias Backplane.HostAgent.Memory.Local
   alias Backplane.HostAgent.Memory.OutboxSync
@@ -628,7 +628,7 @@ defmodule Backplane.HostAgent.MemoryRouter do
 
   defp tool_call(conn, id, agent_id, %{"name" => name, "arguments" => args})
        when is_binary(name) and is_map(args) do
-    if String.starts_with?(name, "cdp::") and Backplane.CDP.enabled?() and
+    if String.starts_with?(name, "cdp::") and Services.CDP.enabled?() and
          not Backplane.HostAgent.ChromeDevToolsMCP.allowed_origin?(conn) do
       send_resp(conn, 403, "")
     else
@@ -646,7 +646,19 @@ defmodule Backplane.HostAgent.MemoryRouter do
         call_local_tool(conn, id, service, bare, name, args, tool_ctx(agent_id, args))
 
       :error ->
-        route_unknown_tool(conn, id, name, args)
+        route_configured_tool(conn, id, name, args)
+    end
+  end
+
+  defp route_configured_tool(conn, id, name, args) do
+    with [prefix, method] <- String.split(name, "::", parts: 2),
+         result when result != :unconfigured <- ConfiguredMCP.call_tool(prefix, method, args) do
+      case result do
+        {:ok, output} -> send_json(conn, 200, jsonrpc_result(id, output))
+        {:error, reason} -> send_json(conn, 200, jsonrpc_result(id, tool_result(reason, true)))
+      end
+    else
+      _ -> route_unknown_tool(conn, id, name, args)
     end
   end
 
@@ -671,6 +683,9 @@ defmodule Backplane.HostAgent.MemoryRouter do
 
   defp route_unknown_tool(conn, id, name, args) do
     case hub_proxy().call_tool(name, args) do
+      {:ok, {:mcp_result, result}} ->
+        send_json(conn, 200, jsonrpc_result(id, result))
+
       {:ok, result} ->
         send_json(conn, 200, jsonrpc_result(id, tool_result(result, false)))
 
@@ -694,7 +709,7 @@ defmodule Backplane.HostAgent.MemoryRouter do
       end
 
     hub_by_name = Map.new(hub_tools, &{tool_name(&1), &1})
-    local_tools = Services.list_tools()
+    local_tools = Services.list_tools() ++ ConfiguredMCP.list_tools()
     local_names = MapSet.new(local_tools, &tool_name/1)
 
     memory_tools =

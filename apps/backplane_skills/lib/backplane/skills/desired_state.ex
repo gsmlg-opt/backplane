@@ -3,51 +3,30 @@ defmodule Backplane.Skills.DesiredState do
   Builds the skill desired-state payload for authenticated host agents.
   """
 
-  import Ecto.Query
+  alias Backplane.Skills.{AgentMcpServer, AgentMcpServers, Host, HostSkillSelection}
 
-  alias Backplane.Repo
-  alias Backplane.Skills.{AgentMcpServer, AgentMcpServers, Host, HostAssignment, Skill}
-
-  @doc "Return enabled archive-backed skill assignments and MCP server configs for a host agent."
+  @doc "Return selected skill bundles and MCP server configs for a host agent."
   @spec for_host(Host.t()) :: {:ok, map()}
   def for_host(%Host{} = host) do
-    skills =
-      HostAssignment
-      |> where([assignment], assignment.host_id == ^host.id and assignment.enabled == true)
-      |> join(:inner, [assignment], skill in Skill, on: skill.id == assignment.skill_id)
-      |> where(
-        [_assignment, skill],
-        skill.enabled == true and skill.source_kind == "archive" and not is_nil(skill.archive_ref)
-      )
-      |> order_by([_assignment, skill], asc: skill.slug)
-      |> select([assignment, skill], {assignment, skill})
-      |> Repo.all()
-      |> Enum.map(fn {assignment, skill} -> desired_skill(assignment, skill) end)
+    skills = host |> HostSkillSelection.deployments() |> Enum.map(&desired_skill/1)
 
-    mcp_servers =
-      AgentMcpServers.list_enabled_for_host(host.id)
-      |> Enum.map(&desired_mcp_server/1)
+    servers = AgentMcpServers.list_enabled_for_host(host.id)
+    {native_prefixes, selected_servers} = AgentMcpServers.selected_for_host(host, servers)
 
     {:ok,
      %{
        schema_version: 2,
        host: %{id: host.id, name: host.name},
        skills: skills,
-       mcp_servers: mcp_servers
+       mcp_servers: Enum.map(selected_servers, &desired_mcp_server/1),
+       native_mcp_prefixes: native_prefixes
      }}
   end
 
-  defp desired_skill(%HostAssignment{} = assignment, %Skill{} = skill) do
-    %{
-      id: skill.id,
-      slug: skill.slug,
-      name: skill.name,
-      version: skill.version,
-      checksum: skill.content_hash,
-      targets: assignment.targets,
-      enabled: assignment.enabled,
-      bundle: %{transport: "websocket", event: "get_skill_bundle"}
-    }
+  defp desired_skill(skill) do
+    skill
+    |> Map.delete(:blob_ref)
+    |> Map.merge(%{enabled: true, bundle: %{transport: "websocket", event: "get_skill_bundle"}})
   end
 
   defp desired_mcp_server(%AgentMcpServer{} = server) do

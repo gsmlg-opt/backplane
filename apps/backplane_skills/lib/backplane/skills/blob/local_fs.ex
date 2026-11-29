@@ -52,6 +52,32 @@ defmodule Backplane.Skills.Blob.LocalFS do
     end
   end
 
+  def read_chunk(ref, index, size) when index >= 0 and size > 0 do
+    with {:ok, path} <- path_for_ref(ref, []),
+         {:ok, %{type: :regular, size: bytes}} <- File.stat(path) do
+      count = max(1, div(bytes + size - 1, size))
+
+      if index < count do
+        File.open(path, [:read, :binary, :raw], fn file ->
+          case :file.pread(file, index * size, size) do
+            {:ok, chunk} -> {:ok, chunk, count}
+            :eof when bytes == 0 -> {:ok, <<>>, count}
+            :eof -> {:error, :chunk_not_found}
+            {:error, _} = error -> error
+          end
+        end)
+        |> case do
+          {:ok, result} -> result
+          {:error, _} = error -> error
+        end
+      else
+        {:error, :chunk_not_found}
+      end
+    else
+      _ -> {:error, :not_found}
+    end
+  end
+
   @spec exists?(blob_ref(), keyword()) :: boolean()
   def exists?(ref, opts \\ []) do
     case path_for_ref(ref, opts) do

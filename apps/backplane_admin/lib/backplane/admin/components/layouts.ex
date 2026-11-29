@@ -146,7 +146,7 @@ defmodule Backplane.Admin.Layouts do
             path: "/mcp/upstreams",
             icon: "application-braces"
           },
-          %{label: dgettext("navigation", "Agent MCP"), path: "/mcp/agent", icon: "robot"},
+          %{label: dgettext("navigation", "Host Agent MCP"), path: "/mcp/agent", icon: "robot"},
           %{
             label: dgettext("navigation", "MCP Inspector"),
             path: "/mcp/inspector",

@@ -53,6 +53,7 @@ defmodule Backplane.Admin.Router do
     live("/mcp/managed/:prefix/tool/:tool_name", ManagedToolDetailLive, :show)
     live("/mcp/agent", AgentMcpLive, :index)
     live("/mcp/agent/new", AgentMcpLive, :new)
+    live("/mcp/agent/proxied", AgentMcpLive, :proxied)
     live("/mcp/agent/:id/edit", AgentMcpLive, :edit)
     live("/mcp/inspector", McpInspectorLive, :index)
     live("/mcp/inspector/internal", McpInspectorLive, :internal)

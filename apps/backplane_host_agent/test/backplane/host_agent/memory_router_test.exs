@@ -293,6 +293,18 @@ defmodule Backplane.HostAgent.MemoryRouterTest do
       assert_received {:call_tool, "unknown::tool", %{"x" => 1}}
     end
 
+    test "keeps MCP content blocks and tool errors from a selected Backplane server" do
+      Application.put_env(:backplane_host_agent, :hub_proxy_module, ScriptedHubProxy)
+
+      result = %{
+        "content" => [%{"type" => "image", "data" => "AA==", "mimeType" => "image/png"}],
+        "isError" => true
+      }
+
+      Process.put(:scripted_hub_reply, {:ok, {:mcp_result, result}})
+      assert %{"result" => ^result} = tools_call("/mcp", "proxy_fixture::image", %{})
+    end
+
     test "returns a tool error result when the hub proxy is disconnected" do
       Application.put_env(:backplane_host_agent, :hub_proxy_module, ErrorHubProxy)
 

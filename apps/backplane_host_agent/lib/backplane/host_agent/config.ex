@@ -10,6 +10,7 @@ defmodule Backplane.HostAgent.Config do
   """
 
   @default_http_port 4222
+  @default_skills_path "~/.agents/skills"
 
   @derive {Inspect, except: [:token]}
   defstruct [
@@ -62,7 +63,7 @@ defmodule Backplane.HostAgent.Config do
         %{
           "name" => "agents",
           "runtime" => "agent-skills",
-          "path" => Path.join(work_dir, "skills"),
+          "path" => @default_skills_path,
           "enabled" => true
         }
       ]
@@ -165,7 +166,7 @@ defmodule Backplane.HostAgent.Config do
     targets:
       - name: agents
         runtime: agent-skills
-        path: #{Path.join(work_dir, "skills")}
+        path: #{@default_skills_path}
         enabled: true
     """
   end
@@ -314,7 +315,7 @@ defmodule Backplane.HostAgent.Config do
       telemetry: parse_telemetry(raw["telemetry"], work_dir),
       diagnostics:
         parse_diagnostics(raw["diagnostics"], work_dir, [memory.db_path, capture.db_path]),
-      targets: parse_targets(raw["targets"] || [])
+      targets: parse_targets(raw["targets"])
     }
   end
 
@@ -352,6 +353,17 @@ defmodule Backplane.HostAgent.Config do
         enabled: target["enabled"] != false
       }
     end)
+  end
+
+  defp parse_targets(nil) do
+    [
+      %{
+        name: "agents",
+        runtime: "agent-skills",
+        path: expand_path(@default_skills_path),
+        enabled: true
+      }
+    ]
   end
 
   defp parse_targets(_targets), do: []

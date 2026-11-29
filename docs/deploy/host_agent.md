@@ -57,7 +57,7 @@ bound_scope = "proj_local"
 [[targets]]
 name = "agents"
 runtime = "agent-skills"
-path = "~/.local/share/backplane/host_agent/skills"
+path = "~/.agents/skills"
 enabled = true
 ```
 
@@ -91,13 +91,52 @@ skills into the configured targets, and serves the local MCP endpoint at
 `http://127.0.0.1:4222/memory/:agent_id/mcp`.
 Tools not handled locally are forwarded to the hub with the host token.
 
+### Deploy Skills
+
+Open **System → Host Agents → [host] → Skills** to choose what the agent installs.
+The default deploys all available skill bundles. In **Selected skills**, choose tags or
+categories to include a group, and use the skill checkboxes to include or exclude
+individual skills. Group selections follow future catalog changes. The host applies
+the saved selection on its next sync.
+
+The `agents` target defaults to `~/.agents/skills`, expanded on the host for the
+user running Host Agent. Set the target's `path` in the host's TOML or YAML file to
+use another directory, then restart Host Agent. An explicit empty target list
+disables skill installation on that host. Assignments with explicit targets keep
+using those target names.
+
+Each installed skill has its own directory, including `SKILL.md` and any bundled
+files. Host Agent updates and removes the directories it owns. A same-name
+directory without its ownership marker is preserved and reported as a conflict.
+After changing a target path, review the old directory separately. Host Agent
+reconciles the newly configured path.
+
 The host-agent release defaults to `RELEASE_DISTRIBUTION=none` and disables
 automatic EPMD startup. Manage its lifecycle with your process manager (for
 example, launchd or systemd); `rpc`, `remote`, and the RPC-based `stop` command
 are unavailable with the default distribution mode. Existing runtime VM options
 are preserved, and the gateway release keeps its existing distribution defaults.
 
+### Configure the host MCP endpoint
+
+Clients connect to the Host Agent's `/mcp` endpoint. In **MCP → Host Agent
+MCP**, **Hosted** manages the catalog of MCP servers that run on hosts. Use
+**System → Host Agent → Config** to choose which hosted servers a specific
+host provides. The host applies hosted changes on its next sync.
+
+In **Proxied**, choose a host and select the managed or upstream MCP servers
+that Backplane should handle for it. The gateway applies this selection to
+both tool discovery and calls. Host Memory continues to use its existing
+permissions.
+
+Hosted HTTP and stdio entries require an explicit host selection and use MCP
+protocol version 2025-11-25. A stdio command runs with the Host Agent's
+operating-system permissions.
+
 ### Connect an agent to Chrome DevTools
+
+`backplane_cdp` is a hosted service. Its tools use the `cdp::` prefix at
+the Host Agent's `/mcp` endpoint.
 
 Start a dedicated Chrome or Chromium profile on the host. Every client of the
 host-agent MCP endpoint can operate pages in this profile. Keep both listeners
@@ -123,7 +162,8 @@ upload_dir = "./chrome-inputs"
 `port` selects Chrome’s loopback debugging port. `agent.http_port` selects
 the MCP listener. Setting `enabled = true` defaults Chrome's port to 9222,
 and specifying a port alone also enables CDP. Set `enabled = false` to disable
-the local service even when a debugging port is set in the environment.
+the local service even when a debugging port is set in the environment or
+`backplane_cdp` is selected in the admin.
 
 Relative CDP directories resolve from the configuration file’s directory.
 For omitted settings, `BACKPLANE_CDP_PORT`, `BACKPLANE_CDP_ARTIFACT_DIR` and

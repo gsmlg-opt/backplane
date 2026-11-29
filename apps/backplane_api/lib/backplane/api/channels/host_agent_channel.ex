@@ -9,6 +9,7 @@ defmodule Backplane.Api.HostAgentChannel do
   alias Backplane.Diagnostics.Events, as: DiagnosticEvents
   alias Backplane.DiagnosticsClient.Receipt, as: DiagnosticReceipt
   alias Backplane.Memory.Records
+  alias Backplane.MCP.{Dispatch, HostAgentProxy}
   alias Backplane.PubSubBroadcaster
   alias Backplane.Registry.ToolRegistry
   alias Backplane.Skills.{AgentManage, DesiredState, Hosts, SyncStatuses}
@@ -79,31 +80,42 @@ defmodule Backplane.Api.HostAgentChannel do
   end
 
   def handle_in("get_desired", _payload, socket) do
-    {:ok, desired_state} = DesiredState.for_host(socket.assigns.host)
-
-    {:reply, {:ok, json_shape(desired_state)}, socket}
+    with true <- active_token?(socket),
+         %Backplane.Skills.Host{} = host <- Hosts.get_host(socket.assigns.host.id) do
+      {:ok, desired_state} = DesiredState.for_host(host)
+      {:reply, {:ok, json_shape(desired_state)}, socket}
+    else
+      _ -> {:reply, {:error, %{"reason" => "unauthorized"}}, socket}
+    end
   end
 
   def handle_in("get_skill_bundle", payload, socket) when is_map(payload) do
-    slug_or_id = payload["slug"] || payload["id"]
+    slug_or_id = payload["id"] || payload["slug"]
     chunk_index = payload["chunk_index"] || 0
     chunk_size = payload["chunk_size"] || 49_152
 
-    if is_binary(slug_or_id) and is_integer(chunk_index) and is_integer(chunk_size) do
-      case AgentManage.skill_bundle_chunk(
-             socket.assigns.host.id,
-             slug_or_id,
-             chunk_index,
-             chunk_size
-           ) do
-        {:ok, chunk} ->
-          {:reply, {:ok, %{"ok" => true, "result" => chunk}}, socket}
+    cond do
+      not active_token?(socket) ->
+        {:reply, {:error, %{"reason" => "unauthorized"}}, socket}
 
-        {:error, reason} ->
-          {:reply, {:ok, %{"ok" => false, "error" => format_memory_error(reason)}}, socket}
-      end
-    else
-      invalid_payload(socket)
+      is_binary(slug_or_id) and is_integer(chunk_index) and chunk_index >= 0 and
+          chunk_size in 1..65_536 ->
+        case AgentManage.skill_bundle_chunk(
+               socket.assigns.host.id,
+               slug_or_id,
+               chunk_index,
+               chunk_size,
+               payload["checksum"]
+             ) do
+          {:ok, chunk} ->
+            {:reply, {:ok, %{"ok" => true, "result" => chunk}}, socket}
+
+          {:error, reason} ->
+            {:reply, {:ok, %{"ok" => false, "error" => format_memory_error(reason)}}, socket}
+        end
+
+      true ->
+        invalid_payload(socket)
     end
   end
 
@@ -231,12 +243,15 @@ defmodule Backplane.Api.HostAgentChannel do
   end
 
   defp handle_memory_in("mcp_tools_list", payload, socket) when is_map(payload) do
+    host = Hosts.get_host(socket.assigns.host.id)
     auth = host_memory_auth(socket.assigns.host, host_agent_scopes())
 
     tools =
       ToolRegistry.list_all()
       |> Enum.reject(&Backplane.Services.Diagnostics.tool?(&1.name))
-      |> Clients.filter_tools(auth.scopes)
+      |> Enum.filter(fn tool ->
+        Clients.scope_matches?(auth.scopes, tool.name) or HostAgentProxy.allowed?(host, tool)
+      end)
       |> Enum.map(&tool_to_json/1)
 
     {:reply, {:ok, %{"ok" => true, "result" => %{"tools" => tools}}}, socket}
@@ -250,16 +265,10 @@ defmodule Backplane.Api.HostAgentChannel do
        when is_binary(name) and is_map(args) do
     auth = host_memory_auth(socket.assigns.host, host_agent_scopes())
 
-    case Clients.scope_matches?(auth.scopes, name) &&
-           McpHandler.dispatch_tool_call(name, args, auth) do
-      {:ok, result} ->
-        {:reply, {:ok, %{"ok" => true, "result" => result}}, socket}
-
-      {:error, reason} ->
-        {:reply, {:ok, %{"ok" => false, "error" => format_memory_error(reason)}}, socket}
-
-      false ->
-        {:reply, {:ok, %{"ok" => false, "error" => "unauthorized"}}, socket}
+    if Clients.scope_matches?(auth.scopes, name) do
+      reply_memory_tool(McpHandler.dispatch_tool_call(name, args, auth), socket)
+    else
+      reply_proxied_tool(name, args, auth, socket)
     end
   end
 
@@ -309,6 +318,35 @@ defmodule Backplane.Api.HostAgentChannel do
 
   defp handle_memory_in("memory_events", _payload, socket) do
     invalid_payload(socket)
+  end
+
+  defp reply_memory_tool(result, socket) do
+    case result do
+      {:ok, result} ->
+        {:reply, {:ok, %{"ok" => true, "result" => result}}, socket}
+
+      {:error, reason} ->
+        {:reply, {:ok, %{"ok" => false, "error" => format_memory_error(reason)}}, socket}
+    end
+  end
+
+  defp reply_proxied_tool(name, args, auth, socket) do
+    host = Hosts.get_host(socket.assigns.host.id)
+
+    if HostAgentProxy.allowed?(host, ToolRegistry.lookup(name)) do
+      auth = %{auth | scopes: [name]}
+      context = %{auth: auth, scopes: auth.scopes, protocol_version: "2025-11-25", client: nil}
+
+      case Dispatch.execute("tools/call", %{"name" => name, "arguments" => args}, context) do
+        {:ok, result} ->
+          {:reply, {:ok, %{"ok" => true, "mcp_result" => true, "result" => result}}, socket}
+
+        {:error, _code, message} ->
+          {:reply, {:ok, %{"ok" => false, "error" => message}}, socket}
+      end
+    else
+      {:reply, {:ok, %{"ok" => false, "error" => "unauthorized"}}, socket}
+    end
   end
 
   # The host matches a pulled copy to its own pending row by request_key, so

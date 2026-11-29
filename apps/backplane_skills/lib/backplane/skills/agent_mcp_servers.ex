@@ -6,9 +6,83 @@ defmodule Backplane.Skills.AgentMcpServers do
   import Ecto.Query
 
   alias Backplane.Repo
-  alias Backplane.Skills.AgentMcpServer
+  alias Backplane.Settings
+  alias Backplane.Skills.{AgentMcpServer, Host, Hosts}
 
   @topic "agent_mcp_servers"
+  @builtins [
+    {"cdp", "backplane_cdp"},
+    {"day", "Day"},
+    {"math", "Math"},
+    {"host_agent", "Host Agent Tools"}
+  ]
+
+  @doc "Built-in services that can be exposed by a host agent."
+  def builtins do
+    for {prefix, name} <- @builtins do
+      %{id: "builtin:" <> prefix, prefix: prefix, name: name, enabled: builtin_enabled?(prefix)}
+    end
+  end
+
+  def set_builtin_enabled(prefix, enabled) when is_boolean(enabled) do
+    if List.keymember?(@builtins, prefix, 0) do
+      with :ok <- Settings.set(builtin_key(prefix), enabled) do
+        broadcast_changed({:ok, prefix})
+      end
+    else
+      {:error, :unknown_service}
+    end
+  end
+
+  @doc "List the catalog entries that this host can select."
+  def choices(%Host{} = host) do
+    builtins = builtins()
+    selected = host.mcp_selection || Enum.map(builtins, & &1.id)
+
+    Enum.map(builtins ++ list_for_host(host.id), fn server ->
+      %{
+        id: server.id,
+        prefix: server.prefix,
+        name: server.name,
+        enabled: server.enabled,
+        selected: server.id in selected
+      }
+    end)
+  end
+
+  @doc "Replace one host's selection with entries from its catalog."
+  def select_for_host(%Host{} = host, ids) when is_list(ids) do
+    choices = Map.new(choices(host), &{&1.id, &1.prefix})
+    prefixes = Enum.map(ids, &Map.get(choices, &1))
+
+    if nil not in prefixes and Enum.uniq(prefixes) == prefixes do
+      Hosts.update_agent(host, %{mcp_selection: ids})
+    else
+      {:error, :invalid_mcp_selection}
+    end
+  end
+
+  def select_for_host(%Host{}, _ids), do: {:error, :invalid_mcp_selection}
+
+  @doc "Resolve the host's enabled native prefixes and explicitly selected server definitions."
+  def selected_for_host(%Host{} = host, servers) do
+    builtins = builtins()
+    selected = host.mcp_selection || Enum.map(builtins, & &1.id)
+
+    native =
+      for service <- builtins, service.enabled and service.id in selected, do: service.prefix
+
+    external =
+      servers
+      |> Enum.filter(&(&1.id in selected))
+      |> Enum.sort_by(&{is_nil(&1.host_id), &1.id})
+      |> Enum.uniq_by(& &1.prefix)
+
+    {native, external}
+  end
+
+  defp builtin_enabled?(prefix), do: Settings.get(builtin_key(prefix)) != false
+  defp builtin_key(prefix), do: "host_agent.mcp.#{prefix}.enabled"
 
   @doc "Subscribe to agent MCP server config changes."
   @spec subscribe() :: :ok | {:error, term()}

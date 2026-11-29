@@ -15,6 +15,8 @@ defmodule Backplane.HostAgent.Application do
 
   def child_specs do
     api_children = [
+      {Registry, keys: :unique, name: Backplane.HostAgent.ConfiguredMCP.Registry},
+      Backplane.HostAgent.ConfiguredMCP,
       {DynamicSupervisor,
        strategy: :one_for_one, name: Backplane.HostAgent.ApiForwarderSupervisor},
       Supervisor.child_spec(

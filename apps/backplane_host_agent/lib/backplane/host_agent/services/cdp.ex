@@ -5,6 +5,9 @@ defmodule Backplane.HostAgent.Services.CDP do
   alias Backplane.CDP
   alias Backplane.CDP.MCP
   alias Backplane.HostAgent.Config
+  alias Backplane.HostAgent.ConfiguredMCP
+
+  def enabled?, do: ConfiguredMCP.native_enabled?("cdp") and CDP.enabled?()
 
   def configure(host_config) do
     Application.put_env(:backplane_cdp, :config, Map.get(host_config, :cdp, %{}))
@@ -43,14 +46,14 @@ defmodule Backplane.HostAgent.Services.CDP do
 
   @impl true
   def tools do
-    if CDP.enabled?(),
+    if enabled?(),
       do: Enum.map(MCP.tools(), &Map.update!(&1, "name", fn name -> "cdp::" <> name end)),
       else: []
   end
 
   @impl true
   def call(method, args, ctx) do
-    if CDP.enabled?() and MCP.known?(method) do
+    if enabled?() and MCP.known?(method) do
       case MCP.aggregate(ctx.agent_id, method, args) do
         {:ok, blocks} -> {:content, blocks}
         {:error, reason} -> {:tool_error, reason}

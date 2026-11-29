@@ -54,6 +54,9 @@ defmodule Backplane.HostAgent.HubProxy do
   defp normalize_tools_list({:error, reason}), do: {:error, reason}
   defp normalize_tools_list(other), do: {:error, {:unexpected_reply, other}}
 
+  defp normalize_tool_call({:ok, %{"ok" => true, "mcp_result" => true, "result" => result}}),
+    do: {:ok, {:mcp_result, result}}
+
   defp normalize_tool_call({:ok, %{"ok" => true, "result" => result}}), do: {:ok, result}
   defp normalize_tool_call({:ok, %{"ok" => false, "error" => error}}), do: {:error, error}
   defp normalize_tool_call({:ok, %{"error" => error}}), do: {:error, error}

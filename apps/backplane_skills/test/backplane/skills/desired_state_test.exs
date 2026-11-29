@@ -2,7 +2,17 @@ defmodule Backplane.Skills.DesiredStateTest do
   use BackplaneSkills.DataCase, async: false
 
   alias Backplane.Repo
-  alias Backplane.Skills.{AgentManage, Assignments, DesiredState, Hosts, Skill}
+
+  alias Backplane.Skills.{
+    AgentManage,
+    Assignments,
+    Blob,
+    DesiredState,
+    Hosts,
+    HostSkillSelection,
+    Revision,
+    Skill
+  }
 
   setup do
     AgentManage.clear()
@@ -10,6 +20,61 @@ defmodule Backplane.Skills.DesiredStateTest do
   end
 
   describe "for_host/1" do
+    test "deploys all published skills by default and applies host-specific group and individual choices" do
+      {:ok, host} = Hosts.create_agent(%{name: "grouped-host"})
+      {:ok, other} = Hosts.create_agent(%{name: "default-host"})
+      android = publish_test_skill!("android", %{tags: ["mobile"]})
+      ios = publish_test_skill!("ios", %{category: "Debugging"})
+      manual = publish_test_skill!("manual", %{})
+      _pending = insert_skill!("pending", "pending", "Pending", archive?: false)
+      _legacy = insert_skill!("legacy", "legacy", "Legacy")
+
+      assert {:ok,
+              %{
+                skills: [
+                  %{slug: "android", targets: ["agents"]},
+                  %{slug: "ios"},
+                  %{slug: "legacy"},
+                  %{slug: "manual"}
+                ]
+              }} =
+               DesiredState.for_host(host)
+
+      assert {:ok, configured} =
+               HostSkillSelection.put(host, %{
+                 "mode" => "selected",
+                 "tags" => ["mobile"],
+                 "categories" => ["Debugging"],
+                 "include" => [manual.id],
+                 "exclude" => [android.id]
+               })
+
+      later = publish_test_skill!("new-mobile", %{tags: ["mobile"]})
+
+      assert {:ok, %{skills: [%{slug: "ios"}, %{slug: "manual"}, %{slug: "new-mobile"}]}} =
+               DesiredState.for_host(configured)
+
+      assert {:ok,
+              %{
+                skills: [
+                  %{slug: "android"},
+                  %{slug: "ios"},
+                  %{slug: "legacy"},
+                  %{slug: "manual"},
+                  %{slug: "new-mobile"}
+                ]
+              }} =
+               DesiredState.for_host(other)
+
+      assert {:error, :not_found} = AgentManage.skill_bundle_chunk(host.id, android.id, 0)
+
+      assert {:error, :bundle_changed} =
+               AgentManage.skill_bundle_chunk(host.id, ios.id, 0, 8, "old")
+
+      assert {:ok, %{"data" => data}} = AgentManage.skill_bundle_chunk(host.id, later.id, 0, 64)
+      assert Base.decode64!(data) == "bundle-new-mobile"
+    end
+
     test "returns enabled assignments with websocket bundle metadata" do
       {:ok, host} = Hosts.create_agent(%{"name" => "t430"})
       skill = insert_skill!("db/repo-review", "repo-review", "Repo Review")
@@ -84,6 +149,38 @@ defmodule Backplane.Skills.DesiredStateTest do
 
       assert {:ok, %{skills: [%{slug: "archive-skill"}]}} = DesiredState.for_host(host)
     end
+  end
+
+  defp publish_test_skill!(slug, attrs) do
+    bytes = "bundle-" <> slug
+    digest = "sha256:" <> Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+    revision = String.replace_prefix(digest, "sha256:", "r-")
+    {:ok, blob_ref} = Blob.put(bytes)
+    on_exit(fn -> Blob.delete(blob_ref) end)
+
+    skill =
+      %Skill{
+        id: "github/" <> slug,
+        slug: slug,
+        name: slug,
+        content: "# " <> slug,
+        current_revision: revision,
+        publication_status: "ready",
+        source_kind: "github"
+      }
+      |> struct!(attrs)
+      |> Repo.insert!()
+
+    Repo.insert!(%Revision{
+      skill_id: skill.id,
+      revision: revision,
+      artifact_digest: digest,
+      blob_ref: blob_ref,
+      manifest: %{},
+      published_at: DateTime.utc_now()
+    })
+
+    skill
   end
 
   defp insert_skill!(id, slug, name, attrs \\ []) do

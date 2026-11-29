@@ -1224,9 +1224,10 @@ defmodule Backplane.HostAgent.WorkerTest do
   end
 
   @tag :tmp_dir
-  test "run_once marks installer failures and records last_error", %{tmp_dir: tmp_dir} do
+  test "run_once records a failed install and preserves successful removals", %{tmp_dir: tmp_dir} do
     config = config(tmp_dir)
     Process.put(FakeInstaller, {:error, :download_missing})
+    write_manifest(config.manifest_path, [%{slug: "old-skill", targets: ["agents"], owned: true}])
 
     desired = %{
       "skills" => [
@@ -1245,10 +1246,18 @@ defmodule Backplane.HostAgent.WorkerTest do
     assert updated.last_sync == nil
     assert updated.last_error == "download_missing"
 
-    assert_receive {:push, "sync_result", %{"status" => "failed", "results" => [result]}}
+    assert_receive {:push, "sync_result", %{"status" => "failed", "results" => [result, removal]}}
 
-    assert %{"skill_slug" => "repo-review", "status" => "failed", "error" => "download_missing"} =
-             result
+    assert %{
+             "skill_slug" => "repo-review",
+             "status" => "failed",
+             "error" => "download_missing",
+             "desired_version" => nil,
+             "installed_checksum" => nil
+           } = result
+
+    assert %{"skill_slug" => "old-skill", "status" => "removed", "skill_id" => nil} = removal
+    assert {:ok, %Manifest{skills: []}} = Manifest.read(config.manifest_path, config.machine_name)
   end
 
   defp socket_supervisor(id) do

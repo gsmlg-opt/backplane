@@ -1,9 +1,9 @@
 defmodule Backplane.Admin.HostAgentsLive do
   use Backplane.Admin, :live_view
 
-  alias Backplane.Skills.{AgentManage, AgentPlugins, DesiredState, Host, Hosts}
+  alias Backplane.Skills.{AgentManage, AgentMcpServers, AgentPlugins, DesiredState, Host, Hosts}
 
-  @tab_ids ["overview", "auth", "config", "plugin", "desired", "sync", "danger"]
+  @tab_ids ["overview", "auth", "config", "skills", "plugin", "desired", "sync", "danger"]
   @default_tab "overview"
   @memory_plugin_rows [
     %{
@@ -40,7 +40,10 @@ defmodule Backplane.Admin.HostAgentsLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    if connected?(socket), do: AgentManage.subscribe()
+    if connected?(socket) do
+      AgentManage.subscribe()
+      AgentMcpServers.subscribe()
+    end
 
     {:ok,
      assign(socket,
@@ -68,6 +71,7 @@ defmodule Backplane.Admin.HostAgentsLive do
       {"overview", dgettext("admin", "Overview")},
       {"auth", dgettext("user", "Auth")},
       {"config", dgettext("admin", "Config")},
+      {"skills", dgettext("navigation", "Skills")},
       {"plugin", dgettext("admin", "Plugin")},
       {"desired", dgettext("admin", "Desired State")},
       {"sync", dgettext("admin", "Sync/MCP")},
@@ -92,7 +96,43 @@ defmodule Backplane.Admin.HostAgentsLive do
     {:noreply, load_index(socket)}
   end
 
+  def handle_info(
+        :agent_mcp_servers_changed,
+        %{assigns: %{entry: %{host: host}, active_tab: "config"}} = socket
+      ) do
+    {:noreply, load_show(socket, host.id, "config")}
+  end
+
+  def handle_info(:agent_mcp_servers_changed, socket), do: {:noreply, socket}
+
   @impl true
+  def handle_event(
+        "save_host_mcp",
+        %{"mcp" => params},
+        %{assigns: %{entry: %{host: host}}} = socket
+      ) do
+    case AgentMcpServers.select_for_host(host, Map.get(params, "selection", [])) do
+      {:ok, host} ->
+        Backplane.Admin.Audit.record("host_agent.mcp.update", "host_agent", host.id)
+
+        {:noreply,
+         socket
+         |> put_flash(
+           :info,
+           dgettext("admin", "MCP selection saved. The host will apply it on its next sync.")
+         )
+         |> load_show(host.id, "config")}
+
+      {:error, _reason} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           dgettext("errors", "Unable to save MCP selection. Review the available servers.")
+         )}
+    end
+  end
+
   def handle_event("open_agent_modal", _params, socket) do
     {:noreply, assign(socket, agent_modal_open: true, create_error: nil)}
   end
@@ -316,7 +356,14 @@ defmodule Backplane.Admin.HostAgentsLive do
         error={@token_error}
         revealed_token={@revealed_token}
       />
-      <.config_tab :if={@active_tab == "config"} entry={@entry} />
+      <.config_tab :if={@active_tab == "config"} entry={@entry} mcp_choices={@mcp_choices} />
+      <.live_component
+        :if={@active_tab == "skills"}
+        module={Backplane.Admin.HostSkillSelectionComponent}
+        id={"host-skills-#{@entry.host.id}"}
+        host={@entry.host}
+        targets={get_in(@entry.config, ["targets"])}
+      />
       <.plugin_tab
         :if={@active_tab == "plugin"}
         entry={@entry}
@@ -460,6 +507,8 @@ defmodule Backplane.Admin.HostAgentsLive do
             agents: [],
             entry: entry,
             active_tab: active_tab,
+            mcp_choices:
+              if(active_tab == "config", do: AgentMcpServers.choices(entry.host), else: []),
             agent_modal_open: false,
             create_error: nil,
             delete_modal_open: socket.assigns.delete_modal_open
@@ -619,6 +668,41 @@ defmodule Backplane.Admin.HostAgentsLive do
   defp config_tab(assigns) do
     ~H"""
     <div class="space-y-6">
+      <.dm_card variant="bordered">
+        <:title>{dgettext("admin", "Host Agent MCP")}</:title>
+        <p class="mb-4 text-sm text-on-surface-variant">
+          {dgettext("admin", "Choose which MCP servers this host provides. Chrome DevTools also requires local CDP configuration.")}
+          <.link navigate={~p"/mcp/agent"} class="text-primary underline">{dgettext("admin", "Manage hosted MCP")}</.link>
+          <.link navigate={~p"/mcp/agent/proxied?#{%{host: @entry.host.id}}"} class="ms-2 text-primary underline">
+            {dgettext("admin", "Configure proxied MCP")}
+          </.link>
+        </p>
+        <.form for={%{}} as={:mcp} id="host-mcp-selection" phx-submit="save_host_mcp" class="space-y-4">
+          <input type="hidden" name="mcp[present]" value="true" />
+          <fieldset class="space-y-2">
+            <legend class="sr-only">{dgettext("admin", "MCP servers for this host")}</legend>
+            <div :for={server <- @mcp_choices} class="flex flex-wrap items-center gap-2 text-sm">
+              <label class="flex items-center gap-2" for={"host-mcp-#{server.id}"}>
+                <input
+                  id={"host-mcp-#{server.id}"}
+                  class="checkbox checkbox-sm"
+                  type="checkbox"
+                  name="mcp[selection][]"
+                  value={server.id}
+                  checked={server.selected}
+                />
+                {server.name}
+                <span class="font-mono text-xs text-on-surface-variant">{server.prefix}::</span>
+              </label>
+              <.dm_badge :if={!server.enabled} variant="warning" size="sm">{dgettext("admin", "Disabled in catalog")}</.dm_badge>
+            </div>
+          </fieldset>
+          <.dm_btn type="submit" size="sm" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>
+            {dgettext("admin", "Save MCP selection")}
+          </.dm_btn>
+        </.form>
+      </.dm_card>
+
       <.dm_card variant="bordered">
         <:title>{dgettext("admin", "Setup Example")}</:title>
         <div class="space-y-4 text-sm">
@@ -782,11 +866,11 @@ defmodule Backplane.Admin.HostAgentsLive do
         <dl class="space-y-3 text-sm">
           <div>
             <dt class="font-medium">{dgettext("admin", "Desired Servers")}</dt>
-            <dd class="text-on-surface-variant">{length(@desired["mcp_servers"] || [])}</dd>
+            <dd class="text-on-surface-variant">{length(@desired.native_mcp_prefixes) + length(@desired.mcp_servers)}</dd>
           </div>
           <div>
             <dt class="font-medium">{dgettext("admin", "Desired Skills")}</dt>
-            <dd class="text-on-surface-variant">{length(@desired["skills"] || [])}</dd>
+            <dd class="text-on-surface-variant">{length(@desired.skills)}</dd>
           </div>
         </dl>
       </.dm_card>
@@ -1023,7 +1107,7 @@ defmodule Backplane.Admin.HostAgentsLive do
     targets:
       - name: agents
         runtime: agent-skills
-        path: ~/.local/share/backplane/host_agent/skills
+        path: ~/.agents/skills
         enabled: true
     """
   end

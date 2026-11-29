@@ -9,6 +9,7 @@ defmodule Backplane.Api.HostAgentChannelTest do
   alias Backplane.Diagnostics.Sources, as: DiagnosticsSources
   alias Backplane.DiagnosticsClient.{Envelope, Receipt}
   alias Backplane.AgentTraces.Event
+  alias Backplane.MCP.HostAgentProxy
   alias Backplane.Memory.Events.Event, as: MemoryEvent
   alias Backplane.Memory.Ingest.EventValidator
   alias Backplane.Registry.ToolRegistry
@@ -282,6 +283,15 @@ defmodule Backplane.Api.HostAgentChannelTest do
       "mcp_servers" => [],
       "host" => %{"id" => ^host_id, "name" => "channel-host"}
     })
+
+    assert {:ok, _host} =
+             Backplane.Skills.AgentMcpServers.select_for_host(host, ["builtin:cdp"])
+
+    ref = push(socket, "get_desired", %{})
+
+    assert_reply(ref, :ok, %{
+      "native_mcp_prefixes" => ["cdp"]
+    })
   end
 
   test "get_skill_bundle returns an assigned archive chunk", %{
@@ -449,6 +459,40 @@ defmodule Backplane.Api.HostAgentChannelTest do
       assert_reply(ref, :ok, %{"ok" => true, "result" => %{"tools" => tools}})
 
       refute Enum.any?(tools, &(&1["name"] == "test::host_agent_channel_echo"))
+    end
+
+    test "a proxied selection enables discovery and calls on the joined channel until removed", %{
+      host: host,
+      socket: socket
+    } do
+      assert {:error, :invalid_mcp_selection} = HostAgentProxy.configure(host, ["managed:memory"])
+      assert {:ok, selected} = HostAgentProxy.configure(host, ["managed:test"])
+
+      ref = push(socket, "mcp_tools_list", %{})
+      assert_reply(ref, :ok, %{"ok" => true, "result" => %{"tools" => tools}})
+      assert Enum.any?(tools, &(&1["name"] == "test::host_agent_channel_echo"))
+
+      request = %{"name" => "test::host_agent_channel_echo", "arguments" => %{"value" => "echo"}}
+      ref = push(socket, "mcp_tool_call", request)
+
+      assert_reply(ref, :ok, %{
+        "ok" => true,
+        "mcp_result" => true,
+        "result" => %{"content" => [%{"text" => text}]}
+      })
+
+      assert Formata.JSON.decode!(text) == %{"echo" => %{"value" => "echo"}}
+
+      ref = push(socket, "mcp_tool_call", %{request | "arguments" => %{"value" => 42}})
+      assert_reply(ref, :ok, %{"ok" => false})
+
+      assert {:ok, _} = HostAgentProxy.configure(selected, [])
+      ref = push(socket, "mcp_tools_list", %{})
+      assert_reply(ref, :ok, %{"ok" => true, "result" => %{"tools" => remaining}})
+      refute Enum.any?(remaining, &(&1["name"] == request["name"]))
+
+      ref = push(socket, "mcp_tool_call", request)
+      assert_reply(ref, :ok, %{"ok" => false, "error" => "unauthorized"})
     end
 
     test "mcp_tools_list exposes only the independently granted host Memory surfaces", %{

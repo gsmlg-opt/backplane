@@ -1,7 +1,7 @@
 defmodule Backplane.HostAgent.CDPTest do
   use ExUnit.Case, async: false
 
-  alias Backplane.HostAgent.MemoryRouter
+  alias Backplane.HostAgent.{ConfiguredMCP, MemoryRouter}
   alias Backplane.HostAgent.Services.CDP
 
   import Plug.Conn
@@ -43,6 +43,15 @@ defmodule Backplane.HostAgent.CDPTest do
         _ ->
           Plug.Conn.send_resp(conn, 404, "")
       end
+    end
+  end
+
+  defmodule CDPUpstreamPlug do
+    def init(opts), do: opts
+
+    def call(conn, _opts) do
+      opts = Plug.Parsers.init(parsers: [:json], json_decoder: Formata.JSON)
+      conn |> Plug.Parsers.call(opts) |> Backplane.HostAgent.ChromeDevToolsMCP.call()
     end
   end
 
@@ -143,6 +152,66 @@ defmodule Backplane.HostAgent.CDPTest do
            } = call_tool("cdp::take_screenshot", %{})
 
     assert is_binary(message) and message != ""
+  end
+
+  test "host MCP selection gates both CDP routes and preserves local configuration" do
+    desired = fn prefixes ->
+      %{"native_mcp_prefixes" => prefixes, "mcp_servers" => []}
+    end
+
+    on_exit(fn -> ConfiguredMCP.apply_desired(desired.(~w(cdp day math host_agent))) end)
+    :ok = CDP.configure(%{cdp: %{enabled: true}})
+
+    initialize = fn ->
+      body = Formata.JSON.encode!(%{jsonrpc: "2.0", id: 1, method: "initialize"})
+
+      conn(:post, "/mcp/chrome-devtools", body)
+      |> put_req_header("content-type", "application/json")
+      |> MemoryRouter.call([])
+    end
+
+    assert :ok = ConfiguredMCP.apply_desired(desired.(["day"]))
+    assert CDP.tools() == []
+    assert initialize.().status == 404
+    assert :ok = ConfiguredMCP.apply_desired(desired.(["cdp"]))
+    assert Enum.any?(CDP.tools(), &(&1["name"] == "cdp::list_pages"))
+    refute Enum.any?(tools(), &String.starts_with?(&1["name"], "day::"))
+    assert initialize.().status == 200
+
+    :ok = CDP.configure(%{cdp: %{enabled: false}})
+    assert initialize.().status == 404
+  end
+
+  test "selected HTTP server tools become callable through the host MCP endpoint" do
+    :ok = CDP.configure(%{cdp: %{enabled: true}})
+
+    upstream =
+      start_supervised!({Gaoxy.HTTP, plug: {CDPUpstreamPlug, []}, ip: {127, 0, 0, 1}, port: 0})
+
+    %{local: {:ok, {_ip, port}}} = Gaoxy.info(upstream, :http)
+    disabled = %{"native_mcp_prefixes" => ~w(cdp day math host_agent), "mcp_servers" => []}
+    on_exit(fn -> ConfiguredMCP.apply_desired(disabled) end)
+
+    enabled =
+      Map.put(disabled, "mcp_servers", [
+        %{
+          "prefix" => "browser",
+          "transport" => "http",
+          "url" => "http://127.0.0.1:#{port}/mcp/chrome-devtools",
+          "enabled" => true
+        }
+      ])
+
+    assert :ok = ConfiguredMCP.apply_desired(enabled)
+    assert Enum.any?(tools(), &(&1["name"] == "browser::list_pages"))
+
+    assert %{"result" => %{"isError" => true, "content" => [%{"text" => message}]}} =
+             call_tool("browser::take_screenshot", %{})
+
+    assert message =~ "Invalid arguments"
+
+    assert :ok = ConfiguredMCP.apply_desired(disabled)
+    refute Enum.any?(tools(), &(&1["name"] == "browser::list_pages"))
   end
 
   test "dedicated endpoint keeps the upstream names and schemas, with isolated sessions" do

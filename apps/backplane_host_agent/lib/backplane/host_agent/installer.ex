@@ -8,6 +8,7 @@ defmodule Backplane.HostAgent.Installer do
   @slug_format ~r/\A[a-z0-9][a-z0-9-]*\z/
   @bundle_chunk_size 49_152
   @download_idle_timeout 15_000
+  @owner_file ".backplane-host-agent"
 
   def install(skill, config) do
     slug = field(skill, :slug)
@@ -15,15 +16,20 @@ defmodule Backplane.HostAgent.Installer do
     with :ok <- validate_slug(slug),
          {:ok, paths} <- work_paths(config, slug) do
       result =
-        with :ok <- File.mkdir_p(paths.work_root),
+        with {:ok, [_ | _] = target_plan} <-
+               resolve_install_targets(skill, field(config, :targets, []), true),
+             :ok <- ensure_replaceable(target_plan, slug, field(config, :host_id)),
+             :ok <- File.mkdir_p(paths.work_root),
              {:ok, archive_path} <- download_archive(skill, config, paths.archive_path),
              :ok <-
                Checksum.verify_file(archive_path, normalized_checksum(field(skill, :checksum))),
              {:ok, bundle_root} <- extract_archive(archive_path, paths.extract_root),
+             {:ok, _root} <- SkillBundle.validate(bundle_root),
              {:ok, installed} <-
-               install_extracted(bundle_root, skill, field(config, :targets, [])) do
+               install_targets(bundle_root, slug, target_plan, field(config, :host_id)) do
           {:ok, installed}
         else
+          {:ok, []} -> {:ok, []}
           {:error, reason} -> {:error, reason}
           {:error, reason, _file} -> {:error, reason}
         end
@@ -38,7 +44,7 @@ defmodule Backplane.HostAgent.Installer do
 
     with :ok <- validate_slug(slug),
          {:ok, target_plan} <- resolve_remove_targets(skill, field(config, :targets, [])) do
-      remove_targets(slug, target_plan)
+      remove_targets(slug, target_plan, field(config, :host_id))
     end
   end
 
@@ -48,11 +54,24 @@ defmodule Backplane.HostAgent.Installer do
     with :ok <- validate_slug(slug),
          {:ok, _root} <- SkillBundle.validate(source_root),
          {:ok, target_plan} <- resolve_install_targets(skill, targets) do
-      install_targets(source_root, slug, target_plan)
+      install_targets(source_root, slug, target_plan, nil)
     end
   end
 
-  defp resolve_install_targets(skill, targets) do
+  def repair_needed?(skill, config) do
+    slug = field(skill, :slug)
+
+    with :ok <- validate_slug(slug),
+         {:ok, targets} <- resolve_install_targets(skill, field(config, :targets, [])) do
+      Enum.any?(targets, fn {_name, root} ->
+        not File.regular?(Path.join([root, slug, "SKILL.md"]))
+      end)
+    else
+      _ -> true
+    end
+  end
+
+  defp resolve_install_targets(skill, targets, create_missing? \\ false) do
     skill
     |> Map.get("targets", [])
     |> Enum.reduce_while({:ok, []}, fn target_name, {:ok, target_plan} ->
@@ -64,7 +83,7 @@ defmodule Backplane.HostAgent.Installer do
           {:cont, {:ok, target_plan}}
 
         {:ok, target} ->
-          case target_root_for_install(target, target_name) do
+          case target_root_for_install(target, target_name, create_missing?) do
             {:ok, target_root} -> {:cont, {:ok, [{target_name, target_root} | target_plan]}}
             {:error, reason} -> {:halt, {:error, reason}}
           end
@@ -87,11 +106,7 @@ defmodule Backplane.HostAgent.Installer do
         target ->
           case LocalStore.field(target, :path) do
             target_root when is_binary(target_root) ->
-              if File.dir?(target_root) do
-                {:cont, {:ok, [{target_name, target_root} | target_plan]}}
-              else
-                {:halt, {:error, {:target_missing, target_name}}}
-              end
+              {:cont, {:ok, [{target_name, target_root} | target_plan]}}
 
             _target_root ->
               {:halt, {:error, {:target_missing, target_name}}}
@@ -104,9 +119,9 @@ defmodule Backplane.HostAgent.Installer do
     end
   end
 
-  defp remove_targets(slug, target_plan) do
+  defp remove_targets(slug, target_plan, owner) do
     Enum.reduce_while(target_plan, {:ok, []}, fn {target_name, target_root}, {:ok, removed} ->
-      case remove_one(target_root, slug) do
+      case remove_one(target_root, slug, owner) do
         :ok -> {:cont, {:ok, [target_name | removed]}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
@@ -117,18 +132,18 @@ defmodule Backplane.HostAgent.Installer do
     end
   end
 
-  defp remove_one(target_root, slug) do
+  defp remove_one(target_root, slug, owner) do
     target_root = Path.expand(target_root)
     path = Path.expand(Path.join(target_root, slug))
 
     with :ok <- validate_contained_path(target_root, path, slug) do
-      remove_if_exists(path)
+      if is_nil(owner) or owned?(path, owner), do: remove_if_exists(path), else: :ok
     end
   end
 
-  defp install_targets(source_root, slug, target_plan) do
+  defp install_targets(source_root, slug, target_plan, owner) do
     Enum.reduce_while(target_plan, {:ok, []}, fn {target_name, target_root}, {:ok, installed} ->
-      case replace_install(source_root, target_root, slug) do
+      case replace_install(source_root, target_root, slug, owner) do
         :ok -> {:cont, {:ok, [target_name | installed]}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
@@ -136,6 +151,44 @@ defmodule Backplane.HostAgent.Installer do
     |> case do
       {:ok, installed} -> {:ok, Enum.reverse(installed)}
       error -> error
+    end
+  end
+
+  defp ensure_replaceable(targets, slug, owner) do
+    Enum.reduce_while(targets, :ok, fn {_target_name, target_root}, :ok ->
+      case replaceable?(Path.join(target_root, slug), owner) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp replaceable?(_path, nil), do: :ok
+
+  defp replaceable?(path, owner) do
+    case File.lstat(path) do
+      {:error, :enoent} ->
+        :ok
+
+      {:ok, %{type: :directory}} ->
+        if owned?(path, owner), do: :ok, else: {:error, {:local_skill_conflict, path}}
+
+      {:ok, _} ->
+        {:error, {:local_skill_conflict, path}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp owned?(path, owner) do
+    marker = Path.join(path, @owner_file)
+
+    with {:ok, %{type: :directory}} <- File.lstat(path),
+         {:ok, %{type: :regular, size: size}} when size == byte_size(owner) <- File.lstat(marker) do
+      File.read(marker) == {:ok, owner}
+    else
+      _ -> false
     end
   end
 
@@ -153,13 +206,13 @@ defmodule Backplane.HostAgent.Installer do
     end
   end
 
-  defp target_root_for_install(target, target_name) do
+  defp target_root_for_install(target, target_name, create_missing?) do
     case LocalStore.field(target, :path) do
       target_root when is_binary(target_root) ->
-        if File.dir?(target_root) do
-          {:ok, target_root}
-        else
-          {:error, {:target_missing, target_name}}
+        case File.stat(target_root) do
+          {:ok, %{type: :directory}} -> {:ok, target_root}
+          {:error, :enoent} when create_missing? -> {:ok, target_root}
+          _ -> {:error, {:target_missing, target_name}}
         end
 
       _target_root ->
@@ -334,6 +387,7 @@ defmodule Backplane.HostAgent.Installer do
       payload = %{
         "id" => field(skill, :id),
         "slug" => field(skill, :slug),
+        "checksum" => field(skill, :checksum),
         "chunk_index" => chunk_index,
         "chunk_size" => chunk_size
       }
@@ -480,7 +534,9 @@ defmodule Backplane.HostAgent.Installer do
   defp skill_root(entries) do
     file_entries = Enum.filter(entries, &(&1.type == :regular))
 
-    case Enum.filter(file_entries, &(Path.basename(&1.name) == "SKILL.md")) do
+    case Enum.filter(file_entries, fn entry ->
+           Path.basename(entry.name) == "SKILL.md" and length(Path.split(entry.name)) <= 2
+         end) do
       [%{name: skill_path}] ->
         root = Path.dirname(skill_path)
 
@@ -526,28 +582,45 @@ defmodule Backplane.HostAgent.Installer do
 
   defp path_segments(name), do: String.split(name, "/", trim: false)
 
-  defp replace_install(source_root, target_root, slug) do
-    with {:ok, paths} <- install_paths(target_root, slug),
+  defp replace_install(source_root, target_root, slug, owner) do
+    with {:ok, paths} <- install_paths(target_root, slug) do
+      stage_install(source_root, paths, owner)
+    end
+  end
+
+  defp stage_install(source_root, paths, owner) do
+    with :ok <- replaceable?(paths.final_path, owner),
          :ok <- File.mkdir_p(paths.tmp_root),
+         {:ok, %{type: :directory}} <- File.lstat(paths.tmp_root),
          {:ok, _copied} <- File.cp_r(source_root, paths.tmp_path),
+         :ok <- write_owner(paths.tmp_path, owner),
          :ok <- remove_if_exists(paths.backup_path),
+         :ok <- replaceable?(paths.final_path, owner),
          :ok <- move_existing(paths.final_path, paths.backup_path),
          :ok <- rename_with_restore(paths.tmp_path, paths.final_path, paths.backup_path),
          :ok <- remove_if_exists(paths.backup_path) do
       :ok
     else
+      {:ok, _invalid_tmp_root} ->
+        {:error, :unsafe_skill_temp_directory}
+
       {:error, reason, _file} ->
-        cleanup_tmp(target_root, slug)
+        remove_if_exists(paths.tmp_path)
         {:error, reason}
 
       {:error, {:restore_failed, _reason} = reason} ->
         {:error, reason}
 
       {:error, reason} ->
-        cleanup_tmp(target_root, slug)
+        with {:ok, %{type: :directory}} <- File.lstat(paths.tmp_root),
+             do: remove_if_exists(paths.tmp_path)
+
         {:error, reason}
     end
   end
+
+  defp write_owner(_path, nil), do: :ok
+  defp write_owner(path, owner), do: File.write(Path.join(path, @owner_file), owner)
 
   defp install_paths(target_root, slug) do
     target_root = Path.expand(target_root)
@@ -618,16 +691,6 @@ defmodule Backplane.HostAgent.Installer do
     else
       :ok
     end
-  end
-
-  defp cleanup_tmp(target_root, slug) do
-    target_root = Path.expand(target_root)
-    tmp_root = Path.join(target_root, ".backplane-tmp")
-    tmp_glob = Path.join(tmp_root, "#{slug}-*")
-
-    tmp_glob
-    |> Path.wildcard()
-    |> Enum.each(&remove_if_exists/1)
   end
 
   defp unique_suffix do
