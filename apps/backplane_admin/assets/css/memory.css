@@ -53,10 +53,6 @@
   outline-offset: 2px;
 }
 
-.memory-workspace .admin-content {
-  max-width: 88rem;
-}
-
 .memory-page-header {
   display: flex;
   align-items: flex-end;

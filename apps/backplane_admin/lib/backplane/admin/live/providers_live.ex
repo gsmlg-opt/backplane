@@ -102,87 +102,89 @@ defmodule Backplane.Admin.ProvidersLive do
         {dgettext("admin", "No providers configured.")}
       </div>
 
-      <.dm_table :if={@providers != []} id="llm-providers-table" data={@providers} hover zebra>
-        <:col :let={provider} label={dgettext("admin", "Provider")}>
-          <div class="min-w-0">
-            <div class="flex items-center gap-2">
-              <.link
-                navigate={~p"/llama/providers/#{provider.id}"}
-                class="truncate font-medium text-primary hover:underline"
-              >
-                {provider.name}
-              </.link>
-              <.dm_badge variant={provider_enabled_badge(provider.enabled)} size="sm">
-                {provider_enabled_text(provider.enabled)}
-              </.dm_badge>
+      <div :if={@providers != []} class="relative overflow-x-auto">
+        <.dm_table id="llm-providers-table" data={@providers} hover zebra>
+          <:col :let={provider} label={dgettext("admin", "Provider")}>
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <.link
+                  navigate={~p"/llama/providers/#{provider.id}"}
+                  class="truncate font-medium text-primary hover:underline"
+                >
+                  {provider.name}
+                </.link>
+                <.dm_badge variant={provider_enabled_badge(provider.enabled)} size="sm">
+                  {provider_enabled_text(provider.enabled)}
+                </.dm_badge>
+              </div>
             </div>
-          </div>
-        </:col>
-        <:col :let={provider} label={dgettext("admin", "Preset")}>
-          {provider.preset_key || "—"}
-        </:col>
-        <:col :let={provider} label={dgettext("admin", "Credential")}>
-          <code class="break-all">{provider.credential || "—"}</code>
-        </:col>
-        <:col :let={provider} label={dgettext("admin", "Base URL")}>
-          <code class="break-all">{provider.base_url || "—"}</code>
-        </:col>
-        <:col :let={provider} label={dgettext("common", "Actions")}>
-          <div class="flex items-center gap-1">
-            <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "View")} position="bottom">
-              <.dm_btn
-                {tooltip_attrs}
-                navigate={~p"/llama/providers/#{provider.id}"}
-                size="xs"
-                shape="circle"
-                variant="outline"
-                aria-label={dgettext("admin", "View %{name}", name: provider.name)}
-              >
-                <.dm_mdi name="eye" class="h-4 w-4" />
-                <span class="sr-only">{dgettext("common", "View")}</span>
-              </.dm_btn>
-            </.dm_tooltip>
-            <.dm_tooltip :let={tooltip_attrs} content="Configure LLM" position="bottom">
-              <.dm_btn {tooltip_attrs} id={"llm-provider-#{provider.id}"} navigate={~p"/llama/llm"} size="xs" shape="circle" variant="outline" aria-label={"Configure LLM for #{provider.name}"}>
-                <.dm_mdi name="message-text-outline" class="h-4 w-4" />
-              </.dm_btn>
-            </.dm_tooltip>
-            <.dm_tooltip :let={tooltip_attrs} content={if provider.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
-              <.dm_btn {tooltip_attrs}
-                type="button"
-                variant={if provider.enabled, do: "warning", else: "success"}
-                size="xs"
-                shape="circle"
-                aria-label={
-                  if provider.enabled,
-                    do: dgettext("admin", "Disable %{name}", name: provider.name),
-                    else: dgettext("admin", "Enable %{name}", name: provider.name)
-                }
-                phx-click="toggle_enabled"
-                phx-value-id={provider.id}
-              >
-                <.dm_mdi name={if provider.enabled, do: "pause", else: "play"} class="h-4 w-4" />
-                <span class="sr-only">{if provider.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")}</span>
-              </.dm_btn>
-            </.dm_tooltip>
-            <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Delete")} position="bottom">
-              <.dm_btn {tooltip_attrs}
-                type="button"
-                variant="error"
-                size="xs"
-                shape="circle"
-                aria-label={dgettext("admin", "Delete %{name}", name: provider.name)}
-                data-confirm={dgettext("admin", "Delete provider %{name}?", name: provider.name)}
-                phx-click="delete"
-                phx-value-id={provider.id}
-              >
-                <.dm_mdi name="delete" class="h-4 w-4" />
-                <span class="sr-only">{dgettext("common", "Delete")}</span>
-              </.dm_btn>
-            </.dm_tooltip>
-          </div>
-        </:col>
-      </.dm_table>
+          </:col>
+          <:col :let={provider} label={dgettext("admin", "Preset")}>
+            {provider.preset_key || "—"}
+          </:col>
+          <:col :let={provider} label={dgettext("admin", "Credential")}>
+            <code class="break-all">{provider.credential || "—"}</code>
+          </:col>
+          <:col :let={provider} label={dgettext("admin", "Base URL")}>
+            <code class="break-all">{provider.base_url || "—"}</code>
+          </:col>
+          <:col :let={provider} label={dgettext("common", "Actions")}>
+            <div class="flex items-center gap-1">
+              <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "View")} position="bottom">
+                <.dm_btn
+                  {tooltip_attrs}
+                  navigate={~p"/llama/providers/#{provider.id}"}
+                  size="xs"
+                  shape="circle"
+                  variant="outline"
+                  aria-label={dgettext("admin", "View %{name}", name: provider.name)}
+                >
+                  <.dm_mdi name="eye" class="h-4 w-4" />
+                  <span class="sr-only">{dgettext("common", "View")}</span>
+                </.dm_btn>
+              </.dm_tooltip>
+              <.dm_tooltip :let={tooltip_attrs} content="Configure LLM" position="bottom">
+                <.dm_btn {tooltip_attrs} id={"llm-provider-#{provider.id}"} navigate={~p"/llama/llm"} size="xs" shape="circle" variant="outline" aria-label={"Configure LLM for #{provider.name}"}>
+                  <.dm_mdi name="message-text-outline" class="h-4 w-4" />
+                </.dm_btn>
+              </.dm_tooltip>
+              <.dm_tooltip :let={tooltip_attrs} content={if provider.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
+                <.dm_btn {tooltip_attrs}
+                  type="button"
+                  variant={if provider.enabled, do: "warning", else: "success"}
+                  size="xs"
+                  shape="circle"
+                  aria-label={
+                    if provider.enabled,
+                      do: dgettext("admin", "Disable %{name}", name: provider.name),
+                      else: dgettext("admin", "Enable %{name}", name: provider.name)
+                  }
+                  phx-click="toggle_enabled"
+                  phx-value-id={provider.id}
+                >
+                  <.dm_mdi name={if provider.enabled, do: "pause", else: "play"} class="h-4 w-4" />
+                  <span class="sr-only">{if provider.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")}</span>
+                </.dm_btn>
+              </.dm_tooltip>
+              <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Delete")} position="bottom">
+                <.dm_btn {tooltip_attrs}
+                  type="button"
+                  variant="error"
+                  size="xs"
+                  shape="circle"
+                  aria-label={dgettext("admin", "Delete %{name}", name: provider.name)}
+                  data-confirm={dgettext("admin", "Delete provider %{name}?", name: provider.name)}
+                  phx-click="delete"
+                  phx-value-id={provider.id}
+                >
+                  <.dm_mdi name="delete" class="h-4 w-4" />
+                  <span class="sr-only">{dgettext("common", "Delete")}</span>
+                </.dm_btn>
+              </.dm_tooltip>
+            </div>
+          </:col>
+        </.dm_table>
+      </div>
     </div>
     """
   end

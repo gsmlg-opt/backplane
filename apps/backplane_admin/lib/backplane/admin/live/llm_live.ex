@@ -460,7 +460,7 @@ defmodule Backplane.Admin.LLMLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div :if={@live_action == :index} class="mx-auto w-full min-w-0 max-w-7xl space-y-6">
+    <div :if={@live_action == :index} class="w-full min-w-0 space-y-6">
       <div class="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 class="text-3xl font-bold">{dgettext("admin", "LLM")}</h1>
@@ -511,7 +511,7 @@ defmodule Backplane.Admin.LLMLive do
       </div>
     </div>
 
-    <div :if={@live_action in [:new, :edit]} id="llm-configuration-page" class="mx-auto w-full min-w-0 max-w-7xl space-y-6">
+    <div :if={@live_action in [:new, :edit]} id="llm-configuration-page" class="w-full min-w-0 space-y-6">
       <.link patch={~p"/llama/llm"} class="text-sm text-primary underline">{dgettext("navigation", "Back to LLM")}</.link>
       <h1 class="text-2xl font-bold">
         {if @live_action == :new, do: dgettext("admin", "Add LLM configuration"), else: dgettext("admin", "Edit LLM configuration")}

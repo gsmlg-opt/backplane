@@ -259,7 +259,7 @@ defmodule Backplane.Admin.EndpointsLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="mx-auto w-full min-w-0 max-w-7xl space-y-6">
+    <div class="w-full min-w-0 space-y-6">
       <div class="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 class="text-3xl font-bold">{dgettext("admin", "Endpoints")}</h1>

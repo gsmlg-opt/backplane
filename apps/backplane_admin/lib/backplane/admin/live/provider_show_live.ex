@@ -797,7 +797,7 @@ defmodule Backplane.Admin.ProviderShowLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="mx-auto w-full min-w-0 max-w-7xl">
+    <div class="w-full min-w-0">
       <div class="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <div class="mb-1">

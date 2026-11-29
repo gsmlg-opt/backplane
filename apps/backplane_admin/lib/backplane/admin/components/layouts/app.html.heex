@@ -4,7 +4,6 @@
 <% left_nav_groups = Backplane.Admin.Layouts.left_nav_groups(current_path) %>
 <% build_info = Backplane.Admin.BuildInfo.current() %>
 <% memory_section? = String.starts_with?(current_path, "/memory") %>
-<% skills_section? = Backplane.Admin.Layouts.active_top_nav?(current_path, :skill) %>
 <% skill_browse? = current_path == "/skills/browse" %>
 <% active_left_item = left_nav_items |> Enum.flat_map(fn item -> Map.get(item, :items, [item]) end) |> Enum.find(&Backplane.Admin.Layouts.active_left_nav?(current_path, &1)) %>
 <% memory_page_label = cond do
@@ -85,6 +84,7 @@ end %>
       id="admin-sidebar"
       sticky
       socket={@socket}
+      collapsed={@sidebar_collapsed}
       groups={left_nav_groups}
       active={Backplane.Admin.Layouts.active_left_nav_id(current_path)}
       nav_label={dgettext("navigation", "%{section} navigation", section: left_nav_heading)}
@@ -147,8 +147,7 @@ end %>
     <main class={["min-w-0 flex-1 flex flex-col", skill_browse? && "min-h-0", memory_section? && "memory-workspace"]}>
       <div class={[
         "admin-content w-full flex-1 flex flex-col px-4 py-6 sm:px-6 lg:px-8",
-        skill_browse? && "min-h-0",
-        !skills_section? && "mx-auto max-w-7xl"
+        skill_browse? && "min-h-0"
       ]}>
         <.dm_flash_group flash={@flash} />
         <.dm_alert :if={assigns[:memory_refresh_error]} id="memory-refresh-error" variant="error" title={dgettext("errors", "Refresh unavailable")}>{assigns[:memory_refresh_error]}</.dm_alert>

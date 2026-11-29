@@ -425,7 +425,7 @@ defmodule Backplane.Admin.PluginsLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="space-y-6 max-w-7xl mx-auto w-full min-w-0">
+    <div class="w-full min-w-0 space-y-6">
       <header>
         <h1 class="text-3xl font-bold">{dgettext("navigation", "Plugins")}</h1>
         <p class="text-on-surface-variant">{dgettext("admin", "Publish complete packages, synchronize fixed sources, and distribute selected releases.")}</p>
