@@ -34,6 +34,18 @@ defmodule DayEx.Locale.Ko do
   end
 
   @impl true
+  def calendar do
+    %{
+      last_day: "[어제] LT",
+      same_day: "[오늘] LT",
+      next_day: "[내일] LT",
+      last_week: "[지난] dddd LT",
+      next_week: "[다가오는] dddd LT",
+      same_else: "L"
+    }
+  end
+
+  @impl true
   def relative_time do
     %{
       s: "몇 초",

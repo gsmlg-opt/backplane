@@ -7,11 +7,14 @@ defmodule DayEx.Locale do
   @callback weekdays_short() :: [String.t()]
   @callback weekdays_min() :: [String.t()]
   @callback formats() :: %{String.t() => String.t()}
+  @callback calendar() :: DayEx.Calendar.formats()
   @callback relative_time() :: map()
   @callback ordinal(integer()) :: String.t()
   @callback week_start() :: 0..6
   @callback meridiem_upper() :: {String.t(), String.t()}
   @callback meridiem_lower() :: {String.t(), String.t()}
+
+  @optional_callbacks calendar: 0
 
   @doc "Get locale module for a given locale atom."
   def get(locale) do

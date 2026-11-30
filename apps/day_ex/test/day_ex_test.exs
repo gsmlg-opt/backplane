@@ -224,6 +224,17 @@ defmodule DayExTest do
       assert DayEx.month(d) == 3
     end
 
+    test "days_in_month/1 follows Gregorian leap-year rules" do
+      for {date, days} <- [
+            {~D[1900-02-28], 28},
+            {~D[2000-02-29], 29},
+            {~D[2024-04-01], 30},
+            {~D[2024-03-31], 31}
+          ] do
+        assert DayEx.days_in_month(DayEx.parse!(date)) == days
+      end
+    end
+
     test "date/1 (day of month)", %{d: d} do
       assert DayEx.date(d) == 15
     end

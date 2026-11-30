@@ -35,6 +35,18 @@ defmodule DayEx.Locale.De do
   end
 
   @impl true
+  def calendar do
+    %{
+      last_day: "[Gestern um] LT [Uhr]",
+      same_day: "[Heute um] LT [Uhr]",
+      next_day: "[Morgen um] LT [Uhr]",
+      last_week: "[Letzten] dddd [um] LT [Uhr]",
+      next_week: "dddd [um] LT [Uhr]",
+      same_else: "L"
+    }
+  end
+
+  @impl true
   def relative_time do
     %{
       s: "ein paar Sekunden",

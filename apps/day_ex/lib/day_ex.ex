@@ -448,6 +448,38 @@ defmodule DayEx do
   def to_date(%DayEx{datetime: %DateTime{} = dt}), do: DateTime.to_date(dt)
   def to_date(%DayEx{datetime: %NaiveDateTime{} = ndt}), do: NaiveDateTime.to_date(ndt)
 
+  @doc """
+  Converts a DayEx value or native date/time to a Chinese lunar date.
+
+  Instants use Beijing standard time (UTC+08:00). Dates and naive datetimes
+  supply the civil date directly. See `DayEx.Lunar.supported_range/0`.
+  """
+  @spec to_lunar(t() | Date.t() | NaiveDateTime.t() | DateTime.t()) ::
+          {:ok, DayEx.Lunar.t()} | {:error, :out_of_range}
+  def to_lunar(%DayEx{datetime: dt}), do: DayEx.Lunar.from_date(dt)
+  def to_lunar(date), do: DayEx.Lunar.from_date(date)
+
+  @doc "Converts a Chinese lunar date to a DayEx value at Gregorian civil midnight."
+  @spec from_lunar(DayEx.Lunar.t()) :: {:ok, t()} | {:error, DayEx.Lunar.error()}
+  def from_lunar(%DayEx.Lunar{} = lunar) do
+    with {:ok, date} <- DayEx.Lunar.to_date(lunar), do: parse(date)
+  end
+
+  @doc """
+  Constructs a DayEx value from numbered lunar fields. Pass `leap_month: true`
+  to select the second occurrence of a repeated month.
+  """
+  @spec from_lunar(integer(), integer(), integer(), leap_month: boolean()) ::
+          {:ok, t()} | {:error, DayEx.Lunar.error()}
+  def from_lunar(year, month, day, opts \\ [])
+  def from_lunar(year, month, day, []), do: from_lunar(year, month, day, leap_month: false)
+
+  def from_lunar(year, month, day, leap_month: leap) do
+    from_lunar(%DayEx.Lunar{year: year, month: month, day: day, leap_month: leap})
+  end
+
+  def from_lunar(_year, _month, _day, _opts), do: {:error, :invalid_lunar_date}
+
   # --- Comparison & Query ---
 
   def before?(%DayEx{} = a, %DayEx{} = b), do: compare(a, b) == :lt
@@ -583,6 +615,22 @@ defmodule DayEx do
     do: DayEx.RelativeTime.to(d, target, without_suffix)
 
   # --- Week / Quarter / Calendar ---
+
+  @doc "Formats a calendar label relative to the reference date. See `DayEx.Calendar.calendar/3`."
+  defdelegate calendar(value, reference \\ DayEx.now(), formats \\ %{}), to: DayEx.Calendar
+
+  @doc "Tests whether the value falls on the reference day, defaulting to today."
+  defdelegate today?(value, reference \\ DayEx.now()), to: DayEx.Calendar
+
+  @doc "Tests whether the value falls on the civil day after the reference."
+  defdelegate tomorrow?(value, reference \\ DayEx.now()), to: DayEx.Calendar
+
+  @doc "Tests whether the value falls on the civil day before the reference."
+  defdelegate yesterday?(value, reference \\ DayEx.now()), to: DayEx.Calendar
+
+  @doc "Returns the number of days in the value's Gregorian calendar month."
+  @spec days_in_month(t()) :: 28..31
+  def days_in_month(%DayEx{} = d), do: Date.days_in_month(to_date(d))
 
   def week(%DayEx{} = d) do
     doy = day_of_year(d)

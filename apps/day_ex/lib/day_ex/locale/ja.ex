@@ -34,6 +34,18 @@ defmodule DayEx.Locale.Ja do
   end
 
   @impl true
+  def calendar do
+    %{
+      last_day: "[昨日] LT",
+      same_day: "[今日] LT",
+      next_day: "[明日] LT",
+      last_week: "[この前の]dddd LT",
+      next_week: "[今度の]dddd LT",
+      same_else: "L"
+    }
+  end
+
+  @impl true
   def relative_time do
     %{
       s: "数秒",

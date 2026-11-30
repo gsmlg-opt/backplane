@@ -34,6 +34,29 @@ defmodule DayEx.Locale.Zh do
   end
 
   @impl true
+  def calendar do
+    %{
+      last_day: "[昨天] LT",
+      same_day: "[今天] LT",
+      next_day: "[明天] LT",
+      last_week: &week_label/2,
+      next_week: &week_label/2,
+      same_else: "L"
+    }
+  end
+
+  defp week_label(target, reference) do
+    target_week = Date.beginning_of_week(DayEx.to_date(target))
+    reference_week = Date.beginning_of_week(DayEx.to_date(reference))
+
+    case Date.compare(target_week, reference_week) do
+      :lt -> DayEx.format(target, "[上]ddd LT")
+      :eq -> DayEx.format(target, "[本]ddd LT")
+      :gt -> DayEx.format(target, "[下]ddd LT")
+    end
+  end
+
+  @impl true
   def relative_time do
     %{
       s: "几秒",
