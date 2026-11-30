@@ -175,6 +175,7 @@ RUN apt-get update \
     libncurses6 \
     libstdc++6 \
     ffmpeg \
+    git \
     openssl \
   && rm -rf /var/lib/apt/lists/* \
   && groupadd --system --gid 10001 backplane \
