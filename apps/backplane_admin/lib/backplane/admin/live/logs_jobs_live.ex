@@ -1,14 +1,14 @@
 defmodule Backplane.Admin.LogsJobsLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.Pagination, only: [pagination: 1]
   import Backplane.Admin.LogsComponents
   import Ecto.Query
 
   alias Backplane.Memory.Privacy.Filter
   alias Backplane.PubSubBroadcaster
   alias Backplane.Repo
-
-  @page_size 50
+  require Logger
 
   @impl true
   def mount(_params, _session, socket) do
@@ -21,6 +21,10 @@ defmodule Backplane.Admin.LogsJobsLive do
        current_path: "/system/logs/jobs",
        loading: true,
        jobs: [],
+       page: 1,
+       page_size: page_size(),
+       total: 0,
+       error: false,
        selected_job_id: nil,
        selected_job: nil
      )}
@@ -33,12 +37,20 @@ defmodule Backplane.Admin.LogsJobsLive do
     {:noreply,
      socket
      |> assign(selected_job_id: selected_job_id)
-     |> load_data()}
+     |> load_data(params)}
+  end
+
+  @impl true
+  def handle_event("jobs-page", params, socket) do
+    {:noreply, patch_log_page(socket, params, %{job_id: socket.assigns.selected_job_id})}
   end
 
   @impl true
   def handle_info({event, _payload}, socket) when event in [:started] do
-    {:noreply, load_data(socket)}
+    params =
+      filter_query_params(%{page: socket.assigns.page, page_size: socket.assigns.page_size})
+
+    {:noreply, load_data(socket, params)}
   end
 
   def handle_info(_, socket), do: {:noreply, socket}
@@ -67,14 +79,12 @@ defmodule Backplane.Admin.LogsJobsLive do
         <pre class="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words text-xs">{@selected_job.error_detail}</pre>
       </.dm_card>
 
-      <div :if={@jobs == []}>
-        <.empty_state title={dgettext("admin", "No recent jobs found")} />
-      </div>
+      <.error_state :if={@error} title={dgettext("admin", "Records unavailable")} message={dgettext("errors", "Could not load recent jobs.")} />
 
-      <.dm_table :if={@jobs != []} id="jobs-table" data={@jobs} hover zebra>
+      <.admin_data_grid :if={!@error} id="jobs-table" data={@jobs} show_empty pagination={false} hover zebra>
         <:col :let={job} label={dgettext("admin", "Worker")}>
           <.link
-            patch={~p"/system/logs/jobs?#{%{job_id: job.id}}"}
+            patch={job_path(job.id, @page, @page_size)}
             class="font-mono text-xs text-primary underline"
           >
             {short_worker(job.worker)}
@@ -86,21 +96,53 @@ defmodule Backplane.Admin.LogsJobsLive do
         </:col>
         <:col :let={job} label={dgettext("admin", "Attempt")}>{job.attempt}/{job.max_attempts}</:col>
         <:col :let={job} label={dgettext("admin", "Started")}>
-          <.local_time datetime={job.attempted_at} format="short" />
+          <.local_time id={"job-attempt-time-#{job.id}"} datetime={job.attempted_at} format="short" />
         </:col>
         <:col :let={job} label={dgettext("admin", "Completed")}>
-          <.local_time datetime={job.completed_at} format="short" />
+          <.local_time id={"job-complete-time-#{job.id}"} datetime={job.completed_at} format="short" />
         </:col>
-      </.dm_table>
+      </.admin_data_grid>
+
+      <.pagination :if={!@error} id="jobs-pagination" page={@page} page_size={@page_size} total={@total} event="jobs-page" />
     </div>
     """
   end
 
-  defp load_data(socket) do
-    jobs = load_recent_jobs()
+  defp load_data(socket, params) do
+    query =
+      from(j in "styx_jobs",
+        where: j.state in ["completed", "executing", "retryable", "discarded"]
+      )
+
+    total = Repo.aggregate(query, :count)
+    {page, page_size, offset} = log_page(params, total)
+    jobs = load_recent_jobs(query, page_size, offset)
     selected_job = load_selected_job(socket.assigns.selected_job_id)
 
-    assign(socket, loading: false, jobs: jobs, selected_job: selected_job)
+    assign(socket,
+      loading: false,
+      jobs: jobs,
+      selected_job: selected_job,
+      page: page,
+      page_size: page_size,
+      total: total,
+      error: false
+    )
+  rescue
+    error ->
+      Logger.warning("Jobs query failed (#{inspect(error.__struct__)})")
+      assign(socket, loading: false, jobs: [], selected_job: nil, total: 0, error: true)
+  end
+
+  defp job_path(job_id, page, size) do
+    params =
+      filter_query_params(%{
+        job_id: job_id,
+        page: if(page > 1, do: page),
+        page_size: if(size != page_size(), do: size)
+      })
+
+    ~p"/system/logs/jobs?#{params}"
   end
 
   defp load_selected_job(nil), do: nil
@@ -141,11 +183,11 @@ defmodule Backplane.Admin.LogsJobsLive do
 
   defp parse_job_id(_value), do: nil
 
-  defp load_recent_jobs do
-    from(j in "styx_jobs",
-      where: j.state in ["completed", "executing", "retryable", "discarded"],
-      order_by: [desc: j.attempted_at],
-      limit: ^@page_size,
+  defp load_recent_jobs(query, size, offset) do
+    from(j in query,
+      order_by: [desc: j.attempted_at, desc: j.id],
+      limit: ^size,
+      offset: ^offset,
       select: %{
         id: j.id,
         worker: j.worker,
@@ -158,8 +200,6 @@ defmodule Backplane.Admin.LogsJobsLive do
       }
     )
     |> Repo.all()
-  rescue
-    _ -> []
   end
 
   defp short_worker(worker) when is_binary(worker) do

@@ -16,6 +16,7 @@ defmodule Backplane.Admin.SkillConfigLive do
        current_path: "/skills/config",
        q: "",
        page: 1,
+       page_size: @page_size,
        selected: MapSet.new(),
        changes: %{},
        loading_tag_options: nil,
@@ -31,7 +32,16 @@ defmodule Backplane.Admin.SkillConfigLive do
     {:noreply, socket |> assign(q: q, page: 1) |> load()}
   end
 
-  def handle_event("page", %{"page" => page}, socket) when is_binary(page) do
+  def handle_event("page", %{"page_size" => value}, socket) do
+    current_size = socket.assigns.page_size
+
+    case page_size(value, current_size) do
+      ^current_size -> {:noreply, socket}
+      size -> {:noreply, socket |> assign(page: 1, page_size: size) |> load()}
+    end
+  end
+
+  def handle_event("page", %{"current" => page}, socket) when is_binary(page) do
     case Integer.parse(page) do
       {page, ""} when page > 0 and page <= socket.assigns.pages ->
         {:noreply, socket |> assign(:page, page) |> load()}
@@ -200,15 +210,25 @@ defmodule Backplane.Admin.SkillConfigLive do
   defp put_selection(changes, id, _saved, selected), do: Map.put(changes, id, selected)
 
   defp load(socket) do
+    %{page: page, page_size: page_size, q: query} = socket.assigns
+
     %{skills: skills, total: total} =
       Skills.paginated_list(
-        page: socket.assigns.page,
-        per_page: @page_size,
+        page: page,
+        per_page: page_size,
         include_invocation_policy: true,
-        q: socket.assigns.q,
+        q: query,
         include_disabled: true
       )
 
+    last_page = pages(total, page_size)
+
+    if page > last_page,
+      do: load(assign(socket, :page, last_page)),
+      else: assign_page(socket, skills, total, last_page)
+  end
+
+  defp assign_page(socket, skills, total, last_page) do
     loading_tags = LoadingTags.get()
 
     selected =
@@ -220,7 +240,8 @@ defmodule Backplane.Admin.SkillConfigLive do
       skills: skills,
       loading_tags: loading_tags,
       selected: selected,
-      pages: max(1, ceil(total / @page_size))
+      pages: last_page,
+      total: total
     )
   end
 
@@ -289,9 +310,6 @@ defmodule Backplane.Admin.SkillConfigLive do
           do: dgettext("admin", "All published skills are search-only."),
           else: dgettext("admin", "Loading tags: %{tags}", tags: Enum.join(@loading_tags, ", "))}
       </p>
-      <.form for={%{}} phx-change="filter" id="skill-config-filter">
-        <.dm_input name="q" type="search" label={dgettext("admin", "Search skills")} value={@q} phx-debounce="200" />
-      </.form>
       <div :if={is_nil(@loading_tags)} id="skill-config-selection-actions" class="flex flex-wrap items-center gap-3">
         <div :if={MapSet.size(@selected) > 0} class="flex flex-wrap items-center gap-2">
           <.dm_btn type="button" variant="outline" phx-click="set-selected-loading" phx-value-always="true">
@@ -306,7 +324,7 @@ defmodule Backplane.Admin.SkillConfigLive do
         </.dm_btn>
       </div>
       <div class="overflow-x-auto" role="region" aria-label={dgettext("admin", "Skill configuration table")} tabindex="0">
-        <.dm_table id="skill-config-table" data={@skills} class="w-full" compact hover>
+        <.admin_data_grid id="skill-config-table" data={@skills} class="w-full" compact hover pagination={false} keyword_field="q" filter_event="filter" filter_values={%{"q" => @q}}>
           <:col :if={is_nil(@loading_tags)} :let={skill} label={dgettext("admin", "Select")} header={selection_header(assigns)} class="w-px">
             <input
               type="checkbox"
@@ -337,10 +355,10 @@ defmodule Backplane.Admin.SkillConfigLive do
               {if always_return, do: dgettext("admin", "Always return"), else: dgettext("admin", "Search only")}
             </.dm_badge>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
         <p :if={@skills == []}>{dgettext("admin", "No skills found.")}</p>
       </div>
-      <.pagination id="skill-config-pagination" page={@page} pages={@pages} />
+      <.pagination id="skill-config-pagination" page={@page} page_size={@page_size} total={@total} />
 
       <.dm_modal
         :if={@loading_tag_options != nil}

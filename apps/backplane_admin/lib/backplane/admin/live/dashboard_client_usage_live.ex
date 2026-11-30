@@ -19,6 +19,7 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
        rpc_rows: [],
        tool_rows: [],
        idle_clients: [],
+       usage_snapshot: nil,
        range: "today"
      )}
   end
@@ -26,12 +27,20 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
   @impl true
   def handle_params(params, _uri, socket), do: {:noreply, load_usage(socket, params)}
 
+  @impl true
+  def handle_event("client_usage_grid", _params, socket), do: {:noreply, socket}
+
   defp load_usage(socket, params) do
     {range, time_range} = UsageTimeRange.parse(params["range"])
     clients = safe_call(&Clients.list_clients/0, []) |> Enum.sort_by(&String.downcase(&1.name))
 
     socket
-    |> assign(loading: false, range: range, clients: clients)
+    |> assign(
+      loading: false,
+      range: range,
+      clients: clients,
+      usage_snapshot: System.unique_integer([:positive])
+    )
     |> assign_tab_rows(socket.assigns.live_action, clients, time_range)
   end
 
@@ -56,11 +65,30 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
   end
 
   defp client_rows(clients, usage, key) do
-    for client <- clients,
-        entry <- usage |> Map.get(client.id, %{}) |> Map.get(key, []) do
-      Map.put(entry, :client, client)
-    end
+    rows =
+      for client <- clients,
+          entry <- usage |> Map.get(client.id, %{}) |> Map.get(key, []) do
+        entry
+        |> Map.put(:client_name, client.name)
+        |> Map.put(
+          :client_status,
+          if(client.active, do: nil, else: dgettext("common", "Inactive"))
+        )
+        |> format_grid_row(key)
+      end
+
+    Enum.with_index(rows, 1) |> Enum.map(fn {row, id} -> Map.put(row, :id, id) end)
   end
+
+  defp format_grid_row(row, :models),
+    do: Map.put(row, :input_tokens_label, format_input_tokens(row))
+
+  defp format_grid_row(row, :rpc_methods) do
+    label = dgettext("admin", "%{value} ms", value: format_number(row.avg_duration_ms))
+    Map.put(row, :avg_duration_label, label)
+  end
+
+  defp format_grid_row(row, :tools), do: row
 
   defp clients_without_usage(clients, usage, empty?) do
     Enum.filter(clients, fn client ->
@@ -103,15 +131,7 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
 
       <section :if={!@loading and @clients != [] and tab_action(@live_action) == :llm} id="client-llm-usage" class="space-y-3">
         <div :if={@llm_rows == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No LLM usage recorded in this range.")}</div>
-        <div :if={@llm_rows != []} class="overflow-x-auto">
-          <.dm_table id="client-llm-usage-table" data={@llm_rows} hover zebra>
-            <:col :let={row} label={dgettext("admin", "Client")}><.client_name client={row.client} /></:col>
-            <:col :let={row} label={dgettext("admin", "Model")}><code>{row.model}</code></:col>
-            <:col :let={row} label={dgettext("admin", "Requests")} class="tabular-nums">{format_number(row.requests)}</:col>
-            <:col :let={row} label={dgettext("admin", "Input Tokens")} class="tabular-nums">{format_input_tokens(row)}</:col>
-            <:col :let={row} label={dgettext("admin", "Output Tokens")} class="tabular-nums">{format_number(row.output_tokens)}</:col>
-          </.dm_table>
-        </div>
+        <.usage_grid :if={@llm_rows != []} id="client-llm-usage-table" snapshot={@usage_snapshot} rows={@llm_rows} kind={:models} />
         <.idle_clients clients={@idle_clients} kind="LLM" />
       </section>
 
@@ -119,24 +139,11 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
         <div :if={@tool_rows == [] and @rpc_rows == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No MCP usage recorded in this range.")}</div>
         <div :if={@tool_rows != []} class="space-y-2">
           <h2 class="font-semibold">{dgettext("admin", "Tool Calls")}</h2>
-          <div class="overflow-x-auto">
-            <.dm_table id="client-mcp-tools-table" data={@tool_rows} hover zebra>
-              <:col :let={row} label={dgettext("admin", "Client")}><.client_name client={row.client} /></:col>
-              <:col :let={row} label={dgettext("admin", "Tool")}><code>{row.tool}</code></:col>
-              <:col :let={row} label={dgettext("admin", "Calls")} class="tabular-nums">{format_number(row.requests)}</:col>
-            </.dm_table>
-          </div>
+          <.usage_grid id="client-mcp-tools-table" snapshot={@usage_snapshot} rows={@tool_rows} kind={:tools} />
         </div>
         <div :if={@rpc_rows != []} class="space-y-2">
           <h2 class="font-semibold">{dgettext("admin", "RPC Methods")}</h2>
-          <div class="overflow-x-auto">
-            <.dm_table id="client-mcp-rpc-table" data={@rpc_rows} hover zebra>
-              <:col :let={row} label={dgettext("admin", "Client")}><.client_name client={row.client} /></:col>
-              <:col :let={row} label={dgettext("admin", "Method")}><code>{row.method}</code></:col>
-              <:col :let={row} label={dgettext("admin", "Requests")} class="tabular-nums">{format_number(row.requests)}</:col>
-              <:col :let={row} label={dgettext("admin", "Avg Duration")} class="tabular-nums">{dgettext("admin", "%{value} ms", value: format_number(row.avg_duration_ms))}</:col>
-            </.dm_table>
-          </div>
+          <.usage_grid id="client-mcp-rpc-table" snapshot={@usage_snapshot} rows={@rpc_rows} kind={:rpc_methods} />
         </div>
         <.idle_clients clients={@idle_clients} kind="MCP" />
       </section>
@@ -144,13 +151,83 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
     """
   end
 
-  attr(:client, :map, required: true)
+  attr(:id, :string, required: true)
+  attr(:snapshot, :integer, required: true)
+  attr(:rows, :list, required: true)
+  attr(:kind, :atom, required: true)
 
-  defp client_name(assigns) do
+  defp usage_grid(assigns) do
     ~H"""
-    <span class="font-medium">{@client.name}</span>
-    <.dm_badge :if={!@client.active} variant="neutral" size="sm">{dgettext("common", "Inactive")}</.dm_badge>
+    <div id={@id} class="min-w-0">
+      <.dm_data_grid
+        id={"#{@id}-#{@snapshot}"}
+        columns={usage_columns(@kind)}
+        rows={@rows}
+        density="compact"
+        show_total
+        selectable={false}
+        row_actions={false}
+        event="client_usage_grid"
+        data-load-error={dgettext("errors", "Could not load the usage table. Reload the page to try again.")}
+      />
+    </div>
     """
+  end
+
+  defp usage_columns(kind) do
+    [text_column("client_name", dgettext("admin", "Client"), "client") | metric_columns(kind)]
+  end
+
+  defp metric_columns(:models) do
+    [
+      text_column("model", dgettext("admin", "Model"), "code"),
+      number_column("requests", dgettext("admin", "Requests")),
+      number_column("input_tokens", dgettext("admin", "Input Tokens"), "input_tokens"),
+      number_column("output_tokens", dgettext("admin", "Output Tokens"))
+    ]
+  end
+
+  defp metric_columns(:tools) do
+    [
+      text_column("tool", dgettext("admin", "Tool"), "code"),
+      number_column("requests", dgettext("admin", "Calls"))
+    ]
+  end
+
+  defp metric_columns(:rpc_methods) do
+    [
+      text_column("method", dgettext("admin", "Method"), "code"),
+      number_column("requests", dgettext("admin", "Requests")),
+      number_column("avg_duration_ms", dgettext("admin", "Avg Duration"), "duration")
+    ]
+  end
+
+  defp text_column(field, label, renderer) do
+    %{
+      id: field,
+      field: field,
+      label: label,
+      valueType: "text",
+      searchable: true,
+      filter: %{control: "text", operators: ["contains", "eq"]},
+      sort: %{},
+      renderer: renderer,
+      width: 200
+    }
+  end
+
+  defp number_column(field, label, renderer \\ "number") do
+    %{
+      id: field,
+      field: field,
+      label: label,
+      valueType: "number",
+      filter: %{control: "number", operators: ["eq", "range"]},
+      align: "right",
+      sort: %{},
+      renderer: renderer,
+      width: 150
+    }
   end
 
   attr(:clients, :list, required: true)

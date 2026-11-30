@@ -604,7 +604,7 @@ defmodule Backplane.Admin.PluginsLiveTest do
 
     assert has_element?(view, "#plugin-marketplace-form [role=status]", "27 selected")
     view |> marketplace_form(%{"versions" => %{first.plugin_id => first.id}}) |> render_change()
-    view |> element("#marketplace-pagination-next button") |> render_click()
+    view |> element("#marketplace-pagination button.pagination-next") |> render_click()
     refute has_element?(view, "#marketplace-enable-#{first.plugin_id}")
     assert has_element?(view, "#marketplace-enable-#{last.plugin_id}[checked]")
     # LiveView includes an unused-input marker for the untouched version selector.
@@ -624,7 +624,7 @@ defmodule Backplane.Admin.PluginsLiveTest do
     })
 
     assert has_element?(view, "#plugin-form-error")
-    view |> element("#marketplace-pagination-previous button") |> render_click()
+    view |> element("#marketplace-pagination button.pagination-prev") |> render_click()
     assert has_element?(view, "#plugin-form-error")
 
     assert has_element?(

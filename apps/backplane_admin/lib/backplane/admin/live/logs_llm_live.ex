@@ -1,9 +1,13 @@
 defmodule Backplane.Admin.LogsLlmLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.Pagination, only: [pagination: 1]
   import Backplane.Admin.LogsComponents
 
   alias Backplane.LLM.LogQuery
+  require Logger
+
+  @grid_fields ~w(model outcome request_id trace_id provider_id)
 
   @impl true
   def mount(_params, _session, socket) do
@@ -20,9 +24,9 @@ defmodule Backplane.Admin.LogsLlmLive do
        records: [],
        record: nil,
        filters: %{},
-       time_range: %{since: default_since(), until: default_until()},
-       cursor: nil,
-       next_cursor: nil,
+       page: 1,
+       page_size: page_size(),
+       total: 0,
        error: nil
      )}
   end
@@ -41,22 +45,12 @@ defmodule Backplane.Admin.LogsLlmLive do
     {:noreply, push_event(socket, "copy-to-clipboard", %{text: text})}
   end
 
-  def handle_event("load_more", _params, socket) do
-    filters = socket.assigns.filters
-    cursor = socket.assigns.next_cursor
+  def handle_event("grid_filter_logs", params, socket) do
+    {:noreply, patch_grid_filters(socket, params, @grid_fields)}
+  end
 
-    records =
-      LogQuery.list(filters, %{limit: page_size(), cursor: cursor})
-
-    last = List.last(records)
-    next_cursor = if last, do: {last.inserted_at, last.id}, else: nil
-
-    {:noreply,
-     assign(socket,
-       records: socket.assigns.records ++ records,
-       cursor: cursor,
-       next_cursor: next_cursor
-     )}
+  def handle_event("log-page", params, socket) do
+    {:noreply, patch_log_page(socket, params)}
   end
 
   @impl true
@@ -113,46 +107,34 @@ defmodule Backplane.Admin.LogsLlmLive do
   end
 
   def render(assigns) do
+    assigns = assign(assigns, :grid_fields, @grid_fields)
+
     ~H"""
     <div>
       <h1 class="mb-2 text-2xl font-bold">{@page_title}</h1>
       <p class="mb-4 text-sm text-on-surface-variant">{dgettext("admin", "Persisted LLM proxy access records.")}</p>
 
-      <.time_range_form
-        action={@current_path}
-        since={@time_range.since}
-        until={@time_range.until}
-        fields={[
-          %{name: "model", placeholder: dgettext("admin", "Model"), value: @filters[:model]},
-          %{name: "outcome", placeholder: dgettext("admin", "Outcome"), value: @filters[:outcome]},
-          %{name: "request_id", placeholder: dgettext("admin", "Request ID"), value: @filters[:request_id]},
-          %{name: "trace_id", placeholder: dgettext("admin", "Trace ID"), value: @filters[:trace_id]}
-        ]}
-      />
-
       <div :if={@loading}>
         <.loading_state />
       </div>
 
-      <div :if={!@loading and @records == []}>
-        <.empty_state title={empty_title(@category)} message={dgettext("admin", "Try widening the time range or clearing filters.")} />
-      </div>
+      <.error_state :if={@error} title={dgettext("admin", "Records unavailable")} message={@error} />
 
-      <div :if={!@loading and @records != []} id="llm-logs-table-scroll" class="min-w-0 w-full overflow-x-auto">
-        <.dm_table id="llm-logs-table" data={@records} hover zebra>
+      <div :if={!@loading and !@error} id="llm-logs-table-scroll" class="min-w-0 w-full overflow-x-auto">
+        <.admin_data_grid id="llm-logs-table" data={@records} pagination={false} filter_values={log_grid_filter_values(@filters, @grid_fields)} hover zebra>
           <:col :let={row} label={dgettext("admin", "Client")}>
             <.client_cell client={client_label(row)} source_ip={row.client_ip} id={"llm-log-client-#{row.id}"} />
           </:col>
           <:col :let={row} label={dgettext("admin", "Provider")}>{row.provider_name || "-"}</:col>
-          <:col :let={row} label={dgettext("admin", "Model")}>
-            <.link navigate={@current_path <> "/" <> row.id} class="font-mono text-xs text-primary underline">
+          <:col :let={row} label={dgettext("admin", "Model")} filter_field="model">
+            <.link data-grid-value={row.requested_model || ""} navigate={@current_path <> "/" <> row.id} class="font-mono text-xs text-primary underline">
               {model_label(row)}
             </.link>
           </:col>
           <:col :let={row} label={dgettext("admin", "Protocol")}>{protocol_label(row.api_surface)}</:col>
           <:col :let={row} label={dgettext("admin", "Operation")}>{operation_label(row.operation)}</:col>
           <:col :let={row} label={dgettext("admin", "Usage observation")}>{usage_observation(row)}</:col>
-          <:col :let={row} label={dgettext("admin", "Outcome")}>
+          <:col :let={row} label={dgettext("admin", "Outcome")} filter_field="outcome">
             <.dm_badge variant={outcome_badge_variant(row.outcome)} size="sm">{row.outcome}</.dm_badge>
           </:col>
           <:col :let={row} label={dgettext("common", "Status")}>{row.status || "-"}</:col>
@@ -162,15 +144,16 @@ defmodule Backplane.Admin.LogsLlmLive do
           <:col :let={row} label={dgettext("admin", "Input Tokens")}>{format_token_count(row.input_tokens)}</:col>
           <:col :let={row} label={dgettext("admin", "Cached Tokens")}>{format_token_count(row.cached_tokens)}</:col>
           <:col :let={row} label={dgettext("admin", "Output Tokens")}>{format_token_count(row.output_tokens)}</:col>
-          <:col :let={row} label={dgettext("admin", "Recorded")}>
-            <.local_time datetime={row.inserted_at} format="short" />
+          <:col :let={row} label={dgettext("admin", "Recorded")} filter_label={dgettext("admin", "Time range (UTC)")} filter_field="time_range" value_type="timestamp" filter_operators={["range"]}>
+            <span data-grid-value={grid_timestamp(row.inserted_at)}><.local_time id={"llm-log-time-#{row.id}"} datetime={row.inserted_at} format="short" /></span>
           </:col>
-        </.dm_table>
+          <:col :let={row} label={dgettext("admin", "Request ID")} filter_field="request_id" hidden class="hidden" label_class="hidden">{row.request_id}</:col>
+          <:col :let={row} label={dgettext("admin", "Trace ID")} filter_field="trace_id" hidden class="hidden" label_class="hidden">{row.trace_id}</:col>
+          <:col :let={row} label={dgettext("admin", "Provider ID")} filter_field="provider_id" hidden class="hidden" label_class="hidden">{row.provider_id}</:col>
+        </.admin_data_grid>
       </div>
 
-      <div :if={@next_cursor} class="mt-4">
-        <.dm_btn phx-click="load_more" size="sm">{dgettext("common", "Load more")}</.dm_btn>
-      </div>
+      <.pagination :if={!@error} id="llm-logs-pagination" page={@page} page_size={@page_size} total={@total} event="log-page" />
     </div>
     """
   end
@@ -194,38 +177,33 @@ defmodule Backplane.Admin.LogsLlmLive do
 
   defp log_section(:llm), do: {~p"/system/logs/llm", dgettext("navigation", "LLM Logs")}
 
-  defp empty_title(:llm), do: dgettext("admin", "No LLM logs found")
-  defp empty_title(_), do: dgettext("admin", "No logs found")
-
   defp load_index(socket, params) do
     filters = params |> parse_llm_filters() |> Map.put(:category, socket.assigns.category)
-    time_range = parse_time_range(params)
-    cursor = parse_cursor(params["cursor"])
-
-    records =
-      LogQuery.list(filters, %{limit: page_size(), cursor: cursor})
-
-    last = List.last(records)
-    next_cursor = if length(records) == page_size() and last, do: {last.inserted_at, last.id}
+    total = LogQuery.count(filters)
+    {page, page_size, offset} = log_page(params, total)
+    records = LogQuery.list(filters, %{limit: page_size, offset: offset})
 
     {:noreply,
      assign(socket,
        loading: false,
        records: records,
        filters: filters,
-       time_range: time_range,
-       cursor: cursor,
-       next_cursor: next_cursor,
+       page: page,
+       page_size: page_size,
+       total: total,
        error: nil,
        record: nil
      )}
   rescue
     error ->
+      Logger.warning("LLM logs query failed (#{inspect(error.__struct__)})")
+
       {:noreply,
        assign(socket,
          loading: false,
          records: [],
-         error: Exception.message(error)
+         total: 0,
+         error: dgettext("errors", "Could not load logs.")
        )}
   end
 

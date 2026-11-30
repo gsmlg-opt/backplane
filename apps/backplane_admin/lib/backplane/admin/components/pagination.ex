@@ -1,76 +1,73 @@
 defmodule Backplane.Admin.Components.Pagination do
-  @moduledoc "Shared numbered navigation for admin lists with a known page count."
+  @moduledoc "Duskmoon pagination for admin lists paged by LiveView."
 
   use Backplane.Admin, :html
 
+  alias Phoenix.LiveView.JS
+
+  @page_sizes [10, 20, 25, 50, 100]
+
   attr(:id, :string, required: true)
   attr(:page, :integer, required: true)
-  attr(:pages, :integer, required: true)
+  attr(:page_size, :integer, required: true)
+  attr(:total, :integer, required: true)
   attr(:target, :any, default: nil)
   attr(:event, :string, default: "page")
 
   def pagination(assigns) do
+    first = if assigns.total > 0, do: (assigns.page - 1) * assigns.page_size + 1, else: 0
+    last = min(assigns.page * assigns.page_size, assigns.total)
+    assigns = assign(assigns, first: first, last: last, page_sizes: @page_sizes)
+
     ~H"""
-    <nav :if={@pages > 1} id={@id} aria-label={dgettext("common", "Pagination")}>
-      <ul class="pagination pagination-responsive">
-        <li id={"#{@id}-previous"}>
-          <button
-            type="button"
-            class="pagination-prev"
-            disabled={@page == 1}
-            phx-click={@event}
-            phx-target={@target}
-            phx-value-page={@page - 1}
-          >
-            {dgettext("common", "Previous")}
-          </button>
-        </li>
-        <li
-          :for={page <- page_range(@page, @pages)}
-          id={if page != :gap, do: "#{@id}-page-#{page}"}
-          aria-hidden={if page == :gap, do: "true"}
-        >
-          <span :if={page == :gap} class="pagination-ellipsis"></span>
-          <button
-            :if={page != :gap}
-            type="button"
-            class="pagination-item"
-            aria-current={if page == @page, do: "page"}
-            aria-label={dgettext("common", "Page %{page}", page: page)}
-            phx-click={@event}
-            phx-target={@target}
-            phx-value-page={page}
-          >
-            {page}
-          </button>
-        </li>
-        <li id={"#{@id}-next"}>
-          <button
-            type="button"
-            class="pagination-next"
-            disabled={@page == @pages}
-            phx-click={@event}
-            phx-target={@target}
-            phx-value-page={@page + 1}
-          >
-            {dgettext("common", "Next")}
-          </button>
-        </li>
-      </ul>
-    </nav>
+    <div class="min-w-0" data-admin-pagination-slot>
+      <.dm_pagination
+        id={@id}
+        page_num={@page}
+        page_size={@page_size}
+        total={@total}
+        show_size_changer
+        page_size_options={@page_sizes}
+        show_page_jumper
+        phx-target={@target}
+        update_event={if @target, do: JS.push(@event, target: @target), else: @event}
+        page_size_event={@event}
+        page_size_label={dgettext("common", "Page size")}
+        jump_to_page_label={dgettext("common", "Jump to page")}
+        pagination_label={dgettext("common", "Pagination")}
+        prev_page_label={dgettext("common", "Previous page")}
+        next_page_label={dgettext("common", "Next page")}
+        page_button_label={dgettext("common", "Page %{page}", page: "{page}")}
+        el_size="sm"
+        class="admin-pagination justify-center flex-wrap [&>ul]:flex-wrap [&>ul]:justify-center"
+      >
+        <output id={@id <> "-range"} class="whitespace-nowrap text-sm tabular-nums text-on-surface-variant">
+          {"#{@first}–#{@last}/#{@total}"}
+        </output>
+      </.dm_pagination>
+    </div>
     """
   end
 
-  defp page_range(_page, pages) when pages <= 7, do: 1..pages
+  def pages(total, size), do: max(1, div(total + size - 1, size))
 
-  defp page_range(page, pages) do
-    first = max(2, page - 2)
-    last = min(pages - 1, page + 2)
-
-    [1] ++ gap(2, first - 1) ++ Enum.to_list(first..last) ++ gap(last + 1, pages - 1) ++ [pages]
+  def page(value, total, size, default \\ 1) do
+    value |> integer(default) |> max(1) |> min(pages(total, size))
   end
 
-  defp gap(first, last) when first > last, do: []
-  defp gap(page, page), do: [page]
-  defp gap(_first, _last), do: [:gap]
+  def page_size(value, default) do
+    size = integer(value, default)
+    if size in @page_sizes, do: size, else: default
+  end
+
+  defp integer(value, _default) when is_integer(value), do: value
+
+  defp integer(value, default) when is_binary(value) and byte_size(value) <= 19 do
+    case Integer.parse(value) do
+      {number, ""} -> number
+      _ -> default
+    end
+  end
+
+  defp integer(_, default), do: default
 end

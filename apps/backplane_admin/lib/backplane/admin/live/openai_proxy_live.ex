@@ -376,7 +376,7 @@ defmodule Backplane.Admin.OpenAIProxyLive do
           {dgettext("admin", "No routes configured for this API. Click Add to select a provider. Models can be supplied by clients.")}
         </p>
         <div :if={@services != []} class="overflow-x-auto">
-          <.dm_table style="min-width: 42rem" id="openai-services-table" data={@services} hover zebra>
+          <.admin_data_grid style="min-width: 42rem" id="openai-services-table" data={@services} hover zebra>
             <:col :let={service} label={dgettext("admin", "Provider")}>
               <div class="break-all font-medium">{service.provider.name}</div>
               <div class="break-all text-xs text-on-surface-variant">{dgettext("admin", "Credential: %{name}", name: service.provider.credential)}</div>
@@ -460,7 +460,7 @@ defmodule Backplane.Admin.OpenAIProxyLive do
                 </.dm_tooltip>
               </div>
             </:col>
-          </.dm_table>
+          </.admin_data_grid>
         </div>
       </.dm_card>
 
@@ -529,11 +529,11 @@ defmodule Backplane.Admin.OpenAIProxyLive do
         <:title>{dgettext("admin", "Existing embedding connections")}</:title>
         <p class="mb-3 text-sm text-on-surface-variant">{dgettext("admin", "These existing connections retain their model and Host Agent routing.")}</p>
         <div class="overflow-x-auto">
-          <.dm_table id="legacy-embedding-models-table" data={@legacy_providers}>
+          <.admin_data_grid id="legacy-embedding-models-table" data={@legacy_providers}>
             <:col :let={provider} label={dgettext("admin", "Provider")}><span class="break-all">{provider.name}</span></:col>
             <:col :let={provider} label={dgettext("admin", "Models")}><code :for={model <- provider.models} class="block break-all text-xs">{provider.name}/{model.model}</code></:col>
             <:col :let={provider} label={dgettext("common", "Status")}>{if provider.enabled, do: dgettext("admin", "Enabled"), else: dgettext("admin", "Disabled")}</:col>
-          </.dm_table>
+          </.admin_data_grid>
         </div>
       </.dm_card>
     </div>

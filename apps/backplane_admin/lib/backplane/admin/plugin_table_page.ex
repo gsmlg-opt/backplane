@@ -1,22 +1,27 @@
 defmodule Backplane.Admin.PluginTablePage do
   @moduledoc false
 
+  alias Backplane.Admin.Components.Pagination
+
   @page_size 25
 
-  def page(items, requested) do
-    pages = max(1, ceil(length(items) / @page_size))
-    page = requested |> number() |> max(1) |> min(pages)
-    %{rows: Enum.slice(items, (page - 1) * @page_size, @page_size), page: page, pages: pages}
+  def page(items, request \\ %{}) do
+    size = size(request)
+    total = length(items)
+    page = Pagination.page(request[:page], total, size)
+
+    %{rows: Enum.slice(items, (page - 1) * size, size), page: page, page_size: size, total: total}
   end
 
-  defp number(n) when is_integer(n), do: n
-
-  defp number(s) when is_binary(s) do
-    case Integer.parse(s) do
-      {n, ""} -> n
-      _ -> 1
-    end
+  def request(current, %{"page_size" => value}) do
+    current_size = size(current)
+    page_size = Pagination.page_size(value, current_size)
+    page = if page_size == current_size, do: Map.get(current, :page, 1), else: 1
+    %{page: page, page_size: page_size}
   end
 
-  defp number(_), do: 1
+  def request(current, %{"current" => page}), do: %{page: page, page_size: size(current)}
+  def request(current, _params), do: Map.take(current, [:page, :page_size])
+
+  defp size(request), do: Map.get(request, :page_size, @page_size)
 end

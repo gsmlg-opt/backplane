@@ -1610,7 +1610,7 @@ defmodule Backplane.Admin.SettingsLive do
               {dgettext("admin", "No credentials stored yet. Click \"Add Credential\" to create one.")}
             </div>
             <div :if={@credentials != []}>
-              <.dm_table id="credentials-table" data={@credentials} hover zebra>
+              <.admin_data_grid id="credentials-table" data={@credentials} hover zebra>
                 <:col :let={cred} label={dgettext("common", "Name")}>
                   <code>{cred.name}</code>
                 </:col>
@@ -1672,7 +1672,7 @@ defmodule Backplane.Admin.SettingsLive do
                     </.dm_tooltip>
                   </div>
                 </:col>
-              </.dm_table>
+              </.admin_data_grid>
             </div>
           </.dm_card>
 

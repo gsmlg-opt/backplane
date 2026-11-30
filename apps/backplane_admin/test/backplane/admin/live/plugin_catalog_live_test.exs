@@ -16,8 +16,8 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     first = hd(plugins)
     last = List.last(plugins)
     header = "#catalog-select-all"
-    next = "#catalog-pagination-next button"
-    previous = "#catalog-pagination-previous button"
+    next = "#catalog-pagination button.pagination-next"
+    previous = "#catalog-pagination button.pagination-prev"
     {:ok, view, _} = live(conn, "/plugins")
     refute has_element?(view, "#catalog-enable")
     refute has_element?(view, "#catalog-disable")
@@ -63,6 +63,46 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     assert Enum.map(Enum.reject(Plugins.list_plugins(), & &1.enabled), & &1.id) == [last]
   end
 
+  test "Catalog changes page size and jumps using the full row count", %{conn: conn} do
+    plugins =
+      for n <- 101..127 do
+        {:ok, release} = Plugins.import_files(%{"plugin.json" => manifest("plugin-#{n}")})
+        release.plugin_id
+      end
+
+    first = hd(plugins)
+    last = List.last(plugins)
+    table = "#plugin-catalog tbody tr"
+    pager = "#catalog-pagination"
+    {:ok, view, _} = live(conn, "/plugins")
+
+    assert dom_count(view, table) == 25
+    assert has_element?(view, pager <> "-range", "1–25/27")
+    assert has_element?(view, pager <> " select option[value='25'][selected]")
+    view |> element("#catalog-select-#{first}") |> render_click()
+    view |> form(pager <> "-size", %{"page_size" => "10"}) |> render_change()
+
+    assert dom_count(view, table) == 10
+    assert has_element?(view, pager <> "-range", "1–10/27")
+    assert has_element?(view, pager <> " input[name=current][max='3']")
+    assert has_element?(view, "#catalog-select-#{first}[checked]")
+    view |> form(pager <> "-jumper", %{"current" => "3"}) |> render_submit()
+
+    assert has_element?(view, pager <> " [aria-current=page]", "3")
+    assert has_element?(view, pager <> "-range", "21–27/27")
+    assert dom_count(view, table) == 7
+    assert has_element?(view, table, "plugin-127")
+    refute has_element?(view, table, "plugin-101")
+    view |> element("#catalog-select-#{last}") |> render_click()
+    view |> form(pager <> "-size", %{"page_size" => "20"}) |> render_change()
+
+    assert has_element?(view, pager <> " [aria-current=page]", "1")
+    assert has_element?(view, pager <> "-range", "1–20/27")
+    assert dom_count(view, table) == 20
+    assert has_element?(view, "#catalog-select-#{first}[checked]")
+    assert has_element?(view, "[role=status]", "2 selected")
+  end
+
   test "Craft and Upstreams page through the local plugins and the configured sources", %{
     conn: conn
   } do
@@ -80,7 +120,7 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
       {:ok, view, _} = live(conn, route)
       assert dom_count(view, table <> " tbody tr") == 25
       refute has_element?(view, table, final_item)
-      view |> element(pager <> "-next button") |> render_click()
+      view |> element(pager <> " button.pagination-next") |> render_click()
       assert dom_count(view, table <> " tbody tr") == 1
       assert has_element?(view, table, final_item)
     end
@@ -113,11 +153,11 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     refute has_element?(view, "#plugin-release-#{first.id}")
     report_table = "#plugin-component-reports-#{latest.id}"
     assert dom_count(view, report_table <> " tbody tr") == 25
-    view |> element("#reports-#{latest.id}-pagination-next button") |> render_click()
+    view |> element("#reports-#{latest.id}-pagination button.pagination-next") |> render_click()
     assert dom_count(view, report_table <> " tbody tr") == 1
     assert has_element?(view, report_table, "agent:126")
     assert has_element?(view, "#releases-pagination [aria-current=page]", "1")
-    view |> element("#releases-pagination-next button") |> render_click()
+    view |> element("#releases-pagination button.pagination-next") |> render_click()
     assert dom_count(view, "[id^='plugin-release-']") == 1
     assert has_element?(view, "#plugin-release-#{first.id}")
     refute has_element?(view, "#plugin-release-#{latest.id}")

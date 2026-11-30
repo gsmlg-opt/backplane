@@ -302,7 +302,7 @@ defmodule Backplane.Admin.CodexCatalogLive do
       <.dm_card variant="bordered">
         <:title>{dgettext("admin", "Saved Codex models")}</:title>
         <div class="overflow-x-auto">
-          <.dm_table id="codex-catalog-table" data={@entries} hover zebra>
+          <.admin_data_grid id="codex-catalog-table" data={@entries} hover zebra>
             <:col :let={entry} label={dgettext("admin", "Model")}>
               <div class="min-w-40 font-medium">{entry.public_model_id}</div>
               <div class="text-xs text-on-surface-variant">{entry.display_name || dgettext("admin", "No display name")}</div>
@@ -330,7 +330,7 @@ defmodule Backplane.Admin.CodexCatalogLive do
                 </.dm_btn>
               </.dm_tooltip>
             </:col>
-          </.dm_table>
+          </.admin_data_grid>
         </div>
         <p :if={@entries == []} class="py-6 text-sm text-on-surface-variant">
           {dgettext("admin", "No saved Codex models. Select a Codex provider above and import its models.")}

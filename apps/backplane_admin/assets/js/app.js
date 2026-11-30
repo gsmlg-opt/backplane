@@ -4,6 +4,7 @@ import {LiveSocket} from "phoenix_live_view"
 import * as DuskmoonHooks from "duskmoon_phoenix/hooks"
 import {AdminSidebarSession, SessionLeftMenu} from "./hooks/sidebar_session.js"
 import {OpenAIServiceModal} from "./hooks/openai_service_modal.js"
+import {AdminPaginationDock} from "./hooks/admin_pagination_dock.js"
 
 import "@duskmoon-dev/el-alert/register"
 
@@ -29,6 +30,59 @@ function syncSelectionCheckbox() {
 const SkillConfigSelection = {
   mounted: syncSelectionCheckbox,
   updated: syncSelectionCheckbox
+}
+
+const adminDataGrids = new Set()
+
+const AdminDataGrid = {
+  async mounted() {
+    try {
+      const {mountAdminDataGrid} = await import("./hooks/admin_data_grid.js")
+      if (this.gridRemoved || !this.el.isConnected) return
+      this.adminGrid = mountAdminDataGrid(this.el, filters =>
+        this.pushEventTo(this.el, this.el.dataset.filterEvent, filters))
+      adminDataGrids.add(this.adminGrid)
+    } catch (error) {
+      console.error("Could not enhance the admin data grid", error)
+    }
+  },
+
+  destroyed() {
+    this.gridRemoved = true
+    if (!this.adminGrid) return
+    adminDataGrids.delete(this.adminGrid)
+    this.adminGrid.destroy()
+  }
+}
+
+const DuskmoonDataGrid = {
+  async mounted() {
+    try {
+      const {ClientUsageGrid} = await import("./hooks/admin_data_grid.js")
+      this.loadedGridHook = ClientUsageGrid
+      this.mountLoadedGrid()
+    } catch (error) {
+      if (!this.gridRemoved) {
+        const mount = this.el.querySelector("[data-dm-grid-mount]")
+        mount.textContent = this.el.dataset.loadError
+        mount.setAttribute("role", "alert")
+      }
+      console.error("Could not load the client usage grid", error)
+    }
+  },
+
+  mountLoadedGrid() {
+    if (!this.loadedGridHook || this.gridOffline || this.gridRemoved) return
+    Object.assign(this, this.loadedGridHook)
+    this.mounted()
+  },
+
+  disconnected() { this.gridOffline = true },
+  reconnected() {
+    this.gridOffline = false
+    this.mountLoadedGrid()
+  },
+  destroyed() { this.gridRemoved = true }
 }
 
 function isEditableReplayTarget(target) {
@@ -288,7 +342,31 @@ const ThemeSegmentControl = {
 let csrfToken = document.querySelector("meta[name='csrf-token']")?.getAttribute("content")
 let liveSocket = new LiveSocket("/live", Socket, {
   params: {_csrf_token: csrfToken},
-  hooks: {...DuskmoonHooks, DuskmoonLeftMenu: SessionLeftMenu, AdminSidebarSession, ReplayKeyboard, ThemeSegmentControl, OpenAIServiceModal, SkillBrowseScroll, SkillConfigSelection}
+  dom: {
+    onPatchStart(container) {
+      for (const grid of adminDataGrids) {
+        if (container.contains(grid.el)) grid.restore()
+      }
+    },
+    onPatchEnd(container) {
+      for (const grid of adminDataGrids) {
+        if (container.contains(grid.el)) grid.render()
+      }
+    }
+  },
+  hooks: {
+    ...DuskmoonHooks,
+    DuskmoonLeftMenu: SessionLeftMenu,
+    AdminSidebarSession,
+    AdminPaginationDock,
+    ReplayKeyboard,
+    ThemeSegmentControl,
+    OpenAIServiceModal,
+    SkillBrowseScroll,
+    SkillConfigSelection,
+    AdminDataGrid,
+    DuskmoonDataGrid
+  }
 })
 
 liveSocket.connect()

@@ -18,11 +18,14 @@ defmodule Backplane.MCP.LogQuery do
           optional(:trace_id) => binary(),
           optional(:request_id) => binary(),
           optional(:era) => binary(),
-          optional(:auth_kind) => binary()
+          optional(:auth_kind) => binary(),
+          optional(:tool_name) => binary(),
+          optional(:upstream_name) => binary()
         }
 
   @type list_opts :: %{
           optional(:limit) => pos_integer(),
+          optional(:offset) => non_neg_integer(),
           optional(:cursor) => {DateTime.t(), binary()}
         }
 
@@ -34,19 +37,25 @@ defmodule Backplane.MCP.LogQuery do
           by_outcome: %{binary() => non_neg_integer()}
         }
 
-  @doc "Lists access records using keyset pagination on `(inserted_at, id)`."
+  @doc "Lists access records ordered by `(inserted_at, id)` with an optional cursor or offset."
   @spec list(filters(), list_opts()) :: [ProxyRequest.t()]
   def list(filters \\ %{}, opts \\ %{}) do
     limit = Map.get(opts, :limit, 50)
+    offset = Map.get(opts, :offset, 0)
     cursor = Map.get(opts, :cursor)
 
     filters
     |> base_query()
     |> apply_cursor(cursor)
     |> order_by([r], desc: r.inserted_at, desc: r.id)
+    |> offset(^offset)
     |> limit(^limit)
     |> Repo.all()
   end
+
+  @doc "Counts all persisted requests matching the same filters as the list."
+  @spec count(filters()) :: non_neg_integer()
+  def count(filters), do: filters |> base_query() |> Repo.aggregate(:count)
 
   @doc "Gets a single access record by primary key."
   @spec get(binary()) :: ProxyRequest.t() | nil
@@ -109,15 +118,9 @@ defmodule Backplane.MCP.LogQuery do
   @doc "Lists child tool-call records with optional filters and keyset pagination."
   @spec list_tool_calls(map(), list_opts()) :: [ToolCall.t()]
   def list_tool_calls(filters \\ %{}, opts \\ %{}) do
-    limit = Map.get(opts, :limit, 50)
-    cursor = Map.get(opts, :cursor)
-
     filters
     |> tool_call_base_query()
-    |> apply_tool_call_cursor(cursor)
-    |> order_by([t], desc: t.inserted_at, desc: t.id)
-    |> limit(^limit)
-    |> Repo.all()
+    |> list_tool_call_rows(opts)
   end
 
   @doc "Lists tool-call child records for an MCP root request ID."
@@ -130,6 +133,22 @@ defmodule Backplane.MCP.LogQuery do
   @spec list_tool_calls_for_trace(String.t(), list_opts()) :: [ToolCall.t()]
   def list_tool_calls_for_trace(trace_id, opts \\ %{}) do
     list_tool_calls(%{trace_id: trace_id}, opts)
+  end
+
+  @doc "Lists tool calls linked to the request or its trace, with each call returned once."
+  @spec list_related_tool_calls(ProxyRequest.t(), map(), list_opts()) :: [ToolCall.t()]
+  def list_related_tool_calls(request, filters, opts) do
+    request
+    |> related_tool_calls_query(filters)
+    |> list_tool_call_rows(opts)
+  end
+
+  @doc "Counts all calls linked to the request or its trace that match the filters."
+  @spec count_related_tool_calls(ProxyRequest.t(), map()) :: non_neg_integer()
+  def count_related_tool_calls(request, filters) do
+    request
+    |> related_tool_calls_query(filters)
+    |> Repo.aggregate(:count)
   end
 
   @doc "Aggregates MCP root request usage with optional filters."
@@ -235,7 +254,7 @@ defmodule Backplane.MCP.LogQuery do
   end
 
   defp base_query(filters) do
-    from(r in ProxyRequest)
+    from(r in ProxyRequest, as: :request)
     |> maybe_filter_client(filters[:client_id])
     |> maybe_filter_operation(filters[:operation])
     |> maybe_filter_rpc_method(filters[:rpc_method])
@@ -246,6 +265,7 @@ defmodule Backplane.MCP.LogQuery do
     |> maybe_filter_request(filters[:request_id])
     |> maybe_filter_era(filters[:era])
     |> maybe_filter_auth_kind(filters[:auth_kind])
+    |> maybe_filter_tool_labels(filters[:tool_name], filters[:upstream_name])
   end
 
   defp apply_cursor(query, nil), do: query
@@ -288,6 +308,27 @@ defmodule Backplane.MCP.LogQuery do
   defp maybe_filter_auth_kind(query, nil), do: query
   defp maybe_filter_auth_kind(query, kind), do: where(query, [r], r.auth_kind == ^kind)
 
+  defp maybe_filter_tool_labels(query, nil, nil), do: query
+
+  defp maybe_filter_tool_labels(query, name, provider) do
+    child_query =
+      from(t in ToolCall, where: t.mcp_request_id == parent_as(:request).event_id)
+      |> maybe_filter_tool_name(name)
+      |> maybe_filter_provider_label(provider)
+
+    where(query, exists(subquery(child_query)))
+  end
+
+  defp maybe_filter_provider_label(query, nil), do: query
+
+  defp maybe_filter_provider_label(query, provider) do
+    where(
+      query,
+      [t],
+      fragment("COALESCE(NULLIF(?, ''), ?)", t.upstream_name, t.tool_namespace) == ^provider
+    )
+  end
+
   defp tool_call_base_query(filters) do
     from(t in ToolCall)
     |> maybe_filter_tool_request(filters[:mcp_request_id])
@@ -297,6 +338,27 @@ defmodule Backplane.MCP.LogQuery do
     |> maybe_filter_tool_since(filters[:since])
     |> maybe_filter_tool_until(filters[:until])
     |> maybe_filter_tool_outcome(filters[:outcome])
+  end
+
+  defp related_tool_calls_query(%ProxyRequest{event_id: event_id, trace_id: trace_id}, filters) do
+    linked = dynamic([t], t.mcp_request_id == ^event_id)
+    linked = if trace_id, do: dynamic([t], ^linked or t.trace_id == ^trace_id), else: linked
+
+    ToolCall
+    |> where(^linked)
+    |> maybe_filter_tool_name(filters[:tool_name])
+  end
+
+  defp list_tool_call_rows(query, opts) do
+    limit = Map.get(opts, :limit, 50)
+    offset = Map.get(opts, :offset, 0)
+
+    query
+    |> apply_tool_call_cursor(Map.get(opts, :cursor))
+    |> order_by([t], desc: t.inserted_at, desc: t.id)
+    |> offset(^offset)
+    |> limit(^limit)
+    |> Repo.all()
   end
 
   defp apply_tool_call_cursor(query, nil), do: query

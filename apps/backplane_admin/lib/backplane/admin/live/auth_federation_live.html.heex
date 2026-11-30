@@ -16,7 +16,7 @@
     {dgettext("admin", "No sign-in providers configured. Add GitHub, Google, or Apple to enable sign-in.")}
   </p>
   <div :if={@providers != []} class="overflow-x-auto">
-    <.dm_table id="sign-in-providers" data={@providers} hover zebra>
+    <.admin_data_grid id="sign-in-providers" data={@providers} hover zebra>
       <:col :let={provider} label={dgettext("admin", "Provider")}>
         {provider.name}
       </:col>
@@ -63,7 +63,7 @@
           </.dm_tooltip>
         </div>
       </:col>
-    </.dm_table>
+    </.admin_data_grid>
   </div>
 
   <.dm_modal

@@ -8,42 +8,28 @@
   </header>
 
   <section :if={@live_action == :issues} class="space-y-4">
-    <form id="diagnostics-filters" phx-submit="filter" class="flex flex-wrap items-end gap-3">
-      <.dm_select id="diagnostics-status-filter" name="status" label="Status" value={@filters["status"] || ""} options={[
-        {"", "Any status"}, {"open", "Open"}, {"triaged", "Triaged"}, {"fixing", "Fixing"}, {"observing", "Observing"}, {"resolved", "Resolved"}, {"reopened", "Reopened"}
-      ]} />
-      <.dm_select id="diagnostics-severity-filter" name="severity" label="Severity" value={@filters["severity"] || ""} options={[
-        {"", "Any severity"}, {"critical", "Critical"}, {"high", "High"}, {"medium", "Medium"}, {"low", "Low"}
-      ]} />
-      <.dm_btn type="submit" variant="outline">Apply filters</.dm_btn>
-    </form>
-
-    <%= case @result do %>
-      <% {:ok, %{"issues" => [], "cursor" => _}} -> %>
-        <p id="diagnostics-empty" class="text-sm text-on-surface-variant">
-          {if map_size(@filters) == 0, do: "No issues have been recorded.", else: "No issues match these filters."}
-        </p>
-      <% {:ok, %{"issues" => issues, "cursor" => cursor}} -> %>
-        <div class="overflow-x-auto">
-          <.dm_table id="diagnostics-issues" data={issues} hover zebra>
-            <:col :let={issue} label="Issue">#{issue["id"]}</:col>
-            <:col :let={issue} label="Category">{state_label(issue["category"])}</:col>
-            <:col :let={issue} label="Severity">{state_label(issue["severity"])}</:col>
-            <:col :let={issue} label="Status">{state_label(issue["status"])}</:col>
-            <:col :let={issue} label="Occurrences">{issue["occurrence_count"]}</:col>
-            <:col :let={issue} label="Actions">
-              <.dm_tooltip :let={attrs} content="Open issue" position="bottom">
-                <.dm_btn {attrs} id={"open-diagnostic-issue-#{issue["id"]}"} navigate={~p"/system/diagnostics/issues/#{issue["id"]}"} size="xs" shape="circle" variant="outline" aria-label={"Open diagnostic issue #{issue["id"]}"}>
-                  <.dm_mdi name="open-in-new" class="h-4 w-4" />
-                </.dm_btn>
-              </.dm_tooltip>
-            </:col>
-          </.dm_table>
-        </div>
-        <.dm_btn :if={cursor} patch={~p"/system/diagnostics?#{Map.put(@filters, "cursor", cursor)}"} variant="outline">Next page</.dm_btn>
-      <% {:error, _} -> %>
-        <p role="alert">This results page is unavailable. Apply the filters again.</p>
-    <% end %>
+    <p :if={@issues == []} id="diagnostics-empty" class="text-sm text-on-surface-variant">
+      {if map_size(@filters) == 0, do: "No issues have been recorded.", else: "No issues match these filters."}
+    </p>
+    <div class="overflow-x-auto">
+      <.admin_data_grid id="diagnostics-issues" data={@issues} pagination={false} filter_event="filter" filter_values={@filters} hover zebra>
+        <:col :let={issue} label="Issue">#{issue["id"]}</:col>
+        <:col :let={issue} label="Category">{state_label(issue["category"])}</:col>
+        <:col :let={issue} label="Severity" filter_field="severity"
+          filter_options={for value <- ~w(critical high medium low), do: %{value: value, label: state_label(value)}}>{state_label(issue["severity"])}</:col>
+        <:col :let={issue} label="Status" filter_field="status"
+          filter_options={for value <- ~w(open triaged fixing observing resolved reopened), do: %{value: value, label: state_label(value)}}>{state_label(issue["status"])}</:col>
+        <:col :let={issue} label="Occurrences">{issue["occurrence_count"]}</:col>
+        <:col :let={issue} label="Actions">
+          <.dm_tooltip :let={attrs} content="Open issue" position="bottom">
+            <.dm_btn {attrs} id={"open-diagnostic-issue-#{issue["id"]}"} navigate={~p"/system/diagnostics/issues/#{issue["id"]}"} size="xs" shape="circle" variant="outline" aria-label={"Open diagnostic issue #{issue["id"]}"}>
+              <.dm_mdi name="open-in-new" class="h-4 w-4" />
+            </.dm_btn>
+          </.dm_tooltip>
+        </:col>
+      </.admin_data_grid>
+    </div>
+    <.pagination id="diagnostics-pagination" page={@page} page_size={@page_size} total={@total} event="issues-page" />
   </section>
 
   <section :if={@live_action == :issue} class="space-y-6">

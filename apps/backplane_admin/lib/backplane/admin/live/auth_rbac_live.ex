@@ -328,7 +328,7 @@ defmodule Backplane.Admin.AuthRbacLive do
       </header>
 
       <div :if={@live_action == :users} class="overflow-x-auto">
-        <.dm_table id="auth-user-table" data={@users} hover zebra>
+        <.admin_data_grid id="auth-user-table" data={@users} hover zebra>
           <:caption :if={@users == []} class="caption-bottom px-4 py-6 text-sm text-on-surface-variant">
             {dgettext("user", "No local Auth users. Select Add to create one.")}
           </:caption>
@@ -452,7 +452,7 @@ defmodule Backplane.Admin.AuthRbacLive do
               </.dm_tooltip>
             </div>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </div>
 
       <.dm_modal
@@ -553,7 +553,7 @@ defmodule Backplane.Admin.AuthRbacLive do
       <.totp_dialog :if={@user_dialog && @user_dialog.mode == :totp} dialog={@user_dialog} />
 
       <div :if={@live_action == :roles} class="overflow-x-auto">
-        <.dm_table id="auth-role-table" data={@roles} hover zebra>
+        <.admin_data_grid id="auth-role-table" data={@roles} hover zebra>
           <:caption :if={@roles == []} class="caption-bottom px-4 py-6 text-sm text-on-surface-variant">
             {dgettext("user", "No RBAC roles configured. Select Add to create one.")}
           </:caption>
@@ -576,7 +576,7 @@ defmodule Backplane.Admin.AuthRbacLive do
               </span>
             </div>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </div>
 
       <.dm_modal
@@ -646,7 +646,7 @@ defmodule Backplane.Admin.AuthRbacLive do
           {dgettext("user", "No role assignments configured.")}
         </div>
 
-        <.dm_table :if={@assignments != []} id="auth-assignment-table" data={@assignments} hover zebra>
+        <.admin_data_grid :if={@assignments != []} id="auth-assignment-table" data={@assignments} hover zebra>
           <:col :let={assignment} label={dgettext("user", "User")}>
             <div class="font-medium">{assignment.user.name || assignment.user.email}</div>
             <code class="text-xs text-on-surface-variant">{assignment.user.email}</code>
@@ -662,7 +662,7 @@ defmodule Backplane.Admin.AuthRbacLive do
               </.dm_badge>
             </div>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </.dm_card>
     </div>
     """

@@ -707,7 +707,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
       aria-labelledby="skill-upstream-heading"
       tabindex="0"
     >
-      <.dm_table id="skill-upstream-table" data={@sources} style="min-width: 55rem" compact hover zebra>
+      <.admin_data_grid id="skill-upstream-table" data={@sources} style="min-width: 55rem" compact hover zebra>
         <:col :let={source} label={dgettext("admin", "Select")} header={select_sources_header(assigns)} class="w-px">
           <input
             id={"select-source-#{source.id}"}
@@ -784,7 +784,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             </.dm_tooltip>
           </div>
         </:col>
-      </.dm_table>
+      </.admin_data_grid>
     </div>
     """
   end

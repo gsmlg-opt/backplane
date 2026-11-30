@@ -65,6 +65,7 @@ defmodule Backplane.Admin do
       use Gettext, backend: Backplane.Admin.Gettext
 
       use DuskmoonPhoenix.Component
+      import Backplane.Admin.Components.DataGrid
 
       import Backplane.Admin.Components.LocalTime
 

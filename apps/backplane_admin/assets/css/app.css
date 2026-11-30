@@ -307,6 +307,47 @@
   }
 }
 
+#admin-main[data-admin-pagination-active] {
+  padding-block-end: var(--admin-pagination-height);
+}
+
+[data-admin-pagination-reserved]::after {
+  content: "";
+  display: block;
+  flex: none;
+  block-size: var(--admin-pagination-placeholder);
+}
+
+#admin-main [data-admin-pagination-docked] {
+  position: fixed;
+  z-index: 20;
+  left: var(--admin-pagination-left);
+  bottom: var(--admin-pagination-bottom);
+  width: var(--admin-pagination-width);
+  max-width: none;
+  margin: 0;
+  padding: 0.5rem 1rem max(0.5rem, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--color-outline-variant);
+  background: var(--color-surface);
+  justify-content: center;
+}
+
+#admin-main [data-admin-pagination-docked] .pagination {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+#admin-main dialog .dialog-body :is([data-admin-pagination-slot], .data-grid-pagination) {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--color-surface);
+}
+
+#admin-main :is(#llm-logs-table-grid, #mcp-logs-table-grid, #admin-audit-table-grid, #jobs-table-grid) .table-empty {
+  text-align: start;
+}
+
 /* Form submission loading state & disabled buttons in admin */
 form.phx-submit-loading button[type="submit"],
 form.phx-submit-loading input[type="submit"],

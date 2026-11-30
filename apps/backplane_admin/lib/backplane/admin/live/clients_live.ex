@@ -295,6 +295,8 @@ defmodule Backplane.Admin.ClientsLive do
     assign(socket, loading: false, clients: clients)
   end
 
+  defp grid_timestamp(value), do: value |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
+
   defp relative_time(nil), do: dgettext("common", "Never")
 
   defp relative_time(datetime) do
@@ -487,7 +489,7 @@ defmodule Backplane.Admin.ClientsLive do
       </p>
 
       <div :if={@clients != []} class="min-w-0 w-full overflow-x-auto">
-        <.dm_table id="clients-table" data={@clients} style="min-width: 44rem" hover zebra>
+        <.admin_data_grid id="clients-table" data={@clients} style="min-width: 44rem" hover zebra>
           <:col :let={client} label={dgettext("common", "Name")}>
             <span class="break-all font-medium">{client.name}</span>
           </:col>
@@ -510,16 +512,23 @@ defmodule Backplane.Admin.ClientsLive do
               </.dm_badge>
             </div>
           </:col>
-          <:col :let={client} label={dgettext("user", "Token issued at")} class="whitespace-nowrap">
-            <time :if={client.token_issued_at} datetime={DateTime.to_iso8601(client.token_issued_at)}>
+          <:col :let={client} label={dgettext("user", "Token issued at")} class="whitespace-nowrap"
+            value_type="timestamp" filter_operators={["range"]}>
+            <time :if={client.token_issued_at} datetime={DateTime.to_iso8601(client.token_issued_at)}
+              data-grid-value={grid_timestamp(client.token_issued_at)}>
               {Calendar.strftime(client.token_issued_at, "%Y-%m-%d %H:%M:%S UTC")}
             </time>
             <span :if={is_nil(client.token_issued_at)} class="text-on-surface-variant">
               {if client.token_digest, do: dgettext("common", "Unknown"), else: "—"}
             </span>
           </:col>
-          <:col :let={client} label={dgettext("user", "Last seen")} class="whitespace-nowrap">
-            {relative_time(client.last_seen_at)}
+          <:col :let={client} label={dgettext("user", "Last seen")} class="whitespace-nowrap"
+            value_type="timestamp" filter_operators={["range", "lt", "gt", "isNull"]}>
+            <time :if={client.last_seen_at} datetime={DateTime.to_iso8601(client.last_seen_at)}
+              data-grid-value={grid_timestamp(client.last_seen_at)}>
+              {relative_time(client.last_seen_at)}
+            </time>
+            <span :if={is_nil(client.last_seen_at)}>{relative_time(nil)}</span>
           </:col>
           <:col :let={client} label={dgettext("common", "Actions")}>
             <% status_action = if client.active, do: dgettext("common", "Deactivate"), else: dgettext("common", "Activate") %>
@@ -613,7 +622,7 @@ defmodule Backplane.Admin.ClientsLive do
               </.dm_tooltip>
             </div>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </div>
     </div>
     """

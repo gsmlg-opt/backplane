@@ -1,0 +1,96 @@
+defmodule Backplane.Admin.Components.DataGrid do
+  @moduledoc "Duskmoon Data Grid with LiveView-owned cells and a server-rendered table."
+  use Phoenix.Component
+  use Gettext, backend: Backplane.Admin.Gettext
+
+  alias DuskmoonPhoenix.Component.DataDisplay.Table
+
+  attr(:id, :string, required: true)
+  attr(:class, :any, default: nil)
+  attr(:data, :list, required: true)
+  attr(:border, :boolean, default: false)
+  attr(:zebra, :boolean, default: false)
+  attr(:hover, :boolean, default: false)
+  attr(:compact, :boolean, default: false)
+  attr(:pagination, :boolean, default: true)
+  attr(:show_empty, :boolean, default: false)
+  attr(:filter_values, :map, default: %{})
+  attr(:filter_event, :string, default: "grid_filter_logs")
+  attr(:filter_target, :any, default: nil)
+  attr(:keyword_field, :string, default: nil)
+  attr(:rest, :global)
+
+  slot :caption do
+    attr(:id, :any)
+    attr(:class, :any)
+  end
+
+  slot :col, required: true do
+    attr(:label, :string)
+    attr(:header, :any)
+    attr(:label_class, :any)
+    attr(:class, :any)
+    attr(:filter_field, :string)
+    attr(:filter_options, :list)
+    attr(:filter_operators, :list)
+    attr(:filter_label, :string)
+    attr(:value_type, :string)
+    attr(:hidden, :boolean)
+  end
+
+  def admin_data_grid(assigns) do
+    table =
+      assigns
+      |> Map.drop([
+        :pagination,
+        :show_empty,
+        :filter_values,
+        :filter_event,
+        :filter_target,
+        :keyword_field
+      ])
+      |> Map.merge(%{stream: false, expand: [], __changed__: nil})
+
+    columns =
+      Enum.map(
+        assigns.col,
+        &Map.take(&1, [
+          :filter_field,
+          :filter_options,
+          :filter_operators,
+          :filter_label,
+          :value_type,
+          :hidden,
+          :label
+        ])
+      )
+
+    assigns = assign(assigns, table: table, columns: columns)
+
+    ~H"""
+    <.enhance_data_grid id={@id <> "-grid"} pagination={@pagination} show_empty={@show_empty} columns={@columns} filter_values={@filter_values} filter_event={@filter_event} filter_target={@filter_target} keyword_field={@keyword_field}>
+      {Table.dm_table(@table)}
+    </.enhance_data_grid>
+    """
+  end
+
+  attr(:id, :string, required: true)
+  attr(:class, :any, default: nil)
+  attr(:pagination, :boolean, default: true)
+  attr(:show_empty, :boolean, default: false)
+  attr(:columns, :list, default: [])
+  attr(:filter_values, :map, default: %{})
+  attr(:filter_event, :string, default: "grid_filter_logs")
+  attr(:filter_target, :any, default: nil)
+  attr(:keyword_field, :string, default: nil)
+  slot(:inner_block, required: true)
+
+  def enhance_data_grid(assigns) do
+    ~H"""
+    <div id={@id} class={["min-w-0 w-full", @class]} phx-hook="AdminDataGrid" phx-target={@filter_target} data-search-label={if @keyword_field, do: dgettext("common", "Search"), else: dgettext("admin", "Search loaded rows")} data-pagination={to_string(@pagination)} data-show-empty={if @show_empty, do: "true"} data-columns={JSON.encode!(@columns)} data-filter-values={JSON.encode!(@filter_values)} data-filter-event={@filter_event} data-keyword-field={@keyword_field}>
+      <div data-grid-source>{render_slot(@inner_block)}</div>
+      <div id={@id <> "-display"} data-grid-display phx-update="ignore" hidden></div>
+    </div>
+    """
+  end
+end

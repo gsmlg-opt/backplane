@@ -7,8 +7,7 @@ defmodule Backplane.Admin.MemoryEventsLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    {:ok,
-     assign(socket, current_path: "/memory/events", events: [])}
+    {:ok, assign(socket, current_path: "/memory/events", events: [])}
   end
 
   @impl true
@@ -30,14 +29,14 @@ defmodule Backplane.Admin.MemoryEventsLive do
         description={dgettext("admin", "No events have been captured yet.")}
       />
       <div :if={@events != []} class="min-w-0 w-full overflow-x-auto">
-        <.dm_table id="memory-events-table" data={@events} hover zebra>
+        <.admin_data_grid id="memory-events-table" data={@events} hover zebra>
           <:col :let={e} label={dgettext("common", "Type")}>{e.event_type}</:col>
           <:col :let={e} label={dgettext("admin", "Host")}>{e.host_id}</:col>
           <:col :let={e} label={dgettext("admin", "Agent")}>{e.agent_id}</:col>
           <:col :let={e} label={dgettext("admin", "Integration")}>{e.integration}</:col>
           <:col :let={e} label={dgettext("admin", "Session")}><span class="break-all">{e.session_id}</span></:col>
           <:col :let={e} label={dgettext("admin", "Time")}><.local_time datetime={e.occurred_at} format="short" /></:col>
-        </.dm_table>
+        </.admin_data_grid>
       </div>
     </div>
     """

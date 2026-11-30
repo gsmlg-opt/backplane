@@ -73,14 +73,25 @@ defmodule Backplane.Diagnostics.Issues do
 
   @doc "Returns a bounded page ordered by most recently observed issue."
   def list(opts \\ []) do
+    page_offset = Keyword.get(opts, :offset, 0)
+
+    opts
+    |> matching_issues()
+    |> before(Keyword.get(opts, :before))
+    |> order_by([row], desc: row.last_seen_at, desc: row.id)
+    |> offset(^page_offset)
+    |> limit(^bounded_limit(opts))
+    |> Repo.all()
+  end
+
+  @doc "Counts issues matching the filters accepted by the list."
+  def count(opts), do: opts |> matching_issues() |> Repo.aggregate(:count)
+
+  defp matching_issues(opts) do
     Issue
     |> filter(:status, Keyword.get(opts, :status))
     |> filter(:category, Keyword.get(opts, :category))
     |> filter(:severity, Keyword.get(opts, :severity))
-    |> before(Keyword.get(opts, :before))
-    |> order_by([row], desc: row.last_seen_at, desc: row.id)
-    |> limit(^bounded_limit(opts))
-    |> Repo.all()
   end
 
   def counts(issue_id) when is_integer(issue_id) do

@@ -16,18 +16,29 @@ defmodule Backplane.Diagnostics.Queries do
       end
 
     with {:ok, cursor} <- parse_cursor(params["cursor"]) do
-      filters =
-        for field <- @filter_fields,
-            value = params[Atom.to_string(field)],
-            is_binary(value),
-            byte_size(value) <= 64,
-            do: {field, value}
-
-      issues = Issues.list([limit: limit + 1, before: cursor] ++ filters)
+      issues = Issues.list([limit: limit + 1, before: cursor] ++ issue_filters(params))
       {page, extra} = Enum.split(issues, limit)
       next_cursor = if extra != [], do: to_cursor(List.last(page))
       {:ok, %{"issues" => Enum.map(page, &summary(&1, @issue_fields)), "cursor" => next_cursor}}
     end
+  end
+
+  @doc "Counts all issues matching the search filters."
+  def count_issues(params), do: params |> issue_filters() |> Issues.count()
+
+  @doc "Returns one numbered page of issue summaries for the Admin workspace."
+  def issue_page(params, size, page_offset)
+      when size in 1..100 and is_integer(page_offset) and page_offset >= 0 do
+    issues = Issues.list([limit: size, offset: page_offset] ++ issue_filters(params))
+    Enum.map(issues, &summary(&1, @issue_fields))
+  end
+
+  defp issue_filters(params) do
+    for field <- @filter_fields,
+        value = params[Atom.to_string(field)],
+        is_binary(value),
+        byte_size(value) <= 64,
+        do: {field, value}
   end
 
   def get_issue(value) do

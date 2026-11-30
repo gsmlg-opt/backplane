@@ -143,7 +143,7 @@ defmodule Backplane.Admin.PluginCraftConfigLiveTest do
     |> form("#plugin-compose-form", %{"compose" => %{"skill_ids" => ["entry-01"]}})
     |> render_change()
 
-    view |> element("#craft-skill-pagination-next button") |> render_click()
+    view |> element("#craft-skill-pagination button.pagination-next") |> render_click()
     assert has_element?(view, "input[type=hidden][value='entry-01']")
     assert has_element?(view, "#plugin-skill-revisions input[type=checkbox][value='entry-26']")
 

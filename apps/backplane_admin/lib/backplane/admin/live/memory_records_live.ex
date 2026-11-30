@@ -6,13 +6,14 @@ defmodule Backplane.Admin.MemoryRecordsLive do
   alias Backplane.Memory.Records
 
   @kinds ~w(fact procedure worklog note)
+  @empty_form Map.new(~w(q host_id agent_id kind since), &{&1, ""})
 
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
      socket
      |> assign(current_path: "/memory/records", kinds: @kinds)
-     |> assign(form: %{"q" => "", "host_id" => "", "agent_id" => "", "kind" => "", "since" => ""})
+     |> assign(form: @empty_form)
      |> assign(include_inactive: false, selected: nil, records: [])}
   end
 
@@ -23,11 +24,14 @@ defmodule Backplane.Admin.MemoryRecordsLive do
 
   @impl true
   def handle_event("search", params, socket) do
-    form = Map.take(params, ["q", "host_id", "agent_id", "kind", "since"])
+    form =
+      params
+      |> Map.take(Map.keys(@empty_form))
+      |> Map.filter(fn {_field, value} -> is_binary(value) end)
 
     {:noreply,
      socket
-     |> assign(form: Map.merge(socket.assigns.form, form))
+     |> assign(form: Map.merge(@empty_form, form))
      |> assign(include_inactive: params["include_inactive"] in ["true", "on"], selected: nil)
      |> load()}
   end
@@ -103,27 +107,6 @@ defmodule Backplane.Admin.MemoryRecordsLive do
     <div class="memory-page">
       <.memory_page_header title={dgettext("navigation", "Records")} subtitle={dgettext("admin", "Search and review the global memory record store")} />
 
-      <.form id="memory-records-search" for={%{}} phx-change="search" phx-submit="search" class="grid gap-3 md:grid-cols-6">
-        <.dm_input id="memory-records-q" name="q" label={dgettext("common", "Search")} value={@form["q"]} phx-debounce="300" />
-        <.dm_input id="memory-records-host" name="host_id" label={dgettext("admin", "Host")} value={@form["host_id"]} phx-debounce="300" />
-        <.dm_input id="memory-records-agent" name="agent_id" label={dgettext("admin", "Agent")} value={@form["agent_id"]} phx-debounce="300" />
-        <.dm_input id="memory-records-since" name="since" label={dgettext("admin", "Since (ISO 8601)")} value={@form["since"]} phx-debounce="300" />
-        <.dm_select
-          id="memory-records-kind"
-          name="kind"
-          label={dgettext("admin", "Kind")}
-          prompt={dgettext("common", "All")}
-          options={Enum.map(@kinds, &{&1, &1})}
-          value={@form["kind"]}
-        />
-        <.dm_checkbox
-          id="memory-records-inactive"
-          name="include_inactive"
-          label={dgettext("admin", "Include inactive")}
-          checked={@include_inactive}
-        />
-      </.form>
-
       <.memory_blank_state
         :if={@records == []}
         id="memory-records-empty"
@@ -131,9 +114,15 @@ defmodule Backplane.Admin.MemoryRecordsLive do
         description={dgettext("admin", "No memory records match the current filters.")}
       />
 
-      <div :if={@records != []} class="min-w-0 w-full overflow-x-auto mt-4">
-        <.dm_table id="memory-records-table" data={@records} hover zebra>
-          <:col :let={r} label={dgettext("admin", "Kind")}>{r.kind}</:col>
+      <div class="min-w-0 w-full overflow-x-auto mt-4">
+        <.admin_data_grid id="memory-records-table" data={@records} hover zebra keyword_field="q" filter_event="search"
+          filter_values={Map.put(@form, "include_inactive", if(@include_inactive, do: "true"))}>
+          <:col label={dgettext("admin", "Since (ISO 8601)")} hidden label_class="hidden" class="hidden" filter_field="since">{@form["since"]}</:col>
+          <:col label={dgettext("admin", "Include inactive")} hidden label_class="hidden" class="hidden" filter_field="include_inactive"
+            filter_options={[%{value: "true", label: dgettext("common", "Yes")}]}>
+            {if @include_inactive, do: dgettext("common", "Yes"), else: dgettext("common", "No")}
+          </:col>
+          <:col :let={r} label={dgettext("admin", "Kind")} filter_field="kind" filter_options={for kind <- @kinds, do: %{value: kind, label: kind}}>{r.kind}</:col>
           <:col :let={r} label={dgettext("admin", "Record")}>
             <button type="button" id={"record-#{r.id}"} phx-click="select" phx-value-id={r.id} class="text-left text-primary underline">
               {excerpt(r)}
@@ -142,10 +131,10 @@ defmodule Backplane.Admin.MemoryRecordsLive do
           <:col :let={r} label={dgettext("admin", "Subjects")}>{subjects(r)}</:col>
           <:col :let={r} label={dgettext("common", "Status")}>{r.status}</:col>
           <:col :let={r} label={dgettext("admin", "Writer")}>{r.writer}</:col>
-          <:col :let={r} label={dgettext("admin", "Host")}>{r.host_id}</:col>
-          <:col :let={r} label={dgettext("admin", "Agent")}>{r.agent_id}</:col>
+          <:col :let={r} label={dgettext("admin", "Host")} filter_field="host_id">{r.host_id}</:col>
+          <:col :let={r} label={dgettext("admin", "Agent")} filter_field="agent_id">{r.agent_id}</:col>
           <:col :let={r} label={dgettext("admin", "Observed")}><.local_time datetime={r.observed_at} format="short" /></:col>
-        </.dm_table>
+        </.admin_data_grid>
       </div>
 
       <.dm_card :if={@selected} id="memory-record-detail" variant="bordered" padding="lg" class="mt-6">

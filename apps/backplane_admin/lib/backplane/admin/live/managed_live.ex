@@ -162,7 +162,7 @@ defmodule Backplane.Admin.ManagedLive do
         <h1 class="text-2xl font-bold">{dgettext("admin", "Managed Services")}</h1>
       </div>
 
-      <div class="overflow-x-auto">
+      <.enhance_data_grid id="managed-services-grid" class="overflow-x-auto">
         <table class="min-w-full text-sm">
           <thead class="bg-surface-container-high text-on-surface">
             <tr>
@@ -234,7 +234,7 @@ defmodule Backplane.Admin.ManagedLive do
             </tr>
           </tbody>
         </table>
-      </div>
+      </.enhance_data_grid>
     </div>
     """
   end

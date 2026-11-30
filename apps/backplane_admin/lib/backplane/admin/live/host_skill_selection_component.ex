@@ -54,6 +54,7 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
        category_options:
          Enum.uniq(Enum.map(Skills.list_categories(), & &1.category) ++ selection["categories"]),
        page: 1,
+       page_size: @per_page,
        query: "",
        form_error: nil,
        notice: nil
@@ -125,7 +126,16 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
     {:noreply, socket |> assign(query: query, page: 1) |> load()}
   end
 
-  def handle_event("page", %{"page" => page}, socket) when is_binary(page) do
+  def handle_event("page", %{"page_size" => value}, socket) do
+    current_size = socket.assigns.page_size
+
+    case page_size(value, current_size) do
+      ^current_size -> {:noreply, socket}
+      size -> {:noreply, socket |> assign(page: 1, page_size: size) |> load()}
+    end
+  end
+
+  def handle_event("page", %{"current" => page}, socket) when is_binary(page) do
     case Integer.parse(page) do
       {page, ""} when page > 0 and page <= socket.assigns.pages ->
         {:noreply, socket |> assign(:page, page) |> load()}
@@ -134,6 +144,8 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
         {:noreply, socket}
     end
   end
+
+  def handle_event("page", _params, socket), do: {:noreply, socket}
 
   def handle_event(
         "toggle",
@@ -202,9 +214,13 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
   defp apply_fields(socket, _params), do: socket.assigns.selection
 
   defp load(socket) do
-    %{host: host, query: query, page: page} = socket.assigns
-    %{skills: skills, total: total} = HostSkillSelection.catalog(host, query, page, @per_page)
-    assign(socket, skills: skills, pages: max(1, ceil(total / @per_page)))
+    %{host: host, query: query, page: page, page_size: page_size} = socket.assigns
+    %{skills: skills, total: total} = HostSkillSelection.catalog(host, query, page, page_size)
+    last_page = pages(total, page_size)
+
+    if page > last_page,
+      do: load(assign(socket, :page, last_page)),
+      else: assign(socket, skills: skills, pages: last_page, total: total)
   end
 
   @impl true
@@ -296,11 +312,8 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
             <p :if={@inventory && @inventory_stale} class="text-sm text-warning">
               {dgettext("admin", "Showing the last reported inventory.")}
             </p>
-            <.form for={%{}} id="host-skill-search" phx-target={@myself} phx-change="filter" phx-submit="filter">
-              <.dm_input id="host-skill-catalog-query" name="query" type="search" phx-debounce="200" label={dgettext("admin", "Search skills")} value={@query} />
-            </.form>
             <div class="overflow-x-auto" role="region" aria-label={dgettext("admin", "Available skills")} tabindex="0">
-              <.dm_table id="host-skill-catalog" data={@skills} class="w-full" compact hover>
+              <.admin_data_grid id="host-skill-catalog" data={@skills} class="w-full" compact hover pagination={false} keyword_field="query" filter_event="filter" filter_target={@myself} filter_values={%{"query" => @query}}>
                 <:col :if={@selection["mode"] == "selected"} :let={skill} label={dgettext("admin", "Deploy")} class="w-px">
                   <input
                     type="checkbox"
@@ -329,10 +342,10 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
                   </div>
                 </:col>
                 <:col :let={skill} label={dgettext("admin", "Category")} class="wrap-anywhere">{skill.category}</:col>
-              </.dm_table>
+              </.admin_data_grid>
               <p :if={@skills == []}>{dgettext("admin", "No skills found.")}</p>
             </div>
-            <.pagination id="host-skill-pagination" page={@page} pages={@pages} target={@myself} />
+            <.pagination id="host-skill-pagination" page={@page} page_size={@page_size} total={@total} target={@myself} />
           </div>
         </:body>
         <:footer>

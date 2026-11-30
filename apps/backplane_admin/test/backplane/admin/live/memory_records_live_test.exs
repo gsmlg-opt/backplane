@@ -22,7 +22,7 @@ defmodule Backplane.Admin.MemoryRecordsLiveTest do
     remember(%{"title" => "Beta thing", "content" => "beta unique"})
     {:ok, view, _} = live_with_sandbox(conn, "/memory/records")
 
-    html = view |> form("#memory-records-search", %{"q" => "alpha"}) |> render_change()
+    html = render_hook(view, "search", %{"q" => "alpha"})
     assert html =~ "Alpha thing"
     refute html =~ "Beta thing"
   end
@@ -44,7 +44,7 @@ defmodule Backplane.Admin.MemoryRecordsLiveTest do
              Records.get(r.id)
 
     html =
-      view |> form("#memory-records-search", %{"include_inactive" => "true"}) |> render_change()
+      render_hook(view, "search", %{"include_inactive" => "true"})
 
     assert html =~ "Stale fact"
   end
@@ -65,7 +65,7 @@ defmodule Backplane.Admin.MemoryRecordsLiveTest do
   test "an invalid filter flashes an error instead of crashing", %{conn: conn} do
     {:ok, view, _} = live_with_sandbox(conn, "/memory/records")
 
-    html = view |> form("#memory-records-search", %{"since" => "not-a-date"}) |> render_change()
+    html = render_hook(view, "search", %{"since" => "not-a-date"})
 
     assert html =~ "Invalid filter"
     assert Process.alive?(view.pid)

@@ -42,6 +42,42 @@ defmodule Backplane.Admin.DiagnosticsTest do
     end
   end
 
+  test "issue pagination uses filtered totals and preserves severity when resizing", %{conn: conn} do
+    now = DateTime.utc_now()
+
+    rows =
+      for index <- 1..22 do
+        %{
+          fingerprint: index |> Integer.to_string(16) |> String.pad_leading(64, "0"),
+          fingerprint_version: 1,
+          category: "exception",
+          severity: if(index == 22, do: "low", else: "high"),
+          status: "open",
+          first_seen_at: now,
+          last_seen_at: DateTime.add(now, index, :second)
+        }
+      end
+
+    {22, [%{id: oldest_id} | _]} = Repo.insert_all(Issues.Issue, rows, returning: [:id])
+
+    {:ok, view, _html} = live(conn, "/system/diagnostics?severity=high&page_size=10")
+    render_click(view, "issues-page", %{"current" => "3"})
+
+    assert URI.decode_query(URI.parse(assert_patch(view)).query) == %{
+             "severity" => "high",
+             "page" => "3",
+             "page_size" => "10"
+           }
+
+    assert has_element?(view, "#open-diagnostic-issue-#{oldest_id}")
+    assert has_element?(view, "#diagnostics-pagination .pagination-next[disabled]")
+
+    render_click(view, "issues-page", %{"page_size" => "20"})
+    assert_patch(view, "/system/diagnostics?severity=high")
+    refute has_element?(view, "#open-diagnostic-issue-#{oldest_id}")
+    assert has_element?(view, "#diagnostics-pagination [aria-current='page']", "1")
+  end
+
   test "splits an occurrence, then merges the resulting issue through operator controls", %{
     conn: conn
   } do

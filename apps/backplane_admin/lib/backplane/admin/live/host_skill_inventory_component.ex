@@ -15,6 +15,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
     {:ok,
      assign(socket,
        page: 1,
+       page_size: @per_page,
        query: "",
        status: "all",
        selected: MapSet.new(),
@@ -58,12 +59,21 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
   end
 
   @impl true
-  def handle_event("filter", %{"query" => query, "status" => status}, socket)
-      when is_binary(query) and status in ["all", "synced", "local"] do
+  def handle_event("filter", %{"query" => query} = params, socket) when is_binary(query) do
+    status = if params["status"] in ["synced", "local"], do: params["status"], else: "all"
     {:noreply, socket |> assign(query: query, status: status, page: 1) |> load_page()}
   end
 
-  def handle_event("page", %{"page" => value}, socket) do
+  def handle_event("page", %{"page_size" => value}, socket) do
+    current_size = socket.assigns.page_size
+
+    case page_size(value, current_size) do
+      ^current_size -> {:noreply, socket}
+      size -> {:noreply, socket |> assign(page: 1, page_size: size) |> load_page()}
+    end
+  end
+
+  def handle_event("page", %{"current" => value}, socket) when is_binary(value) do
     case Integer.parse(value) do
       {page, ""} when page >= 1 and page <= socket.assigns.pages ->
         {:noreply, socket |> assign(:page, page) |> load_page()}
@@ -72,6 +82,8 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
         {:noreply, socket}
     end
   end
+
+  def handle_event("page", _params, socket), do: {:noreply, socket}
 
   def handle_event(
         event,
@@ -199,7 +211,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
         not is_nil(assigns.inventory)
 
   defp load_page(socket) do
-    %{query: query, status: status} = socket.assigns
+    %{query: query, status: status, page_size: page_size} = socket.assigns
     query = query |> String.trim() |> String.downcase()
     managed = %{"all" => nil, "synced" => true, "local" => false}[status]
 
@@ -210,13 +222,15 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
             String.contains?(String.downcase(skill["path"]), query),
           do: skill
 
-    pages = max(1, ceil(length(rows) / @per_page))
-    page = min(socket.assigns.page, pages)
-    rows = Enum.slice(rows, (page - 1) * @per_page, @per_page)
+    total = length(rows)
+    last_page = pages(total, page_size)
+    page = min(socket.assigns.page, last_page)
+    rows = Enum.slice(rows, (page - 1) * page_size, page_size)
 
     assign(socket,
       page: page,
-      pages: pages,
+      pages: last_page,
+      total: total,
       rows: rows,
       page_entries: MapSet.new(rows, &entry/1)
     )
@@ -311,13 +325,6 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
         {dgettext("admin", "Could not read %{path}", path: directory["path"])}
       </p>
 
-      <.form :if={@inventory} for={%{}} id="host-skill-inventory-search" phx-target={@myself} phx-change="filter" phx-submit="filter"
-        class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
-        <.dm_input id="host-installed-skill-query" name="query" type="search" phx-debounce="150" label={dgettext("admin", "Search installed skills")} value={@query} />
-        <.dm_select id="host-skill-sync-filter" name="status" label={dgettext("admin", "Sync status")} value={@status}
-          options={[{"all", dgettext("common", "All")}, {"synced", dgettext("admin", "Synced")}, {"local", dgettext("admin", "Local")}]} />
-      </.form>
-
       <div :if={@inventory} class="flex flex-wrap items-center gap-3 text-sm">
         <span id="host-skill-selected-count" role="status">{dgettext("admin", "%{count} selected", count: @count)}</span>
         <.dm_btn id="host-skill-clear-selection" type="button" size="sm" variant="ghost" disabled={@locked or @count == 0}
@@ -348,7 +355,8 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
       <.control_feedback :if={@control_result} result={@control_result} />
 
       <div class="overflow-x-auto" role="region" aria-labelledby="host-skill-inventory-heading" tabindex="0">
-        <.dm_table id="host-installed-skills" data={@rows} class="w-full" aria-labelledby="host-skill-inventory-heading" compact hover>
+        <.admin_data_grid id="host-installed-skills" data={@rows} class="w-full" aria-labelledby="host-skill-inventory-heading" compact hover pagination={false} keyword_field="query" filter_event="filter" filter_target={@myself}
+          filter_values={%{"query" => @query, "status" => if(@status != "all", do: @status)}}>
           <:col :let={skill} label={dgettext("admin", "Select")} header={selection_header(assigns)} class="w-px">
             <input id={checkbox_id(skill)} type="checkbox" class="checkbox checkbox-sm"
               aria-label={dgettext("admin", "Select %{name} in %{path}", name: skill["name"], path: skill["path"])}
@@ -360,10 +368,11 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
             <Backplane.Admin.SkillComponents.manual_only_badge :if={skill["disable_model_invocation"] == true} />
           </:col>
           <:col :let={skill} label={dgettext("admin", "Directory")} class="min-w-36 wrap-anywhere"><code>{skill["path"]}</code></:col>
-          <:col :let={skill} label={dgettext("admin", "Synced")}>
+          <:col :let={skill} label={dgettext("admin", "Sync status")} filter_field="status"
+            filter_options={[%{value: "synced", label: dgettext("admin", "Synced")}, %{value: "local", label: dgettext("admin", "Local")}]}>
             {if skill["managed"], do: dgettext("admin", "Synced"), else: dgettext("admin", "Local")}
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
         <p :if={@rows == []} role="status" class="p-3 text-sm text-on-surface-variant">
           <%= cond do %>
             <% is_nil(@inventory) and not @online -> %>{dgettext("admin", "This Host Agent is offline. Installed skills will appear after it connects and reports its inventory.")}
@@ -373,7 +382,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
           <% end %>
         </p>
       </div>
-      <.pagination id="host-skill-inventory-pages" page={@page} pages={@pages} target={@myself} />
+      <.pagination id="host-skill-inventory-pages" page={@page} page_size={@page_size} total={@total} target={@myself} />
       <.dm_modal :if={@confirmation} id="host-skill-delete-modal" phx-hook="OpenAIServiceModal"
         phx-remove={JS.dispatch("click", to: "#host-skill-delete-modal .dialog-close") |> JS.pop_focus()} close_label={dgettext("common", "Close")}>
         <:title>{dgettext("admin", "Delete installed skills")}</:title>

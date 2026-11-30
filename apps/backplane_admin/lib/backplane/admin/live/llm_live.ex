@@ -471,7 +471,7 @@ defmodule Backplane.Admin.LLMLive do
       <p class="text-sm text-on-surface-variant">{dgettext("admin", "Each Provider has one LLM configuration. Manage its conversation APIs together here.")}</p>
       <p :if={@configured_providers == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No LLM configurations. Choose Add to configure a Provider.")}</p>
       <div :if={@configured_providers != []} class="overflow-x-auto">
-        <.dm_table id="llm-configurations" data={@configured_providers} hover zebra>
+        <.admin_data_grid id="llm-configurations" data={@configured_providers} hover zebra>
           <:col :let={provider} label={dgettext("admin", "Provider")}>
             <span class="break-all font-medium">{provider.name}</span>
           </:col>
@@ -507,7 +507,7 @@ defmodule Backplane.Admin.LLMLive do
               </.dm_tooltip>
             </div>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </div>
     </div>
 

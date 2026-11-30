@@ -76,7 +76,8 @@ defmodule Backplane.Admin.MonitorPlansLive do
             {:noreply, load_plans(socket)}
 
           {:error, _} ->
-            {:noreply, put_flash(socket, :error, dgettext("errors", "Failed to toggle plan status"))}
+            {:noreply,
+             put_flash(socket, :error, dgettext("errors", "Failed to toggle plan status"))}
         end
     end
   end
@@ -303,7 +304,7 @@ defmodule Backplane.Admin.MonitorPlansLive do
         {dgettext("admin", "No plans configured. Add a subscription plan to monitor its usage.")}
       </div>
 
-      <.dm_table :if={!@editing && @plans != []} id="monitor-plans-table" data={@plans} hover zebra>
+      <.admin_data_grid :if={!@editing && @plans != []} id="monitor-plans-table" data={@plans} hover zebra>
         <:col :let={plan} label={dgettext("common", "Name")}>
           <div class="font-medium text-on-surface">{plan.name}</div>
         </:col>
@@ -399,7 +400,7 @@ defmodule Backplane.Admin.MonitorPlansLive do
             </.dm_tooltip>
           </div>
         </:col>
-      </.dm_table>
+      </.admin_data_grid>
     </div>
     """
   end

@@ -30,7 +30,7 @@ defmodule Backplane.Admin.PluginCraftConfigLive do
            compose_form: to_form(fields, as: :compose),
            skills: skills,
            skill_pins: Map.new(skills, &{&1.id, &1.pins}),
-           paging: PluginTablePage.page(skills, 1),
+           paging: PluginTablePage.page(skills),
            mcp_options: mcp_options(draft)
          )
          |> allow_upload(:archive,
@@ -94,13 +94,13 @@ defmodule Backplane.Admin.PluginCraftConfigLive do
     |> Enum.sort_by(&{String.downcase(&1.name), &1.id})
   end
 
-  defp skill_page(skills, query, page) do
+  defp skill_page(skills, query, request) do
     term = String.downcase(String.trim(query || ""))
 
     matches =
       Enum.filter(skills, &String.contains?(String.downcase(&1.name <> " " <> &1.slug), term))
 
-    PluginTablePage.page(matches, page)
+    PluginTablePage.page(matches, request)
   end
 
   defp mcp_options(draft) do
@@ -120,9 +120,11 @@ defmodule Backplane.Admin.PluginCraftConfigLive do
      assign(socket, mode: if(mode == "compose", do: :compose, else: :upload), error: nil)}
   end
 
-  def handle_event("skill-page", %{"page" => page}, socket) do
+  def handle_event("skill-page", params, socket) do
+    request = PluginTablePage.request(socket.assigns.paging, params)
+
     paging =
-      skill_page(socket.assigns.skills, socket.assigns.compose_form[:skill_query].value, page)
+      skill_page(socket.assigns.skills, socket.assigns.compose_form[:skill_query].value, request)
 
     {:noreply, assign(socket, :paging, paging)}
   end
@@ -205,7 +207,7 @@ defmodule Backplane.Admin.PluginCraftConfigLive do
       paging =
         if query == (socket.assigns.compose_form[:skill_query].value || ""),
           do: socket.assigns.paging,
-          else: skill_page(socket.assigns.skills, query, 1)
+          else: skill_page(socket.assigns.skills, query, %{socket.assigns.paging | page: 1})
 
       assign(socket, compose_form: to_form(fields, as: :compose), paging: paging, error: nil)
     else
@@ -263,46 +265,46 @@ defmodule Backplane.Admin.PluginCraftConfigLive do
         <.dm_btn id="compose-plugin-mode" type="button" aria-pressed={to_string(@mode == :compose)} variant={if @mode == :compose, do: "outline", else: "ghost"} phx-click="plugin-mode" phx-value-mode="compose">{dgettext("admin", "Compose plugin")}</.dm_btn>
         <.dm_btn id="import-plugin-mode" type="button" aria-pressed={to_string(@mode == :upload)} variant={if @mode == :upload, do: "outline", else: "ghost"} phx-click="plugin-mode" phx-value-mode="upload">{dgettext("admin", "Import archive")}</.dm_btn>
       </div>
-      <.form :if={@mode == :compose} for={@compose_form} id="plugin-compose-form" phx-change="change-compose" phx-submit="compose" class="space-y-4">
-        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div :if={@mode == :compose} class="space-y-4">
+        <.form for={@compose_form} id="plugin-compose-form" phx-change="change-compose" phx-submit="compose" class="grid grid-cols-1 gap-4 md:grid-cols-2">
           <.dm_input field={@compose_form[:name]} label={dgettext("common", "Name")} placeholder="my-plugin" readonly={@draft != nil} autofocus />
           <.dm_input field={@compose_form[:description]} label={dgettext("common", "Description")} />
           <.dm_input field={@compose_form[:version]} label={dgettext("admin", "Version (optional)")} placeholder="1.0.0" />
-        </div>
+        </.form>
         <div class="grid min-w-0 grid-cols-1 items-start gap-6 md:grid-cols-2">
           <fieldset id="plugin-skill-revisions" class="min-w-0 space-y-2">
             <legend class="font-semibold">{dgettext("navigation", "Skills")}</legend>
-            <.dm_input field={@compose_form[:skill_query]} id="craft-skill-search" type="search" label={dgettext("admin", "Search skills")} autocomplete="off" />
+            <.dm_input field={@compose_form[:skill_query]} id="craft-skill-search" type="search" label={dgettext("admin", "Search skills")} autocomplete="off" {%{form: "plugin-compose-form"}} />
             <p id="craft-skill-count" role="status" class="text-sm">{dgettext("admin", "%{count} selected", count: length(@compose_form[:skill_ids].value))}</p>
             <p :if={@paging.rows == []} class="text-sm text-on-surface-variant">{if @skills == [], do: dgettext("admin", "No skill revisions available."), else: dgettext("admin", "No skills match your search.")}</p>
-            <input :for={id <- @compose_form[:skill_ids].value -- Enum.map(@paging.rows, & &1.id)} type="hidden" name="compose[skill_ids][]" value={id} />
+            <input :for={id <- @compose_form[:skill_ids].value -- Enum.map(@paging.rows, & &1.id)} type="hidden" name="compose[skill_ids][]" value={id} form="plugin-compose-form" />
             <ul :if={@paging.rows != []} class="max-h-60 overflow-y-auto rounded-md border border-outline-variant divide-y divide-outline-variant">
               <li :for={skill <- @paging.rows} class="px-3 py-2">
-                <.dm_checkbox id={"craft-skill-" <> Base.url_encode64(skill.id, padding: false)} name="compose[skill_ids][]" value={skill.id} label={skill.name} label_class="min-w-0 break-words" hidden_input={false} checked={skill.id in @compose_form[:skill_ids].value} />
+                <.dm_checkbox id={"craft-skill-" <> Base.url_encode64(skill.id, padding: false)} name="compose[skill_ids][]" value={skill.id} label={skill.name} label_class="min-w-0 break-words" hidden_input={false} checked={skill.id in @compose_form[:skill_ids].value} {%{form: "plugin-compose-form"}} />
               </li>
             </ul>
-            <.pagination id="craft-skill-pagination" page={@paging.page} pages={@paging.pages} event="skill-page" />
+            <.pagination id="craft-skill-pagination" page={@paging.page} page_size={@paging.page_size} total={@paging.total} event="skill-page" />
           </fieldset>
           <fieldset id="plugin-mcp-endpoints" class="min-w-0 space-y-2">
             <legend class="font-semibold">{dgettext("admin", "Backplane MCP endpoints")}</legend>
             <ul class="max-h-60 overflow-y-auto rounded-md border border-outline-variant divide-y divide-outline-variant">
               <li :for={{value, label} <- @mcp_options} class="px-3 py-2">
-                <.dm_checkbox id={"craft-mcp-#{value}"} name="compose[mcp_endpoints][]" value={value} label={label} label_class="min-w-0 break-words" hidden_input={false} checked={value in @compose_form[:mcp_endpoints].value} />
+                <.dm_checkbox id={"craft-mcp-#{value}"} name="compose[mcp_endpoints][]" value={value} label={label} label_class="min-w-0 break-words" hidden_input={false} checked={value in @compose_form[:mcp_endpoints].value} {%{form: "plugin-compose-form"}} />
               </li>
             </ul>
           </fieldset>
         </div>
         <details>
           <summary class="cursor-pointer text-sm">{dgettext("admin", "Advanced configuration")}</summary>
-          <.dm_textarea field={@compose_form[:manifest]} id="plugin-compose-manifest" label={dgettext("admin", "Plugin manifest JSON (optional)")} helper={dgettext("admin", "A supplied manifest overrides the name, description and version above.")} rows={8} />
-          <.dm_textarea field={@compose_form[:mcp]} id="plugin-compose-mcp" label={dgettext("admin", "Additional MCP declarations (JSON, optional)")} helper={dgettext("admin", "Use a standard mcp.json document with mcpServers. Server names must be unique across custom and hosted endpoints.")} rows={6} />
+          <.dm_textarea field={@compose_form[:manifest]} id="plugin-compose-manifest" label={dgettext("admin", "Plugin manifest JSON (optional)")} helper={dgettext("admin", "A supplied manifest overrides the name, description and version above.")} rows={8} {%{form: "plugin-compose-form"}} />
+          <.dm_textarea field={@compose_form[:mcp]} id="plugin-compose-mcp" label={dgettext("admin", "Additional MCP declarations (JSON, optional)")} helper={dgettext("admin", "Use a standard mcp.json document with mcpServers. Server names must be unique across custom and hosted endpoints.")} rows={6} {%{form: "plugin-compose-form"}} />
         </details>
         <p :if={@error} id="plugin-form-error" role="alert" class="text-sm text-error">{@error}</p>
         <div class="flex flex-wrap gap-2">
-          <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>{dgettext("admin", "Create candidate")}</.dm_btn>
+          <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("common", "Saving...")} {%{form: "plugin-compose-form"}}>{dgettext("admin", "Create candidate")}</.dm_btn>
           <.dm_btn id="cancel-plugin-craft" type="button" variant="ghost" navigate={~p"/plugins/craft"}>{dgettext("common", "Cancel")}</.dm_btn>
         </div>
-      </.form>
+      </div>
       <.form :if={@mode == :upload} for={to_form(%{}, as: :upload)} id="plugin-upload-form" phx-submit="upload" phx-change="change-upload" class="space-y-4">
         <label for={@uploads.archive.ref} class="block space-y-2">
           <span class="block text-sm">{dgettext("admin", "Complete .tar.gz package (up to 50 MB)")}</span>

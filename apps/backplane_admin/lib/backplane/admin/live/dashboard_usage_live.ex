@@ -72,12 +72,12 @@ defmodule Backplane.Admin.DashboardUsageLive do
         <div :if={@method_counters == []} class="text-sm text-on-surface-variant">
           {dgettext("admin", "No MCP request logs recorded yet.")}
         </div>
-        <.dm_table :if={@method_counters != []} id="mcp-methods-table" data={@method_counters} hover zebra>
+        <.admin_data_grid :if={@method_counters != []} id="mcp-methods-table" data={@method_counters} hover zebra>
           <:col :let={row} label={dgettext("admin", "Method")}>
             <code>{row.method}</code>
           </:col>
           <:col :let={row} label={dgettext("admin", "Requests")}>{format_number(row.count)}</:col>
-        </.dm_table>
+        </.admin_data_grid>
       </section>
 
       <section>
@@ -140,7 +140,7 @@ defmodule Backplane.Admin.DashboardUsageLive do
         <div :if={@usage.by_provider == []} class="text-sm text-on-surface-variant">
           {dgettext("admin", "No usage logs recorded in this time range.")}
         </div>
-        <.dm_table :if={@usage.by_provider != []} id={"#{@category}-provider-usage-table"} data={@usage.by_provider} hover zebra>
+        <.admin_data_grid :if={@usage.by_provider != []} id={"#{@category}-provider-usage-table"} data={@usage.by_provider} hover zebra>
           <:col :let={row} label={dgettext("admin", "Provider")}>
             <code>{row.provider}</code>
           </:col>
@@ -149,7 +149,7 @@ defmodule Backplane.Admin.DashboardUsageLive do
           <:col :let={row} label={dgettext("admin", "Cached Tokens")}>{format_number(row.cached_tokens)}</:col>
           <:col :let={row} label={dgettext("admin", "Output Tokens")}>{format_number(row.output_tokens)}</:col>
           <:col :let={row} label={dgettext("admin", "Alias Calls")}>{format_number(row.alias_calls)}</:col>
-        </.dm_table>
+        </.admin_data_grid>
       </section>
 
       <section class="overflow-x-auto">
@@ -157,7 +157,7 @@ defmodule Backplane.Admin.DashboardUsageLive do
         <div :if={@provider_models == []} class="text-sm text-on-surface-variant">
           {dgettext("admin", "No provider model usage recorded yet.")}
         </div>
-        <.dm_table
+        <.admin_data_grid
           :if={@provider_models != []}
           id={"#{@category}-provider-model-usage-table"}
           data={@provider_models}
@@ -170,7 +170,7 @@ defmodule Backplane.Admin.DashboardUsageLive do
           <:col :let={row} label={dgettext("admin", "Input Tokens")}>{format_number(row.input_tokens)}</:col>
           <:col :let={row} label={dgettext("admin", "Cached Tokens")}>{format_number(row.cached_tokens)}</:col>
           <:col :let={row} label={dgettext("admin", "Output Tokens")}>{format_number(row.output_tokens)}</:col>
-        </.dm_table>
+        </.admin_data_grid>
       </section>
 
       <section>

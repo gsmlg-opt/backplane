@@ -314,6 +314,7 @@ defmodule Backplane.Skills do
       |> maybe_category_filter(category)
       |> maybe_tag_filter(tag)
       |> maybe_text_filter(q)
+      |> maybe_size_filter(Keyword.get(opts, :size_filter))
 
     total = Repo.aggregate(base, :count, :id)
 
@@ -327,6 +328,28 @@ defmodule Backplane.Skills do
 
     %{skills: skills, total: total}
   end
+
+  defp maybe_size_filter(query, bytes) when is_integer(bytes),
+    do: where(query, [s], s.size_bytes == ^bytes)
+
+  defp maybe_size_filter(query, [min_bytes, max_bytes]) do
+    query =
+      if is_integer(min_bytes), do: where(query, [s], s.size_bytes >= ^min_bytes), else: query
+
+    if is_integer(max_bytes), do: where(query, [s], s.size_bytes <= ^max_bytes), else: query
+  end
+
+  defp maybe_size_filter(query, %{"operator" => op, "value" => bytes}) when is_integer(bytes) do
+    case op do
+      "gt" -> where(query, [s], s.size_bytes > ^bytes)
+      "gte" -> where(query, [s], s.size_bytes >= ^bytes)
+      "lt" -> where(query, [s], s.size_bytes < ^bytes)
+      "lte" -> where(query, [s], s.size_bytes <= ^bytes)
+      _ -> query
+    end
+  end
+
+  defp maybe_size_filter(query, _), do: query
 
   defp maybe_select_invocation_policy(query, opts) do
     if Keyword.get(opts, :include_invocation_policy, false) do

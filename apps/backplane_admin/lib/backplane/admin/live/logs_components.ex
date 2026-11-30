@@ -3,6 +3,7 @@ defmodule Backplane.Admin.LogsComponents do
 
   use Backplane.Admin, :html
 
+  alias Backplane.Admin.Components.Pagination
   alias Backplane.Memory.Privacy.Filter
   alias Backplane.Observability.Redaction
   alias Phoenix.LiveView.JS
@@ -11,18 +12,6 @@ defmodule Backplane.Admin.LogsComponents do
   @page_size 50
   @metadata_limit 512
   @error_limit 1024
-
-  attr(:title, :string, required: true)
-  attr(:message, :string, default: nil)
-
-  def empty_state(assigns) do
-    ~H"""
-    <div class="rounded-lg border border-dashed border-outline-variant px-6 py-10 text-center">
-      <p class="font-medium text-on-surface">{@title}</p>
-      <p :if={@message} class="mt-2 text-sm text-on-surface-variant">{@message}</p>
-    </div>
-    """
-  end
 
   attr(:title, :string, required: true)
   attr(:message, :string, required: true)
@@ -70,43 +59,6 @@ defmodule Backplane.Admin.LogsComponents do
       </dl>
     </.dm_popover>
     <span :if={!@client} class="font-mono">{@source_ip || "-"}</span>
-    """
-  end
-
-  attr(:since, :any, required: true)
-  attr(:until, :any, required: true)
-  attr(:action, :string, required: true)
-  attr(:fields, :list, default: [])
-
-  def time_range_form(assigns) do
-    ~H"""
-    <form method="get" action={@action} class="mb-4 grid gap-3 md:grid-cols-4">
-      <input
-        type="text"
-        name="since"
-        class="rounded-md border border-outline bg-surface px-3 py-2 text-sm"
-        placeholder={dgettext("admin", "Since (ISO8601)")}
-        value={datetime_param(@since)}
-      />
-      <input
-        type="text"
-        name="until"
-        class="rounded-md border border-outline bg-surface px-3 py-2 text-sm"
-        placeholder={dgettext("admin", "Until (ISO8601)")}
-        value={datetime_param(@until)}
-      />
-      <div :for={field <- @fields} class="contents">
-        <input
-          class="rounded-md border border-outline bg-surface px-3 py-2 text-sm"
-          name={field.name}
-          placeholder={field.placeholder}
-          value={field[:value] || ""}
-        />
-      </div>
-      <div class="flex gap-2 md:col-span-2">
-        <.dm_btn type="submit" variant="primary" size="sm">{dgettext("common", "Apply")}</.dm_btn>
-      </div>
-    </form>
     """
   end
 
@@ -163,6 +115,35 @@ defmodule Backplane.Admin.LogsComponents do
 
   def page_size, do: @page_size
 
+  def log_page(params, total) do
+    size = Pagination.page_size(params["page_size"], @page_size)
+    page = Pagination.page(params["page"], total, size)
+    {page, size, (page - 1) * size}
+  end
+
+  def patch_log_page(socket, params), do: patch_log_page(socket, params, socket.assigns.filters)
+
+  def patch_log_page(socket, params, filters, path \\ nil) do
+    %{page: page, page_size: size, total: total} = socket.assigns
+    requested_size = Pagination.page_size(params["page_size"], size)
+
+    requested_page =
+      if requested_size == size,
+        do: Pagination.page(params["current"], total, size, page),
+        else: 1
+
+    if {requested_page, requested_size} == {page, size} do
+      socket
+    else
+      query =
+        filters
+        |> Map.delete(:category)
+        |> filter_query_params(%{page: requested_page, page_size: requested_size})
+
+      patch_log_query(socket, query, path)
+    end
+  end
+
   def default_since do
     DateTime.utc_now()
     |> DateTime.add(-@default_range_hours * 3600, :second)
@@ -177,6 +158,54 @@ defmodule Backplane.Admin.LogsComponents do
       since: parse_datetime(params["since"]) || default_since(),
       until: parse_datetime(params["until"]) || default_until()
     }
+  end
+
+  def grid_timestamp(%DateTime{} = datetime) do
+    datetime |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
+  end
+
+  def grid_timestamp(nil), do: nil
+
+  def log_grid_filter_values(filters, fields) do
+    filters
+    |> filter_query_params()
+    |> Map.take(fields)
+    |> Map.put("time_range", [grid_timestamp(filters[:since]), grid_timestamp(filters[:until])])
+  end
+
+  def patch_grid_filters(socket, params, fields) do
+    filters =
+      params
+      |> Map.take(fields)
+      |> Map.filter(fn {_name, value} -> is_binary(value) and value != "" end)
+      |> Map.merge(grid_range(params["time_range"], socket.assigns.filters))
+
+    size = socket.assigns.page_size
+    query = if size == @page_size, do: filters, else: Map.put(filters, "page_size", size)
+    patch_log_query(socket, query)
+  end
+
+  defp grid_range([since, until], current) do
+    filter_query_params(%{
+      since: grid_bound(since, current[:since]),
+      until: grid_bound(until, current[:until])
+    })
+  end
+
+  defp grid_range(_, _), do: %{}
+
+  # The browser's timestamp validator supports milliseconds. Keep the original
+  # bound when the operator adjusts another condition without changing this one.
+  defp grid_bound(value, previous) when is_binary(value) and byte_size(value) <= 64 do
+    if value == grid_timestamp(previous), do: previous, else: parse_datetime(value)
+  end
+
+  defp grid_bound(_, _), do: nil
+
+  defp patch_log_query(socket, params, path \\ nil) do
+    query = URI.encode_query(params)
+    path = path || socket.assigns.current_path
+    Phoenix.LiveView.push_patch(socket, to: if(query == "", do: path, else: path <> "?" <> query))
   end
 
   def parse_llm_filters(params) do
@@ -275,7 +304,25 @@ defmodule Backplane.Admin.LogsComponents do
 
   defp parse_datetime(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
-      {:ok, dt, _} -> dt
+      {:ok, dt, _} ->
+        dt
+
+      {:error, :missing_offset} ->
+        parse_picker_datetime(value)
+
+      {:error, :invalid_format} when byte_size(value) == 16 ->
+        parse_picker_datetime(value <> ":00")
+
+      _ ->
+        nil
+    end
+  end
+
+  defp parse_picker_datetime(value) do
+    with {:ok, naive} <- NaiveDateTime.from_iso8601(value),
+         {:ok, datetime} <- DateTime.from_naive(naive, "Etc/UTC") do
+      datetime
+    else
       _ -> nil
     end
   end
@@ -290,7 +337,4 @@ defmodule Backplane.Admin.LogsComponents do
     |> Enum.reject(fn {_key, value} -> is_nil(value) or value == "" end)
     |> Map.new()
   end
-
-  defp datetime_param(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
-  defp datetime_param(_), do: ""
 end

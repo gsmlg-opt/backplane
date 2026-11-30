@@ -151,10 +151,10 @@ defmodule Backplane.Admin.DashboardPlanUsageLive do
             </span>
           </div>
           <div :if={limit.details != []} class="mt-2">
-            <.dm_table id={"zai-details-#{limit.type}"} data={limit.details} hover zebra>
+            <.admin_data_grid id={"zai-details-#{limit.type}"} data={limit.details} hover zebra>
               <:col :let={d} label={dgettext("admin", "Tool")}>{d.tool_name}</:col>
               <:col :let={d} label={dgettext("admin", "Used")}>{d.used}</:col>
-            </.dm_table>
+            </.admin_data_grid>
           </div>
         </div>
       </div>
@@ -179,7 +179,7 @@ defmodule Backplane.Admin.DashboardPlanUsageLive do
         </div>
       </:title>
       <div class="space-y-3">
-        <.dm_table id={"minimax-models-#{@plan.id}"} data={@data.models} hover zebra>
+        <.admin_data_grid id={"minimax-models-#{@plan.id}"} data={@data.models} hover zebra>
           <:col :let={m} label={dgettext("admin", "Category")}>{m.name}</:col>
           <:col :let={m} label={dgettext("admin", "Current (5h)")}>
             <div class="space-y-1">
@@ -205,7 +205,7 @@ defmodule Backplane.Admin.DashboardPlanUsageLive do
               </div>
             </div>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </div>
     </.dm_card>
     """
@@ -1061,7 +1061,9 @@ defmodule Backplane.Admin.DashboardPlanUsageLive do
   defp format_error(:not_found), do: dgettext("errors", "Credential not found")
   defp format_error(:decryption_failed), do: dgettext("errors", "Failed to decrypt credential")
   defp format_error(:provider_not_supported), do: dgettext("errors", "Provider not yet supported")
-  defp format_error(:missing_access_token), do: dgettext("errors", "OAuth access token is missing")
+
+  defp format_error(:missing_access_token),
+    do: dgettext("errors", "OAuth access token is missing")
 
   defp format_error(:missing_chatgpt_account_id),
     do: dgettext("errors", "OpenAI Codex account ID is missing")
@@ -1073,7 +1075,11 @@ defmodule Backplane.Admin.DashboardPlanUsageLive do
     do: dgettext("errors", "OAuth token was rejected; reconnect is required")
 
   defp format_error({:invalid_credential_kind, kind, expected}),
-    do: dgettext("errors", "Credential kind %{kind} is not %{expected}", kind: kind, expected: expected)
+    do:
+      dgettext("errors", "Credential kind %{kind} is not %{expected}",
+        kind: kind,
+        expected: expected
+      )
 
   defp format_error({:invalid_credential_auth_type, auth_type, expected}),
     do:
@@ -1101,7 +1107,8 @@ defmodule Backplane.Admin.DashboardPlanUsageLive do
   defp format_error({:refresh_error, reason}),
     do: dgettext("errors", "OAuth refresh request failed: %{reason}", reason: inspect(reason))
 
-  defp format_error({:rate_limited, nil}), do: dgettext("errors", "Usage endpoint is rate limited")
+  defp format_error({:rate_limited, nil}),
+    do: dgettext("errors", "Usage endpoint is rate limited")
 
   defp format_error({:rate_limited, seconds}),
     do: dgettext("errors", "Usage endpoint is rate limited for %{seconds}s", seconds: seconds)

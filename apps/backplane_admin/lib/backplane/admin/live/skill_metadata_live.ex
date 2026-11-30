@@ -264,7 +264,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
   defp tags_table(assigns) do
     ~H"""
     <div class="overflow-x-auto">
-      <.dm_table id="skill-tags-table" data={@tags} hover zebra>
+      <.admin_data_grid id="skill-tags-table" data={@tags} hover zebra>
         <:col :let={tag_info} label={dgettext("admin", "Tag")}>
           <span :if={@editing_tag != tag_info.tag} class="font-medium wrap-anywhere">{tag_info.tag}</span>
           <.form
@@ -286,7 +286,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
         <:col :let={tag_info} label={dgettext("admin", "Skills")}>
           {tag_info.count}
         </:col>
-        <:col :let={tag_info} label={dgettext("common", "Actions")} class="w-px">
+        <:col :if={Enum.any?(@tags, & &1.editable?)} :let={tag_info} label={dgettext("common", "Actions")} class="w-px">
           <% row_id = metadata_row_id("tag", tag_info.tag) %>
           <div :if={@editing_tag == tag_info.tag} class="flex gap-1">
             <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-save"} content={dgettext("common", "Save")} position="bottom">
@@ -355,7 +355,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
             </.dm_tooltip>
           </div>
         </:col>
-      </.dm_table>
+      </.admin_data_grid>
       <div :if={@tags == []} class="text-on-surface-variant text-sm px-4 py-3">
         {dgettext("admin", "No tags defined yet.")}
       </div>
@@ -366,7 +366,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
   defp categories_table(assigns) do
     ~H"""
     <div class="overflow-x-auto">
-      <.dm_table id="skill-categories-table" data={@categories} hover zebra>
+      <.admin_data_grid id="skill-categories-table" data={@categories} hover zebra>
         <:col :let={cat_info} label={dgettext("admin", "Category")}>
           <span :if={@editing_category != cat_info.category} class="font-medium wrap-anywhere">{cat_info.category}</span>
           <.form
@@ -388,7 +388,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
         <:col :let={cat_info} label={dgettext("admin", "Skills")}>
           {cat_info.count}
         </:col>
-        <:col :let={cat_info} label={dgettext("common", "Actions")} class="w-px">
+        <:col :if={Enum.any?(@categories, & &1.editable?)} :let={cat_info} label={dgettext("common", "Actions")} class="w-px">
           <% row_id = metadata_row_id("category", cat_info.category) %>
           <div :if={@editing_category == cat_info.category} class="flex gap-1">
             <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-save"} content={dgettext("common", "Save")} position="bottom">
@@ -459,7 +459,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
             </.dm_tooltip>
           </div>
         </:col>
-      </.dm_table>
+      </.admin_data_grid>
       <div :if={@categories == []} class="text-on-surface-variant text-sm px-4 py-3">
         {dgettext("admin", "No categories defined yet. Assign a category to a skill to create one.")}
       </div>

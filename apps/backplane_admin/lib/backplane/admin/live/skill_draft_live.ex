@@ -315,7 +315,7 @@ defmodule Backplane.Admin.SkillDraftLive do
         {dgettext("admin", "No draft skills yet. Create one to get started.")}
       </div>
 
-      <.dm_table :if={@skills != [] and not @show_form} id="draft-skills-table" data={@skills} hover zebra>
+      <.admin_data_grid :if={@skills != [] and not @show_form} id="draft-skills-table" data={@skills} hover zebra>
         <:col :let={skill} label={dgettext("common", "Name")}>
           <div class="font-medium text-on-surface">{skill.name}</div>
         </:col>
@@ -373,7 +373,7 @@ defmodule Backplane.Admin.SkillDraftLive do
             </.dm_btn>
           </div>
         </:col>
-      </.dm_table>
+      </.admin_data_grid>
     </div>
     """
   end

@@ -1,9 +1,13 @@
 defmodule Backplane.Admin.LogsMcpLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.Pagination, only: [pagination: 1]
   import Backplane.Admin.LogsComponents
 
   alias Backplane.MCP.LogQuery
+  require Logger
+
+  @grid_fields ~w(rpc_method operation outcome trace_id request_id auth_kind tool_name upstream_name)
 
   @impl true
   def mount(_params, _session, socket) do
@@ -16,9 +20,9 @@ defmodule Backplane.Admin.LogsMcpLive do
        record: nil,
        tool_calls: [],
        filters: %{},
-       time_range: %{since: default_since(), until: default_until()},
-       cursor: nil,
-       next_cursor: nil,
+       page: 1,
+       page_size: page_size(),
+       total: 0,
        error: nil
      )}
   end
@@ -36,26 +40,21 @@ defmodule Backplane.Admin.LogsMcpLive do
     {:noreply, push_event(socket, "copy-to-clipboard", %{text: text})}
   end
 
-  def handle_event("load_more", _params, socket) do
-    filters = socket.assigns.filters
-    cursor = socket.assigns.next_cursor
+  def handle_event("grid_filter_logs", params, socket) do
+    {:noreply, patch_grid_filters(socket, params, @grid_fields)}
+  end
 
-    records =
-      LogQuery.list(filters, %{limit: page_size(), cursor: cursor})
+  def handle_event("log-page", params, socket) do
+    {:noreply, patch_log_page(socket, params)}
+  end
 
-    tool_call_labels =
-      LogQuery.tool_call_labels_by_request_ids(Enum.map(records, & &1.event_id))
+  def handle_event("tool-calls-page", params, %{assigns: %{record: %{id: id}}} = socket) do
+    {:noreply, patch_log_page(socket, params, socket.assigns.filters, ~p"/system/logs/mcp/#{id}")}
+  end
 
-    last = List.last(records)
-    next_cursor = if last, do: {last.inserted_at, last.id}, else: nil
-
-    {:noreply,
-     assign(socket,
-       records: socket.assigns.records ++ records,
-       tool_call_labels: Map.merge(socket.assigns.tool_call_labels, tool_call_labels),
-       cursor: cursor,
-       next_cursor: next_cursor
-     )}
+  def handle_event("filter_tool_calls", params, %{assigns: %{record: %{id: id}}} = socket) do
+    filters = params |> Map.take(["tool_name"]) |> Map.put("page_size", socket.assigns.page_size)
+    {:noreply, push_patch(socket, to: ~p"/system/logs/mcp/#{id}?#{filters}")}
   end
 
   @impl true
@@ -109,8 +108,8 @@ defmodule Backplane.Admin.LogsMcpLive do
           <div :if={@tool_calls == []} class="text-sm text-on-surface-variant">
             {dgettext("admin", "No child tool calls linked to this request.")}
           </div>
-          <.dm_table :if={@tool_calls != []} id="mcp-tool-calls-table" data={@tool_calls} hover zebra>
-            <:col :let={row} label={dgettext("admin", "Tool")}>
+          <.admin_data_grid id="mcp-tool-calls-table" data={@tool_calls} pagination={false} filter_event="filter_tool_calls" filter_values={filter_query_params(@filters)} hover zebra>
+            <:col :let={row} label={dgettext("admin", "Tool")} filter_field="tool_name">
               <span class="font-mono text-xs">{row.tool_name}</span>
             </:col>
             <:col :let={row} label={dgettext("admin", "Upstream")}>{row.upstream_name || "-"}</:col>
@@ -122,9 +121,10 @@ defmodule Backplane.Admin.LogsMcpLive do
               <span class="font-mono text-xs">{row.arguments_hash || "-"}</span>
             </:col>
             <:col :let={row} label={dgettext("admin", "Recorded")}>
-              <.local_time datetime={row.inserted_at} format="short" />
+              <.local_time id={"mcp-tool-time-#{row.id}"} datetime={row.inserted_at} format="short" />
             </:col>
-          </.dm_table>
+          </.admin_data_grid>
+          <.pagination id="mcp-tool-calls-pagination" page={@page} page_size={@page_size} total={@total} event="tool-calls-page" />
         </section>
       </div>
     </div>
@@ -132,102 +132,86 @@ defmodule Backplane.Admin.LogsMcpLive do
   end
 
   def render(assigns) do
+    assigns = assign(assigns, :grid_fields, @grid_fields)
+
     ~H"""
     <div>
       <h1 class="mb-2 text-2xl font-bold">{dgettext("admin", "MCP Logs")}</h1>
       <p class="mb-4 text-sm text-on-surface-variant">{dgettext("admin", "Persisted MCP root proxy access records.")}</p>
 
-      <.time_range_form
-        action={~p"/system/logs/mcp"}
-        since={@time_range.since}
-        until={@time_range.until}
-        fields={[
-          %{name: "rpc_method", placeholder: dgettext("admin", "RPC method"), value: @filters[:rpc_method]},
-          %{name: "operation", placeholder: dgettext("admin", "Operation"), value: @filters[:operation]},
-          %{name: "outcome", placeholder: dgettext("admin", "Outcome"), value: @filters[:outcome]},
-          %{name: "auth_kind", placeholder: dgettext("admin", "Auth kind"), value: @filters[:auth_kind]},
-          %{name: "tool_name", placeholder: dgettext("admin", "Tool name (child filter)"), value: @filters[:tool_name]},
-          %{name: "upstream_name", placeholder: dgettext("admin", "Upstream"), value: @filters[:upstream_name]}
-        ]}
-      />
-
       <div :if={@loading}>
         <.loading_state />
       </div>
 
-      <div :if={!@loading and @records == []}>
-        <.empty_state title={dgettext("admin", "No MCP logs found")} message={dgettext("admin", "Try widening the time range or clearing filters.")} />
-      </div>
+      <.error_state :if={@error} title={dgettext("admin", "Records unavailable")} message={@error} />
 
-      <div :if={!@loading and @records != []} id="mcp-logs-table-scroll" class="min-w-0 w-full overflow-x-auto">
-        <.dm_table id="mcp-logs-table" data={@records} hover zebra>
+      <div :if={!@loading and !@error} id="mcp-logs-table-scroll" class="min-w-0 w-full overflow-x-auto">
+        <.admin_data_grid id="mcp-logs-table" data={@records} pagination={false} filter_values={log_grid_filter_values(@filters, @grid_fields)} hover zebra>
           <:col :let={row} label={dgettext("admin", "Client")}>
             <.client_cell client={client_label(row)} source_ip={row.remote_ip} id={"mcp-log-client-#{row.id}"} />
           </:col>
-          <:col :let={row} label={dgettext("admin", "Provider")}>{provider_label(row, @tool_call_labels)}</:col>
-          <:col :let={row} label={dgettext("admin", "Method")}>
-            <.link navigate={~p"/system/logs/mcp/#{row.id}"} class="font-mono text-xs text-primary underline">
+          <:col :let={row} label={dgettext("admin", "Provider")} filter_field="upstream_name">{provider_label(row, @tool_call_labels)}</:col>
+          <:col :let={row} label={dgettext("admin", "Method")} filter_field="rpc_method">
+            <.link data-grid-value={row.rpc_method || ""} navigate={~p"/system/logs/mcp/#{row.id}"} class="font-mono text-xs text-primary underline">
               {row.rpc_method || row.operation}
             </.link>
           </:col>
-          <:col :let={row} label={dgettext("admin", "Tool")}>{tool_label(row, @tool_call_labels)}</:col>
-          <:col :let={row} label={dgettext("admin", "Operation")}>{row.operation}</:col>
-          <:col :let={row} label={dgettext("admin", "Outcome")}>
+          <:col :let={row} label={dgettext("admin", "Tool")} filter_field="tool_name">{tool_label(row, @tool_call_labels)}</:col>
+          <:col :let={row} label={dgettext("admin", "Operation")} filter_field="operation">{row.operation}</:col>
+          <:col :let={row} label={dgettext("admin", "Outcome")} filter_field="outcome">
             <.dm_badge variant={outcome_badge_variant(row.outcome)} size="sm">{row.outcome}</.dm_badge>
           </:col>
-          <:col :let={row} label={dgettext("admin", "Auth")}>{row.auth_kind || "-"}</:col>
+          <:col :let={row} label={dgettext("admin", "Auth")} filter_field="auth_kind">{row.auth_kind || "-"}</:col>
           <:col :let={row} label={dgettext("admin", "Duration")}>{dgettext("admin", "%{value} ms", value: row.duration_ms || "-")}</:col>
-          <:col :let={row} label={dgettext("admin", "Recorded")}>
-            <.local_time datetime={row.inserted_at} format="short" />
+          <:col :let={row} label={dgettext("admin", "Recorded")} filter_label={dgettext("admin", "Time range (UTC)")} filter_field="time_range" value_type="timestamp" filter_operators={["range"]}>
+            <span data-grid-value={grid_timestamp(row.inserted_at)}><.local_time id={"mcp-log-time-#{row.id}"} datetime={row.inserted_at} format="short" /></span>
           </:col>
-        </.dm_table>
+          <:col :let={row} label={dgettext("admin", "Request ID")} filter_field="request_id" hidden class="hidden" label_class="hidden">{row.request_id}</:col>
+          <:col :let={row} label={dgettext("admin", "Trace ID")} filter_field="trace_id" hidden class="hidden" label_class="hidden">{row.trace_id}</:col>
+        </.admin_data_grid>
       </div>
 
-      <div :if={@next_cursor} class="mt-4">
-        <.dm_btn phx-click="load_more" size="sm">{dgettext("common", "Load more")}</.dm_btn>
-      </div>
+      <.pagination :if={!@error} id="mcp-logs-pagination" page={@page} page_size={@page_size} total={@total} event="log-page" />
     </div>
     """
   end
 
   defp load_index(socket, params) do
-    filters = parse_mcp_filters(params) |> Map.drop([:tool_name, :upstream_name])
-    time_range = parse_time_range(params)
-    cursor = parse_cursor(params["cursor"])
-
-    records =
-      LogQuery.list(filters, %{limit: page_size(), cursor: cursor})
+    filters = parse_mcp_filters(params)
+    total = LogQuery.count(filters)
+    {page, page_size, offset} = log_page(params, total)
+    records = LogQuery.list(filters, %{limit: page_size, offset: offset})
 
     tool_call_labels =
       LogQuery.tool_call_labels_by_request_ids(Enum.map(records, & &1.event_id))
-
-    last = List.last(records)
-    next_cursor = if length(records) == page_size() and last, do: {last.inserted_at, last.id}
 
     {:noreply,
      assign(socket,
        loading: false,
        records: records,
        tool_call_labels: tool_call_labels,
-       filters: parse_mcp_filters(params),
-       time_range: time_range,
-       cursor: cursor,
-       next_cursor: next_cursor,
+       filters: filters,
+       page: page,
+       page_size: page_size,
+       total: total,
        error: nil,
        record: nil,
        tool_calls: []
      )}
   rescue
     error ->
+      Logger.warning("MCP logs query failed (#{inspect(error.__struct__)})")
+
       {:noreply,
        assign(socket,
          loading: false,
          records: [],
-         error: Exception.message(error)
+         total: 0,
+         error: dgettext("errors", "Could not load logs.")
        )}
   end
 
-  defp load_detail(socket, %{"id" => id}) do
+  defp load_detail(socket, %{"id" => id} = params) do
     case LogQuery.get(id) do
       nil ->
         {:noreply,
@@ -238,26 +222,30 @@ defmodule Backplane.Admin.LogsMcpLive do
          )}
 
       record ->
+        filters =
+          case params["tool_name"] do
+            name when is_binary(name) and name != "" -> %{tool_name: name}
+            _ -> %{}
+          end
+
+        total = LogQuery.count_related_tool_calls(record, filters)
+        {page, page_size, offset} = log_page(params, total)
+
         tool_calls =
-          []
-          |> maybe_append_tool_calls(record.event_id, &LogQuery.list_tool_calls_for_request/2)
-          |> maybe_append_tool_calls(record.trace_id, &LogQuery.list_tool_calls_for_trace/2)
-          |> Enum.uniq_by(& &1.id)
+          LogQuery.list_related_tool_calls(record, filters, %{limit: page_size, offset: offset})
 
         {:noreply,
          assign(socket,
            loading: false,
            record: record,
            tool_calls: tool_calls,
+           filters: filters,
+           page: page,
+           page_size: page_size,
+           total: total,
            error: nil
          )}
     end
-  end
-
-  defp maybe_append_tool_calls(acc, nil, _fun), do: acc
-
-  defp maybe_append_tool_calls(acc, id, fun) do
-    acc ++ fun.(id, %{limit: 100})
   end
 
   defp client_label(%{client_name: name, client_version: version})

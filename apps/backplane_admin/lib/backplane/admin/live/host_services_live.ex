@@ -200,7 +200,7 @@ defmodule Backplane.Admin.HostServicesLive do
           {dgettext("admin", "No API services configured. Use Add API Service to configure one.")}
         </p>
         <div :if={@services != []} class="overflow-x-auto" role="region" aria-labelledby="host-api-services-heading" tabindex="0">
-          <.dm_table id="host-api-services-table" data={@services} class="w-full" compact hover>
+          <.admin_data_grid id="host-api-services-table" data={@services} class="w-full" compact hover>
             <:col :let={service} label={dgettext("common", "Name")} class="min-w-28 wrap-anywhere">
               <span id={"host-api-service-#{service.id}"} class="font-medium">{service.name}</span>
             </:col>
@@ -242,7 +242,7 @@ defmodule Backplane.Admin.HostServicesLive do
                 </.dm_tooltip>
               </div>
             </:col>
-          </.dm_table>
+          </.admin_data_grid>
         </div>
       </section>
 

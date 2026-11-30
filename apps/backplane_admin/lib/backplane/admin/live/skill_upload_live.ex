@@ -581,7 +581,7 @@ defmodule Backplane.Admin.SkillUploadLive do
         {dgettext("admin", "No uploaded skills yet. Upload a package above or push via the API.")}
       </div>
 
-      <.dm_table :if={@skills != []} id="upload-skills-table" data={@skills} hover zebra>
+      <.admin_data_grid :if={@skills != []} id="upload-skills-table" data={@skills} hover zebra>
         <:col :let={skill} label={dgettext("common", "Name")}>
           <.link patch={~p"/skills/upload/#{skill.id}"} class="font-medium text-primary hover:underline">
             {skill.name}
@@ -649,7 +649,7 @@ defmodule Backplane.Admin.SkillUploadLive do
             </.dm_tooltip>
           </div>
         </:col>
-      </.dm_table>
+      </.admin_data_grid>
     </div>
     """
   end

@@ -457,60 +457,61 @@ defmodule Backplane.Admin.AgentMcpLive do
             {dgettext("admin", "Disable selected")}
           </.dm_btn>
         </div>
-        <div class="overflow-x-auto">
-          <table id="proxied-mcp-catalog" class="min-w-full text-sm">
-            <thead class="bg-surface-container-high text-on-surface">
-              <tr>
-                <th scope="col" class="w-12 min-w-12 max-w-12 px-3 py-2 text-center">
-                  <input
-                    id="select-all-proxied-mcp"
-                    type="checkbox"
-                    class="checkbox checkbox-sm"
-                    aria-label={dgettext("admin", "Select all proxied MCP servers")}
-                    aria-checked={@selection_state}
-                    checked={@selection_state == "true"}
-                    phx-hook="SkillConfigSelection"
-                    phx-click="select_all_proxied"
-                  />
-                </th>
-                <th scope="col" class="px-3 py-2 text-left">{dgettext("common", "Name")}</th>
-                <th scope="col" class="px-3 py-2 text-left">{dgettext("admin", "Prefix")}</th>
-                <th scope="col" class="px-3 py-2 text-left">{dgettext("admin", "Source")}</th>
-                <th scope="col" class="px-3 py-2 text-left">{dgettext("common", "Status")}</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-outline-variant">
-              <tr :for={server <- @proxied_servers} id={"proxied-#{server.id}"}>
-                <td class="px-3 py-1.5 text-center">
-                  <input
-                    type="checkbox"
-                    class="checkbox checkbox-sm"
-                    name="proxied[selection][]"
-                    value={server.id}
-                    checked={MapSet.member?(@proxied_selection, server.id)}
-                    aria-label={dgettext("admin", "Select %{name}", name: server.name)}
-                    phx-click="select_proxied"
-                    phx-value-id={server.id}
-                  />
-                </td>
-                <td class="px-3 py-1.5 font-medium">{server.name}</td>
-                <td class="px-3 py-1.5 font-mono text-xs">{server.prefix}::</td>
-                <td class="px-3 py-1.5">
-                  <.dm_badge variant="info" size="sm">
-                    {if server.kind == :managed, do: dgettext("admin", "Managed"), else: dgettext("admin", "Upstream")}
-                  </.dm_badge>
-                  <.dm_badge :if={!server.enabled} variant="warning" size="sm">{dgettext("admin", "Source unavailable")}</.dm_badge>
-                </td>
-                <td class="px-3 py-1.5" data-proxied={to_string(server.proxied)}>
-                  <.dm_badge variant={if server.proxied, do: "success", else: "ghost"} size="sm">
-                    {if server.proxied, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
-                  </.dm_badge>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
       </.form>
+      <.enhance_data_grid :if={@proxied_servers != []} id="proxied-mcp-grid" class="overflow-x-auto">
+        <table id="proxied-mcp-catalog" class="min-w-full text-sm">
+          <thead class="bg-surface-container-high text-on-surface">
+            <tr>
+              <th scope="col" class="w-12 min-w-12 max-w-12 px-3 py-2 text-center">
+                <input
+                  id="select-all-proxied-mcp"
+                  type="checkbox"
+                  class="checkbox checkbox-sm"
+                  aria-label={dgettext("admin", "Select all proxied MCP servers")}
+                  aria-checked={@selection_state}
+                  checked={@selection_state == "true"}
+                  phx-hook="SkillConfigSelection"
+                  phx-click="select_all_proxied"
+                />
+              </th>
+              <th scope="col" class="px-3 py-2 text-left">{dgettext("common", "Name")}</th>
+              <th scope="col" class="px-3 py-2 text-left">{dgettext("admin", "Prefix")}</th>
+              <th scope="col" class="px-3 py-2 text-left">{dgettext("admin", "Source")}</th>
+              <th scope="col" class="px-3 py-2 text-left">{dgettext("common", "Status")}</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-outline-variant">
+            <tr :for={server <- @proxied_servers} id={"proxied-#{server.id}"}>
+              <td class="px-3 py-1.5 text-center">
+                <input
+                  type="checkbox"
+                  class="checkbox checkbox-sm"
+                  name="proxied[selection][]"
+                  form="proxied-mcp-selection"
+                  value={server.id}
+                  checked={MapSet.member?(@proxied_selection, server.id)}
+                  aria-label={dgettext("admin", "Select %{name}", name: server.name)}
+                  phx-click="select_proxied"
+                  phx-value-id={server.id}
+                />
+              </td>
+              <td class="px-3 py-1.5 font-medium">{server.name}</td>
+              <td class="px-3 py-1.5 font-mono text-xs">{server.prefix}::</td>
+              <td class="px-3 py-1.5">
+                <.dm_badge variant="info" size="sm">
+                  {if server.kind == :managed, do: dgettext("admin", "Managed"), else: dgettext("admin", "Upstream")}
+                </.dm_badge>
+                <.dm_badge :if={!server.enabled} variant="warning" size="sm">{dgettext("admin", "Source unavailable")}</.dm_badge>
+              </td>
+              <td class="px-3 py-1.5" data-proxied={to_string(server.proxied)}>
+                <.dm_badge variant={if server.proxied, do: "success", else: "ghost"} size="sm">
+                  {if server.proxied, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
+                </.dm_badge>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </.enhance_data_grid>
     </section>
     """
   end
@@ -519,7 +520,7 @@ defmodule Backplane.Admin.AgentMcpLive do
     ~H"""
     <div>
       <section class="mb-8">
-        <div class="overflow-x-auto">
+        <.enhance_data_grid id="host-agent-mcp-grid" class="overflow-x-auto">
           <table id="host-agent-mcp-catalog" class="min-w-full text-sm">
             <thead class="bg-surface-container-high text-on-surface">
               <tr>
@@ -639,7 +640,7 @@ defmodule Backplane.Admin.AgentMcpLive do
               </tr>
             </tbody>
           </table>
-        </div>
+        </.enhance_data_grid>
       </section>
     </div>
     """

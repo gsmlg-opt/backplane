@@ -94,7 +94,8 @@ defmodule Backplane.Admin.ApiUsageLive do
             {:noreply, load_accounts(socket)}
 
           {:error, _reason} ->
-            {:noreply, put_flash(socket, :error, dgettext("errors", "Could not change API account"))}
+            {:noreply,
+             put_flash(socket, :error, dgettext("errors", "Could not change API account"))}
         end
     end
   end
@@ -218,7 +219,7 @@ defmodule Backplane.Admin.ApiUsageLive do
         {dgettext("admin", "No API accounts configured. Add an account using an API-key credential from the vault.")}
       </p>
 
-      <.dm_table :if={!@editing && @accounts != []} id="monitor-api-accounts-table" data={@accounts} hover zebra>
+      <.admin_data_grid :if={!@editing && @accounts != []} id="monitor-api-accounts-table" data={@accounts} hover zebra>
         <:col :let={account} label={dgettext("common", "Name")}>
           <div id={"api-account-#{account.id}"} class="font-medium text-on-surface">{account.name}</div>
         </:col>
@@ -269,7 +270,7 @@ defmodule Backplane.Admin.ApiUsageLive do
             </.dm_tooltip>
           </div>
         </:col>
-      </.dm_table>
+      </.admin_data_grid>
     </div>
     """
   end

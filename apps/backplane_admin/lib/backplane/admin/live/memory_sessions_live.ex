@@ -10,8 +10,7 @@ defmodule Backplane.Admin.MemorySessionsLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    {:ok,
-     assign(socket, current_path: "/memory/sessions", sessions: [])}
+    {:ok, assign(socket, current_path: "/memory/sessions", sessions: [])}
   end
 
   @impl true
@@ -25,8 +24,11 @@ defmodule Backplane.Admin.MemorySessionsLive do
   def handle_event("retry-distillation", %{"subject_id" => subject_id}, socket) do
     socket =
       case Distillations.retry(subject_id) do
-        {:ok, _row} -> put_flash(socket, :info, dgettext("admin", "Distillation scheduled"))
-        {:error, :not_found} -> put_flash(socket, :error, dgettext("errors", "Session cannot be retried"))
+        {:ok, _row} ->
+          put_flash(socket, :info, dgettext("admin", "Distillation scheduled"))
+
+        {:error, :not_found} ->
+          put_flash(socket, :error, dgettext("errors", "Session cannot be retried"))
       end
 
     {:noreply, assign(socket, sessions: AdminQueries.recent_sessions(100))}
@@ -49,7 +51,7 @@ defmodule Backplane.Admin.MemorySessionsLive do
         description={dgettext("admin", "No sessions have been captured yet.")}
       />
       <div :if={@sessions != []} class="min-w-0 w-full overflow-x-auto">
-        <.dm_table id="memory-sessions-table" data={@sessions} hover zebra>
+        <.admin_data_grid id="memory-sessions-table" data={@sessions} hover zebra>
           <:col :let={s} label={dgettext("admin", "Session")}><span class="break-all">{s.session.session_id}</span></:col>
           <:col :let={s} label={dgettext("admin", "Host")}>{s.session.host_id}</:col>
           <:col :let={s} label={dgettext("admin", "Agent")}>{s.session.agent_id}</:col>
@@ -85,7 +87,7 @@ defmodule Backplane.Admin.MemorySessionsLive do
               {dgettext("common", "Retry")}
             </.dm_btn>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </div>
     </div>
     """

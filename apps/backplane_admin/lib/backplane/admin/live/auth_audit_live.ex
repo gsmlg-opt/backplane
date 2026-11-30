@@ -24,6 +24,12 @@ defmodule Backplane.Admin.AuthAuditLive do
   end
 
   @impl true
+  def handle_event("filter", params, socket) do
+    filters = params |> audit_filters() |> Map.reject(fn {_key, value} -> value == "" end)
+    {:noreply, push_patch(socket, to: ~p"/auth/audit?#{filters}")}
+  end
+
+  @impl true
   def render(assigns) do
     ~H"""
     <div class="space-y-4">
@@ -37,60 +43,23 @@ defmodule Backplane.Admin.AuthAuditLive do
       <.dm_card variant="bordered">
         <:title>{dgettext("user", "Audit Events")}</:title>
 
-        <form
-          id="auth-audit-filter-form"
-          method="get"
-          action="/auth/audit"
-          class="mb-4 grid gap-3 md:grid-cols-4"
-        >
-          <input
-            class="rounded-md border border-outline bg-surface px-3 py-2 text-sm"
-            name="event_type"
-            placeholder={dgettext("user", "Event type")}
-            value={@filters["event_type"]}
-          />
-          <select
-            class="rounded-md border border-outline bg-surface px-3 py-2 text-sm"
-            name="severity"
-          >
-            <option value="" selected={@filters["severity"] == ""}>{dgettext("user", "All severities")}</option>
-            <option value="info" selected={@filters["severity"] == "info"}>info</option>
-            <option value="warning" selected={@filters["severity"] == "warning"}>warning</option>
-            <option value="error" selected={@filters["severity"] == "error"}>error</option>
-          </select>
-          <input
-            class="rounded-md border border-outline bg-surface px-3 py-2 text-sm"
-            name="target_type"
-            placeholder={dgettext("user", "Target type")}
-            value={@filters["target_type"]}
-          />
-          <div class="flex gap-2">
-            <input
-              class="min-w-0 flex-1 rounded-md border border-outline bg-surface px-3 py-2 text-sm"
-              name="search"
-              placeholder={dgettext("user", "Search ids")}
-              value={@filters["search"]}
-            />
-            <.dm_btn type="submit" variant="primary" size="sm">{dgettext("common", "Filter")}</.dm_btn>
-          </div>
-        </form>
-
         <div :if={@events == []} class="py-8 text-center text-on-surface-variant">
           {dgettext("user", "No Auth audit events recorded.")}
         </div>
 
-        <.dm_table :if={@events != []} id="auth-audit-table" data={@events} hover zebra>
-          <:col :let={event} label={dgettext("user", "Event")}>
+        <.admin_data_grid id="auth-audit-table" data={@events} hover zebra keyword_field="search" filter_event="filter" filter_values={@filters}>
+          <:col :let={event} label={dgettext("user", "Event")} filter_field="event_type">
             <div class="font-medium">{event.event_type}</div>
             <code class="text-xs text-on-surface-variant">{event.id}</code>
           </:col>
-          <:col :let={event} label={dgettext("user", "Severity")}>
+          <:col :let={event} label={dgettext("user", "Severity")} filter_field="severity"
+            filter_options={for severity <- ~w(info warning error), do: %{value: severity, label: severity}}>
             <.dm_badge variant={severity_variant(event.severity)}>{event.severity}</.dm_badge>
           </:col>
           <:col :let={event} label={dgettext("user", "Actor")}>
             <span class="text-sm">{actor_label(event)}</span>
           </:col>
-          <:col :let={event} label={dgettext("user", "Target")}>
+          <:col :let={event} label={dgettext("user", "Target")} filter_field="target_type">
             <span class="text-sm">{target_label(event)}</span>
           </:col>
           <:col :let={event} label={dgettext("user", "Metadata")}>
@@ -99,7 +68,7 @@ defmodule Backplane.Admin.AuthAuditLive do
           <:col :let={event} label={dgettext("user", "Recorded")}>
             <span class="text-sm text-on-surface-variant">{format_datetime(event.inserted_at)}</span>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </.dm_card>
     </div>
     """

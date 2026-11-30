@@ -100,8 +100,8 @@ defmodule Backplane.Admin.EndpointTest do
   test "admin theme state is owned by the DuskMoon hook" do
     app_js = File.read!(Path.expand("../../../assets/js/app.js", __DIR__))
 
-    assert app_js =~
-             "hooks: {...DuskmoonHooks, DuskmoonLeftMenu: SessionLeftMenu, AdminSidebarSession, ReplayKeyboard, ThemeSegmentControl, OpenAIServiceModal}"
+    assert app_js =~ ~r/hooks:\s*\{\s*\.\.\.DuskmoonHooks,\s*DuskmoonLeftMenu: SessionLeftMenu,/
+    assert app_js =~ ~r/hooks:\s*\{[^}]*\bThemeSegmentControl,/
 
     refute app_js =~ ".theme-controller-dropdown"
     refute app_js =~ ~s|removeAttribute("data-theme")|

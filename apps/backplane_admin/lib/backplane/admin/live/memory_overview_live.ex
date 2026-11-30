@@ -73,11 +73,11 @@ defmodule Backplane.Admin.MemoryOverviewLive do
 
       <h2 class="mt-6 font-semibold">{dgettext("admin", "Records by kind and status")}</h2>
       <p :if={@rows == []} id="memory-overview-no-records" class="text-sm text-on-surface-variant">{dgettext("admin", "No records yet.")}</p>
-      <.dm_table :if={@rows != []} id="memory-record-counts" data={@rows} zebra>
+      <.admin_data_grid :if={@rows != []} id="memory-record-counts" data={@rows} zebra>
         <:col :let={{kind, _s, _n}} label={dgettext("admin", "Kind")}>{kind}</:col>
         <:col :let={{_k, status, _n}} label={dgettext("common", "Status")}>{status}</:col>
         <:col :let={{_k, _s, n}} label={dgettext("admin", "Count")}>{n}</:col>
-      </.dm_table>
+      </.admin_data_grid>
     </div>
     """
   end

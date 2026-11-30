@@ -153,26 +153,70 @@ defmodule Backplane.Admin.SkillLiveTest do
 
       {:ok, view, _html} = live(conn, "/skills/browse")
       selection = "upstream:#{first.id}"
-      option = "#skill-browse-source option[value='#{selection}']"
+      grid = "#skills-browse-table-grid"
+      assert has_element?(view, grid <> ~s([data-columns*="upstream:Browser Tools"]))
+      assert has_element?(view, grid <> ~s([data-columns*="upstream:#{second.id}"]))
 
-      assert has_element?(view, option, "upstream:Browser Tools")
-
-      assert has_element?(
-               view,
-               "#skill-browse-source option[value='upstream:#{second.id}']",
-               "upstream:Other Tools"
-             )
-
-      view |> form("#skill-browse-filter", %{"source_kind" => selection}) |> render_change()
+      render_hook(view, "filter", %{"source_kind" => selection})
       assert_patch(view, "/skills/browse?#{URI.encode_query(%{source_kind: selection})}")
-      assert has_element?(view, option <> "[selected]")
+      assert has_element?(view, grid <> ~s([data-filter-values*="#{selection}"]))
       refute has_element?(view, "[id='view-skill-#{other_skill.id}']")
 
       view |> element(~s(#skill-browse-pagination [aria-label="Page 2"])) |> render_click()
       assert_patch(view, "/skills/browse?#{URI.encode_query(%{page: 2, source_kind: selection})}")
-      assert has_element?(view, option <> "[selected]")
+      assert has_element?(view, grid <> ~s([data-filter-values*="#{selection}"]))
       assert has_element?(view, "#skills-browse-table tbody tr", "browser-25")
       refute has_element?(view, "[id='view-skill-#{other_skill.id}']")
+    end
+
+    test "size conditions filter database bytes before pagination", %{conn: conn} do
+      now = DateTime.utc_now()
+
+      entries =
+        for index <- 1..21 do
+          name = "size-test-" <> String.pad_leading(Integer.to_string(index), 2, "0")
+
+          %{
+            id: "skill/#{name}",
+            slug: name,
+            name: name,
+            content: "Body",
+            source_kind: "database",
+            size_bytes: index * 1024,
+            inserted_at: now,
+            updated_at: now
+          }
+        end
+
+      Repo.insert_all(Skill, entries)
+      {:ok, view, _html} = live(conn, "/skills/browse")
+
+      render_hook(view, "filter", %{"q" => "size-test", "size_bytes" => [2048, nil]})
+      assert has_element?(view, "#skill-browse-pagination-range", "1–20/20")
+      refute has_element?(view, "#skills-browse-table tbody tr", "size-test-01")
+      assert has_element?(view, "#skills-browse-table [data-grid-value='2048']", "2.0 KiB")
+
+      view |> form("#skill-browse-pagination-size", %{"page_size" => "10"}) |> render_change()
+      assert has_element?(view, "#skill-browse-pagination-range", "1–10/20")
+      assert has_element?(view, "#skill-browse-pagination-size option[value='25']")
+      view |> form("#skill-browse-pagination-jumper", %{"current" => "2"}) |> render_submit()
+      assert has_element?(view, "#skill-browse-pagination-range", "11–20/20")
+
+      render_hook(view, "filter", %{"q" => "size-test", "size_bytes" => [nil, 2048]})
+      assert has_element?(view, "#skill-browse-pagination-range", "1–2/2")
+      assert has_element?(view, "#skills-browse-table [data-grid-value='2048']")
+
+      render_hook(view, "filter", %{"q" => "size-test", "size_bytes" => 2048})
+      assert has_element?(view, "#skill-browse-pagination-range", "1–1/1")
+
+      for {operator, count} <- [{"gt", 19}, {"gte", 20}, {"lt", 1}, {"lte", 2}] do
+        render_hook(view, "filter", %{
+          "q" => "size-test",
+          "size_bytes" => %{"operator" => operator, "value" => 2048}
+        })
+
+        assert has_element?(view, "#skill-browse-pagination-range", "1–#{min(count, 10)}/#{count}")
+      end
     end
 
     test "numbered pages keep the filters and show the surrounding range", %{conn: conn} do
@@ -208,7 +252,7 @@ defmodule Backplane.Admin.SkillLiveTest do
             else: node |> Floki.text() |> String.trim()
         end)
 
-      assert page_range == ["1", :gap, "4", "5", "6", "7", "8", :gap, "11"]
+      assert page_range == ["1", :gap, "5", "6", "7", :gap, "11"]
       assert has_element?(view, nav <> " [aria-current=page]", "6")
 
       view |> element(nav <> ~s( [aria-label="Page 11"])) |> render_click()
@@ -364,7 +408,7 @@ defmodule Backplane.Admin.SkillLiveTest do
     |> element(~s(button[phx-click=set-selected-loading][phx-value-always=true]))
     |> render_click()
 
-    view |> form("#skill-config-filter", %{"q" => "Beta"}) |> render_change()
+    render_hook(view, "filter", %{"q" => "Beta"})
     refute has_element?(view, "button[phx-click=set-selected-loading]")
     {:ok, _} = Skills.set_always_return(%{b.id => true})
     view |> element("#skill-config-selection-actions button[phx-click=save]") |> render_click()
@@ -403,7 +447,7 @@ defmodule Backplane.Admin.SkillLiveTest do
     set_always = "button[phx-click=set-selected-loading][phx-value-always=true]"
     set_search = "button[phx-click=set-selected-loading][phx-value-always=false]"
     save = "#skill-config-selection-actions button[phx-click=save]"
-    filter = fn q -> view |> form("#skill-config-filter", %{"q" => q}) |> render_change() end
+    filter = fn q -> render_hook(view, "filter", %{"q" => q}) end
 
     filter.("Batch")
     assert has_element?(view, ~s(td[data-label="Status"] .badge), "pending")
@@ -437,7 +481,7 @@ defmodule Backplane.Admin.SkillLiveTest do
     refute has_element?(view, ~s(td[data-label="Always return"] .badge), "Always return")
 
     filter.("nonmatching")
-    refute has_element?(view, "#skill-config-pagination")
+    assert has_element?(view, "#skill-config-pagination-range", "0–0/0")
     assert has_element?(view, page_select <> "[aria-checked=false][disabled]")
     view |> element(save) |> render_click()
 
@@ -449,6 +493,22 @@ defmodule Backplane.Admin.SkillLiveTest do
   end
 
   describe "Metadata page" do
+    test "hides the actions column for read-only tags and categories", %{conn: conn} do
+      {_source, skill} = create_upstream_with_skill("read-only-metadata")
+
+      skill
+      |> Ecto.Changeset.change(tags: ["upstream-tag"], category: "Upstream category")
+      |> Repo.update!()
+
+      {:ok, view, _} = live(conn, "/skills/metadata")
+      assert has_element?(view, "#skill-tags-table tbody td", "upstream-tag")
+      refute has_element?(view, "#skill-tags-table th", "Actions")
+
+      view |> element(~s([role="tab"]), "Categories") |> render_click()
+      assert has_element?(view, "#skill-categories-table tbody td", "Upstream category")
+      refute has_element?(view, "#skill-categories-table th", "Actions")
+    end
+
     test "switches between tag and category tables", %{conn: conn, tmp_dir: tmp_dir} do
       skill = ingest_archive!(tmp_dir, "metadata-skill", tags: ["metadata-tag"])
       assert {:ok, _} = Skills.update(skill, %{category: "Metadata category"})
@@ -692,7 +752,8 @@ defmodule Backplane.Admin.SkillLiveTest do
 
       assert has_element?(view, "a[id='view-skill-#{skill.id}']")
       refute has_element?(view, "[phx-click='toggle-select'][phx-value-id='#{skill.id}']")
-      assert has_element?(view, "[phx-click='toggle-select-all'][disabled]")
+      refute has_element?(view, "[phx-click='toggle-select-all']")
+      assert has_element?(view, "#skills-browse-table thead th:first-child", "Name")
       render_click(view, "toggle-select", %{"id" => skill.id})
       refute has_element?(view, "#delete-selected-skills")
     end

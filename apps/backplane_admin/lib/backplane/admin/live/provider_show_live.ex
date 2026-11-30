@@ -1037,7 +1037,7 @@ defmodule Backplane.Admin.ProviderShowLive do
           </div>
         </div>
 
-        <.dm_table
+        <.admin_data_grid
           :if={@provider.models != [] and not antigravity_provider?(@provider)}
           id="provider-models-table"
           data={@provider.models}
@@ -1146,7 +1146,7 @@ defmodule Backplane.Admin.ProviderShowLive do
               </.dm_tooltip>
             </div>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </.dm_card>
     </div>
     """

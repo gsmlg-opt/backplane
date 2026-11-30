@@ -31,6 +31,148 @@ defmodule Backplane.Admin.LogsLiveTest do
     assert html =~ "dispatched"
   end
 
+  test "advanced log search applies UTC bounds and preserves other active conditions", %{
+    conn: conn
+  } do
+    recent = ~U[2026-01-15 12:30:30.000000Z]
+    earlier = ~U[2026-01-15 12:29:59.000000Z]
+
+    for inserted_at <- [recent, earlier] do
+      insert_llm_log(%{requested_model: "range-model", inserted_at: inserted_at})
+      insert_mcp_log(%{rpc_method: "range/method", inserted_at: inserted_at})
+
+      Repo.insert!(%Backplane.Admin.Audit.Event{
+        action: "range-action",
+        target_type: "fixture",
+        inserted_at: inserted_at
+      })
+    end
+
+    bounds = %{"since" => "2026-01-15T12:30", "until" => "2026-01-15T13:31:00+01:00"}
+
+    for {path, filters, selector} <- [
+          {"/system/logs/llm", %{"model" => "range-model"}, "#llm-logs-table"},
+          {"/system/logs/mcp", %{"rpc_method" => "range/method"}, "#mcp-logs-table"},
+          {"/system/logs/audit", %{"action" => "range-action"}, "#admin-audit-table"}
+        ] do
+      query = bounds |> Map.merge(filters) |> URI.encode_query()
+      {:ok, view, _html} = live_with_sandbox(conn, path <> "?" <> query)
+
+      refute has_element?(view, "#log-filters")
+      grid = selector <> "-grid"
+
+      [raw_filters] =
+        Floki.attribute(Floki.parse_fragment!(render(view)), grid, "data-filter-values")
+
+      assert JSON.decode!(raw_filters) ==
+               Map.put(filters, "time_range", ["2026-01-15T12:30:00Z", "2026-01-15T12:31:00Z"])
+
+      [raw_columns] = Floki.attribute(Floki.parse_fragment!(render(view)), grid, "data-columns")
+
+      assert Enum.any?(
+               JSON.decode!(raw_columns),
+               &match?(
+                 %{
+                   "filter_field" => "time_range",
+                   "filter_label" => "Time range (UTC)",
+                   "filter_operators" => ["range"],
+                   "value_type" => "timestamp"
+                 },
+                 &1
+               )
+             )
+
+      recent_time = selector <> ~s( local-time[data-datetime^="2026-01-15T12:30:30"])
+      earlier_time = selector <> ~s( local-time[data-datetime^="2026-01-15T12:29:59"])
+      assert has_element?(view, recent_time)
+      refute has_element?(view, earlier_time)
+
+      new_bounds = %{"since" => "2026-01-15T12:29:00Z", "until" => "2026-01-15T12:30:00Z"}
+
+      render_hook(
+        view,
+        "grid_filter_logs",
+        Map.put(filters, "time_range", [new_bounds["since"], new_bounds["until"]])
+      )
+
+      assert_patch(view, path <> "?" <> URI.encode_query(Map.merge(new_bounds, filters)))
+      assert has_element?(view, earlier_time)
+      refute has_element?(view, recent_time)
+    end
+  end
+
+  test "advanced log conditions filter the persisted window and can be cleared from an empty grid",
+       %{conn: conn} do
+    matching = insert_llm_log(%{requested_model: "grid-filter-match"})
+    other = insert_llm_log(%{requested_model: "grid-filter-other"})
+    since = DateTime.add(DateTime.utc_now(), -3_600, :second)
+    until = DateTime.add(DateTime.utc_now(), 60, :second)
+    bounds = %{"since" => DateTime.to_iso8601(since), "until" => DateTime.to_iso8601(until)}
+    times = [since, until] |> Enum.map(&Backplane.Admin.LogsComponents.grid_timestamp/1)
+    path = "/system/logs/llm"
+    url = path <> "?" <> URI.encode_query(bounds)
+    {:ok, view, _html} = live_with_sandbox(conn, url)
+    assert_patch(view, url)
+
+    render_hook(view, "grid_filter_logs", %{
+      "model" => matching.requested_model,
+      "time_range" => times,
+      "cursor" => "ignored"
+    })
+
+    assert URI.decode_query(URI.parse(assert_patch(view)).query) ==
+             Map.put(bounds, "model", matching.requested_model)
+
+    assert has_element?(view, "#llm-logs-table a[href='#{path}/#{matching.id}']")
+    refute has_element?(view, "#llm-logs-table a[href='#{path}/#{other.id}']")
+
+    render_hook(view, "grid_filter_logs", %{"model" => "grid-filter-no-matches"})
+    assert has_element?(view, "#llm-logs-table-grid[phx-hook='AdminDataGrid']")
+    refute has_element?(view, "#llm-logs-table tbody tr")
+
+    render_hook(view, "grid_filter_logs", %{})
+    assert_patch(view, path)
+    assert has_element?(view, "#llm-logs-table a[href='#{path}/#{other.id}']")
+  end
+
+  test "audit pagination jumps to the last matching page and resets on page size changes", %{
+    conn: conn
+  } do
+    action = "grid.audit.pages"
+
+    for id <- 1..112 do
+      Backplane.Admin.Audit.record(action, "fixture", to_string(id))
+    end
+
+    Backplane.Admin.Audit.record("grid.audit.other", "fixture", "excluded")
+
+    initial_path = "/system/logs/audit?action=#{action}"
+    {:ok, view, _html} = live_with_sandbox(conn, initial_path)
+    assert_patch(view, initial_path)
+    assert has_element?(view, "#audit-log-pagination .pagination-prev[disabled]")
+    assert has_element?(view, "#audit-log-pagination [aria-current='page']", "1")
+
+    render_click(view, "audit-page", %{"current" => "3"})
+    query = URI.decode_query(URI.parse(assert_patch(view)).query)
+
+    assert %{"page" => "3", "page_size" => "50", "action" => ^action, "since" => _, "until" => _} =
+             query
+
+    assert has_element?(view, "#audit-log-pagination .pagination-next[disabled]")
+    assert has_element?(view, "#audit-log-pagination [aria-current='page']", "3")
+
+    assert length(Floki.find(Floki.parse_fragment!(render(view)), "#admin-audit-table tbody tr")) ==
+             12
+
+    render_click(view, "audit-page", %{"page_size" => "20"})
+    new_query = URI.decode_query(URI.parse(assert_patch(view)).query)
+    assert new_query == Map.merge(query, %{"page" => "1", "page_size" => "20"})
+    assert has_element?(view, "#audit-log-pagination [aria-current='page']", "1")
+
+    assert length(Floki.find(Floki.parse_fragment!(render(view)), "#admin-audit-table tbody tr")) ==
+             20
+  end
+
   test "llm detail page uses LogQuery record", %{conn: conn} do
     {:ok, client} =
       Clients.create_client(%{
@@ -219,9 +361,16 @@ defmodule Backplane.Admin.LogsLiveTest do
     for {section, title, operations} <- groups do
       path = "/system/logs/#{section}"
       {:ok, view, _html} = live_with_sandbox(conn, path)
+      assert_patch(view, path)
 
       assert has_element?(view, "h1", title)
-      assert has_element?(view, "form[action='#{path}']")
+
+      assert has_element?(
+               view,
+               ~s(#llm-logs-table-grid[phx-hook="AdminDataGrid"][data-search-label="Search loaded rows"])
+             )
+
+      refute has_element?(view, "form[action='#{path}']")
 
       for {other_section, _, other_operations} <- groups,
           operation <- other_operations do
@@ -243,10 +392,28 @@ defmodule Backplane.Admin.LogsLiveTest do
       {:ok, detail, _html} = live_with_sandbox(conn, detail_path)
       assert has_element?(detail, "h1", "LLM Request Detail")
       assert has_element?(detail, "a[href='#{path}']", "Back to")
+
+      [raw_filters] =
+        view
+        |> render()
+        |> Floki.parse_fragment!()
+        |> Floki.attribute("#llm-logs-table-grid", "data-filter-values")
+
+      assert %{"time_range" => [since, until]} = JSON.decode!(raw_filters)
+      operation = hd(operations)
+
+      render_hook(view, "grid_filter_logs", %{
+        "model" => operation,
+        "time_range" => [since, until]
+      })
+
+      assert %URI{path: ^path, query: new_query} = URI.parse(assert_patch(view))
+      assert %{"model" => ^operation, "since" => _, "until" => _} = URI.decode_query(new_query)
+      assert has_element?(view, "#llm-logs-table a[href='#{detail_path}']")
     end
   end
 
-  test "loading more Audio logs preserves the category filter", %{conn: conn} do
+  test "paging Audio logs preserves the category filter", %{conn: conn} do
     earlier = DateTime.add(DateTime.utc_now(), -60, :second)
 
     insert_llm_log(%{
@@ -269,9 +436,10 @@ defmodule Backplane.Admin.LogsLiveTest do
     model = "#llm-logs-table td[data-label='Model']"
 
     refute has_element?(view, model, "older-realtime")
-    view |> element("button", "Load more") |> render_click()
+    view |> element("#llm-logs-pagination .pagination-next") |> render_click()
     assert has_element?(view, model, "older-realtime")
     refute has_element?(view, model, "older-embedding")
+    refute has_element?(view, model, "newer-speech")
   end
 
   test "llm list and detail display first-content TTFT and generation speed", %{conn: conn} do
@@ -480,9 +648,12 @@ defmodule Backplane.Admin.LogsLiveTest do
     assert html =~ ">-<"
   end
 
-  test "llm list shows empty state when no records match", %{conn: conn} do
-    {:ok, _view, html} = live_with_sandbox(conn, "/system/logs/llm?model=missing-model-xyz")
-    assert html =~ "No LLM logs found"
+  test "llm list keeps the grid when no records match", %{conn: conn} do
+    {:ok, view, html} = live_with_sandbox(conn, "/system/logs/llm?model=missing-model-xyz")
+    assert has_element?(view, "#llm-logs-table-grid[phx-hook='AdminDataGrid']")
+    assert has_element?(view, "#llm-logs-table thead th", "Model")
+    refute has_element?(view, "#llm-logs-table tbody tr")
+    refute html =~ "Try widening the time range or clearing filters."
   end
 
   test "llm keyset pagination via LogQuery", %{conn: _conn} do
@@ -524,22 +695,74 @@ defmodule Backplane.Admin.LogsLiveTest do
         error_message: "upstream token=super-secret"
       })
 
-    insert_mcp_tool_call(%{
-      mcp_request_id: root.event_id,
-      trace_id: "linked-trace",
-      tool_name: "skill::list",
-      upstream_name: "skills"
-    })
+    child =
+      insert_mcp_tool_call(%{
+        mcp_request_id: root.event_id,
+        trace_id: "linked-trace",
+        tool_name: "skill::list",
+        upstream_name: "skills",
+        inserted_at: root.inserted_at
+      })
 
     assert length(Backplane.MCP.LogQuery.list_tool_calls_for_request(root.event_id)) >= 1
 
-    {:ok, _view, detail} = live_with_sandbox(conn, "/system/logs/mcp/#{root.id}")
+    {:ok, view, detail} = live_with_sandbox(conn, "/system/logs/mcp/#{root.id}")
     assert detail =~ "MCP Request Detail"
     assert detail =~ "Tool call timeline"
     assert detail =~ "skill::list"
     assert detail =~ "linked-req"
+    assert has_element?(view, ~s(#mcp-tool-calls-table-grid[phx-hook="AdminDataGrid"]))
+    assert has_element?(view, "#mcp-tool-calls-table local-time#mcp-tool-time-#{child.id}")
+
+    assert length(
+             Floki.attribute(Floki.parse_fragment!(detail), "local-time", "id")
+             |> Enum.uniq()
+           ) == 2
+
     refute detail =~ "super-secret"
     refute detail =~ "arguments"
+  end
+
+  test "mcp detail pages the full set of unique related tool calls", %{conn: conn} do
+    root = insert_mcp_log(%{trace_id: "tool-timeline-trace"})
+    first = DateTime.add(root.inserted_at, -60, :second)
+
+    for index <- 1..10 do
+      insert_mcp_tool_call(%{
+        mcp_request_id: root.event_id,
+        trace_id: root.trace_id,
+        tool_name: "timeline::call-#{index}",
+        inserted_at: DateTime.add(first, index, :second)
+      })
+    end
+
+    earlier =
+      insert_mcp_tool_call(%{
+        mcp_request_id: "other-root",
+        trace_id: root.trace_id,
+        tool_name: "timeline::trace-only",
+        inserted_at: first
+      })
+
+    insert_mcp_tool_call(%{
+      mcp_request_id: "unrelated-root",
+      trace_id: "unrelated-trace",
+      tool_name: "timeline::unrelated"
+    })
+
+    path = "/system/logs/mcp/#{root.id}"
+    {:ok, view, _html} = live_with_sandbox(conn, path <> "?page_size=10")
+    refute has_element?(view, "#mcp-tool-time-#{earlier.id}")
+
+    render_click(view, "tool-calls-page", %{"current" => "2"})
+    assert_patch(view, path <> "?page=2&page_size=10")
+    assert has_element?(view, "#mcp-tool-calls-table td", "timeline::trace-only")
+    refute has_element?(view, "#mcp-tool-calls-table td", "timeline::call-")
+    assert has_element?(view, "#mcp-tool-calls-pagination .pagination-next[disabled]")
+
+    render_hook(view, "filter_tool_calls", %{"tool_name" => "timeline::call-7"})
+    assert has_element?(view, "#mcp-tool-calls-table td", "timeline::call-7")
+    refute has_element?(view, "#mcp-tool-calls-table td", "timeline::trace-only")
   end
 
   test "mcp list displays client, services, method, and distinct tools", %{conn: conn} do
@@ -582,7 +805,7 @@ defmodule Backplane.Admin.LogsLiveTest do
     insert_mcp_log(%{client_id: missing_client_id, request_id: "mcp-list-no-provider"})
     insert_mcp_log(%{client_id: nil, request_id: "mcp-list-no-client"})
 
-    {:ok, _view, html} = live_with_sandbox(conn, "/system/logs/mcp")
+    {:ok, view, html} = live_with_sandbox(conn, "/system/logs/mcp")
 
     assert html =~
              ~r/<th[^>]*>\s*Client\s*<\/th>.*<th[^>]*>\s*Provider\s*<\/th>.*<th[^>]*>\s*Method\s*<\/th>.*<th[^>]*>\s*Tool\s*<\/th>/s
@@ -593,6 +816,22 @@ defmodule Backplane.Admin.LogsLiveTest do
     assert html =~ missing_client_id
     assert html =~ ~r/>-<\/td>/
     assert html =~ "/system/logs/mcp/#{root.id}"
+
+    render_hook(view, "grid_filter_logs", %{
+      "tool_name" => "managed::now",
+      "upstream_name" => "managed"
+    })
+
+    assert has_element?(view, "#mcp-logs-table a[href='/system/logs/mcp/#{root.id}']")
+    refute has_element?(view, "#mcp-logs-table tbody", missing_client_id)
+
+    render_hook(view, "grid_filter_logs", %{
+      "tool_name" => "managed::now",
+      "upstream_name" => "alpha"
+    })
+
+    refute has_element?(view, "#mcp-logs-table a[href='/system/logs/mcp/#{root.id}']")
+    assert has_element?(view, "#mcp-logs-table-grid[phx-hook='AdminDataGrid']")
   end
 
   test "mcp list shows the source IP in the client cell or its popover", %{conn: conn} do
@@ -650,7 +889,7 @@ defmodule Backplane.Admin.LogsLiveTest do
     })
 
     {:ok, view, _html} = live_with_sandbox(conn, "/system/logs/mcp")
-    html = render_click(view, "load_more")
+    html = render_click(view, "log-page", %{"current" => "2"})
 
     assert html =~ "second-page-provider"
     assert html =~ "second-page::tool"
@@ -706,6 +945,42 @@ defmodule Backplane.Admin.LogsLiveTest do
     assert html =~ "upload failed"
     assert html =~ "[REDACTED]"
     refute html =~ "super-secret"
+  end
+
+  test "jobs pagination counts eligible states and keeps page when opening details", %{conn: conn} do
+    now = DateTime.utc_now()
+
+    jobs =
+      for index <- 1..22 do
+        %{
+          worker: "PagingFixtures.Worker#{index}",
+          args: %{},
+          state: if(index == 22, do: "available", else: "completed"),
+          attempted_at: DateTime.add(now, index, :second)
+        }
+      end
+
+    {22, [%{id: oldest_id} | _]} = Repo.insert_all(Styx.Job, jobs, returning: [:id])
+
+    initial_path = "/system/logs/jobs?page_size=10"
+    {:ok, view, _html} = live_with_sandbox(conn, initial_path)
+    assert_patch(view, initial_path)
+    render_click(view, "jobs-page", %{"current" => "3"})
+    assert_patch(view, "/system/logs/jobs?page=3&page_size=10")
+    assert has_element?(view, "#jobs-pagination .pagination-next[disabled]")
+    assert has_element?(view, "#jobs-table tbody tr", "PagingFixtures.Worker1")
+    refute has_element?(view, "#jobs-table tbody tr", "PagingFixtures.Worker22")
+
+    view |> element("#jobs-table a", "PagingFixtures.Worker1") |> render_click()
+
+    assert URI.decode_query(URI.parse(assert_patch(view)).query) == %{
+             "job_id" => to_string(oldest_id),
+             "page" => "3",
+             "page_size" => "10"
+           }
+
+    assert has_element?(view, "#job-detail-#{oldest_id}")
+    assert has_element?(view, "#jobs-pagination [aria-current='page']", "3")
   end
 
   test "sinks page renders writer health sections", %{conn: conn} do

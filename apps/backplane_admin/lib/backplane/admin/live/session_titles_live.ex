@@ -149,7 +149,7 @@ defmodule Backplane.Admin.SessionTitlesLive do
       </div>
       <p :if={!@config} id="title-status">{@status}</p>
       <div :if={@config} class="overflow-x-auto">
-        <.dm_table id="title-policy" data={[@config]}>
+        <.admin_data_grid id="title-policy" data={[@config]}>
           <:col :let={policy} label={dgettext("admin", "Model")}><code class="break-all">{policy.model}</code></:col>
           <:col :let={policy} label={dgettext("admin", "Protocol")}>{Enum.find_value(@protocols, fn {k, v} -> k == to_string(policy.protocol) && v end)}</:col>
           <:col label={dgettext("common", "Status")}><.dm_badge variant="neutral">{@status}</.dm_badge></:col>
@@ -167,7 +167,7 @@ defmodule Backplane.Admin.SessionTitlesLive do
               </.dm_tooltip>
             </div>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </div>
       <.dm_modal :if={@form} id="title-policy-modal" size="lg" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus() |> JS.focus(to: "#edit-title-policy")}>
         <:title>{if @editing, do: dgettext("admin", "Edit title policy"), else: dgettext("admin", "Add title policy")}</:title>

@@ -254,7 +254,7 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
           <:title>{dgettext("admin", "Input Schema")}</:title>
           <div class="space-y-4">
             <%!-- Properties table --%>
-            <div :if={schema_properties(@tool) != []} class="overflow-x-auto">
+            <.enhance_data_grid id="managed-tool-schema-grid" :if={schema_properties(@tool) != []} class="overflow-x-auto">
               <table class="w-full text-sm">
                 <thead>
                   <tr class="border-b border-outline-variant">
@@ -289,7 +289,7 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
                   </tr>
                 </tbody>
               </table>
-            </div>
+            </.enhance_data_grid>
 
             <%!-- Raw JSON schema --%>
             <details class="group">

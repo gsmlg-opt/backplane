@@ -1,6 +1,10 @@
 defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.Pagination, only: [pagination: 1]
+
+  alias Backplane.Admin.Components.Pagination
+
   alias Backplane.Diagnostics.{
     Analyses,
     Evidence,
@@ -14,6 +18,9 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
 
   alias Backplane.Skills.AgentManage
   alias Backplane.Settings
+
+  @issue_page_size 20
+  @issue_filters ~w(status severity category)
 
   @settings [
     {"Model alias", "diagnostics.analysis.model", :model},
@@ -43,13 +50,32 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
   end
 
   @impl true
-  def handle_event("filter", %{"status" => status, "severity" => severity}, socket) do
+  def handle_event("filter", params, %{assigns: %{live_action: :issues}} = socket) do
     filters =
-      Map.reject(%{"status" => status, "severity" => severity}, fn {_key, value} ->
-        value == ""
-      end)
+      socket.assigns.filters
+      |> Map.take(["category"])
+      |> Map.merge(Map.take(params, ~w(status severity)))
+      |> Map.filter(fn {_key, value} -> is_binary(value) and value != "" end)
+      |> with_issue_page(1, socket.assigns.page_size)
 
     {:noreply, push_patch(socket, to: ~p"/system/diagnostics?#{filters}")}
+  end
+
+  def handle_event("issues-page", params, %{assigns: %{live_action: :issues}} = socket) do
+    %{filters: filters, page: page, page_size: size, total: total} = socket.assigns
+    requested_size = Pagination.page_size(params["page_size"], size)
+
+    requested_page =
+      if requested_size == size,
+        do: Pagination.page(params["current"], total, size, page),
+        else: 1
+
+    if {requested_page, requested_size} == {page, size} do
+      {:noreply, socket}
+    else
+      query = with_issue_page(filters, requested_page, requested_size)
+      {:noreply, push_patch(socket, to: ~p"/system/diagnostics?#{query}")}
+    end
   end
 
   def handle_event("refresh-health", _, %{assigns: %{live_action: :health}} = socket),
@@ -230,9 +256,18 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
   defp parse_occurrences(_), do: {:error, :invalid_occurrences}
 
   defp load_page(socket, :issues, params) do
+    filters = Map.take(params, @issue_filters)
+    page_size = Pagination.page_size(params["page_size"], @issue_page_size)
+    total = Queries.count_issues(filters)
+    page = Pagination.page(params["page"], total, page_size)
+    offset = (page - 1) * page_size
+
     assign(socket,
-      result: Queries.search_issues(params),
-      filters: Map.take(params, ~w(status severity)),
+      issues: Queries.issue_page(filters, page_size, offset),
+      filters: filters,
+      page: page,
+      page_size: page_size,
+      total: total,
       selected_issue: nil
     )
   end
@@ -284,6 +319,13 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
   end
 
   defp load_page(socket, :resolutions, _), do: assign(socket, :resolutions, Resolutions.list())
+
+  defp with_issue_page(filters, page, size) do
+    filters =
+      if size == @issue_page_size, do: filters, else: Map.put(filters, "page_size", size)
+
+    if page == 1, do: filters, else: Map.put(filters, "page", page)
+  end
 
   defp title(:issues), do: "Diagnostic Issues"
   defp title(:issue), do: "Diagnostic Issue"

@@ -317,7 +317,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
         <.dm_btn navigate={~p"/auth/federation"} variant="outline" size="sm" class="mb-4">
           {dgettext("navigation", "Sign-in Providers")}
         </.dm_btn>
-        <.dm_table id="auth-provider-metadata-table" data={@provider_metadata} hover zebra>
+        <.admin_data_grid id="auth-provider-metadata-table" data={@provider_metadata} hover zebra>
           <:col :let={item} label={dgettext("user", "Capability")}>
             <div class="font-medium">{item.name}</div>
           </:col>
@@ -327,7 +327,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
           <:col :let={item} label={dgettext("common", "Status")}>
             <.dm_badge variant={item.variant}>{item.status}</.dm_badge>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </.dm_card>
 
       <.client_table :if={client_page?(@live_action)} rows={@client_rows} secret={@client_secret} />
@@ -335,7 +335,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
 
       <.dm_card :if={@live_action == :client_policies} variant="bordered">
         <:title>{dgettext("navigation", "Client Policies")}</:title>
-        <.dm_table id="client-policy-table" data={client_policies()} hover zebra>
+        <.admin_data_grid id="client-policy-table" data={client_policies()} hover zebra>
           <:col :let={policy} label={dgettext("user", "Policy")}>
             <div class="font-medium">{policy.name}</div>
           </:col>
@@ -343,7 +343,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
           <:col :let={policy} label={dgettext("common", "Status")}>
             <.dm_badge variant={policy.variant}>{policy.status}</.dm_badge>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </.dm_card>
 
       <.dm_card :if={@live_action == :tokens} variant="bordered">
@@ -352,7 +352,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
           {dgettext("user", "No OAuth tokens issued.")}
         </div>
 
-        <.dm_table :if={@tokens != []} id="oauth-token-table" data={@tokens} hover zebra>
+        <.admin_data_grid :if={@tokens != []} id="oauth-token-table" data={@tokens} hover zebra>
           <:col :let={token} label={dgettext("user", "Token")}>
             <div class="font-medium">{token.type}</div>
             <code class="text-xs text-on-surface-variant">{token.id}</code>
@@ -388,7 +388,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
               {status_label(token_status(token))}
             </span>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </.dm_card>
 
       <.dm_card :if={@live_action == :tokens} variant="bordered">
@@ -397,7 +397,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
           {dgettext("user", "No browser Auth sessions.")}
         </div>
 
-        <.dm_table :if={@sessions != []} id="auth-session-table" data={@sessions} hover zebra>
+        <.admin_data_grid :if={@sessions != []} id="auth-session-table" data={@sessions} hover zebra>
           <:col :let={session} label={dgettext("user", "Session")}>
             <div class="font-medium">auth_session</div>
             <code class="text-xs text-on-surface-variant">{session.id}</code>
@@ -428,7 +428,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
               {status_label(session_status(session))}
             </span>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </.dm_card>
 
       <.dm_card :if={@live_action == :scopes} variant="bordered">
@@ -459,7 +459,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
           {dgettext("user", "No OAuth scopes configured.")}
         </div>
 
-        <.dm_table :if={@scopes != []} id="oauth-scope-table" data={@scopes} hover zebra>
+        <.admin_data_grid :if={@scopes != []} id="oauth-scope-table" data={@scopes} hover zebra>
           <:col :let={scope} label={dgettext("user", "Scope")}>
             <code>{scope.name}</code>
           </:col>
@@ -471,12 +471,12 @@ defmodule Backplane.Admin.AuthOAuthLive do
                 else: dgettext("user", "Private")}
             </.dm_badge>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </.dm_card>
 
       <.dm_card :if={@live_action == :protocol_support} variant="bordered">
         <:title>{dgettext("navigation", "Protocol Support")}</:title>
-        <.dm_table id="protocol-support-table" data={protocol_capabilities()} hover zebra>
+        <.admin_data_grid id="protocol-support-table" data={protocol_capabilities()} hover zebra>
           <:col :let={capability} label={dgettext("user", "Capability")}>
             <div class="font-medium">{capability.name}</div>
           </:col>
@@ -484,7 +484,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
           <:col :let={capability} label={dgettext("common", "Status")}>
             <.dm_badge variant={capability.variant}>{capability.status}</.dm_badge>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </.dm_card>
     </div>
     """
@@ -509,7 +509,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
     </div>
 
     <div class="overflow-x-auto">
-      <.dm_table id="oauth-client-table" data={@rows} hover zebra>
+      <.admin_data_grid id="oauth-client-table" data={@rows} hover zebra>
         <:caption :if={@rows == []} class="caption-bottom px-4 py-6 text-sm text-on-surface-variant">
           {dgettext("user", "No OAuth clients configured. Select Add to create one.")}
         </:caption>
@@ -626,7 +626,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
             </.dm_tooltip>
           </div>
         </:col>
-      </.dm_table>
+      </.admin_data_grid>
     </div>
     """
   end

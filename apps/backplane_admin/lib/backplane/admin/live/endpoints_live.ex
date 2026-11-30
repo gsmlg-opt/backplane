@@ -281,7 +281,7 @@ defmodule Backplane.Admin.EndpointsLive do
           {dgettext("admin", "No endpoints configured yet. Click Add to create one.")}
         </p>
         <div :if={@endpoints != []} class="overflow-x-auto">
-          <.dm_table style="min-width: 56rem" id="endpoints-table" data={@endpoints} hover zebra>
+          <.admin_data_grid style="min-width: 56rem" id="endpoints-table" data={@endpoints} hover zebra>
             <:col :let={endpoint} label={dgettext("common", "Name")}>
               <div class="whitespace-nowrap font-medium">{endpoint.name}</div>
               <p :if={endpoint.description} class="text-xs text-on-surface-variant">{endpoint.description}</p>
@@ -382,7 +382,7 @@ defmodule Backplane.Admin.EndpointsLive do
                 </.dm_tooltip>
               </div>
             </:col>
-          </.dm_table>
+          </.admin_data_grid>
         </div>
       </.dm_card>
 

@@ -434,7 +434,7 @@ defmodule Backplane.Admin.UpstreamsLive do
         {dgettext("admin", "No upstream MCP servers configured. Click \"New Upstream\" to add one.")}
       </div>
 
-      <div :if={@upstreams != []} class="overflow-x-auto">
+      <.enhance_data_grid id="upstream-mcp-grid" :if={@upstreams != []} class="overflow-x-auto">
         <table class="min-w-full text-sm">
           <thead class="bg-surface-container-high text-on-surface">
             <tr>
@@ -585,7 +585,7 @@ defmodule Backplane.Admin.UpstreamsLive do
             </tr>
           </tbody>
         </table>
-      </div>
+      </.enhance_data_grid>
     </div>
     """
   end

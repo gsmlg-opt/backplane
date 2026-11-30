@@ -27,7 +27,7 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
        current_path: "/plugins/marketplace",
        market: market,
        choices: choices,
-       paging: PluginTablePage.page(choices, params["page"]),
+       paging: PluginTablePage.page(choices, %{page: params["page"]}),
        selectable_ids: Map.keys(defaults),
        form: to_form(fields, as: :marketplace),
        error: nil
@@ -35,8 +35,9 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
   end
 
   @impl true
-  def handle_event("marketplace-page", %{"page" => requested}, socket) do
-    {:noreply, assign(socket, paging: PluginTablePage.page(socket.assigns.choices, requested))}
+  def handle_event("marketplace-page", params, socket) do
+    request = PluginTablePage.request(socket.assigns.paging, params)
+    {:noreply, assign(socket, paging: PluginTablePage.page(socket.assigns.choices, request))}
   end
 
   def handle_event(event, %{"marketplace" => params} = payload, socket)
@@ -128,7 +129,7 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
     assigns = assign(assigns, :selection_state, state)
 
     ~H"""
-    <.dm_checkbox id="marketplace-select-all" name="marketplace[select_all]" value="true" hidden_input={false}
+    <.dm_checkbox id="marketplace-select-all" name="marketplace[select_all]" {%{form: "plugin-marketplace-form"}} value="true" hidden_input={false}
       label={dgettext("admin", "Plugin")} aria-label={dgettext("admin", "Select all plugins with versions")}
       checked={@selection_state == "true"} aria-checked={@selection_state} phx-hook="SkillConfigSelection"
       disabled={@selectable_ids == []} />
@@ -143,25 +144,25 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
         <h1 class="break-words text-3xl font-bold">{dgettext("admin", "Configure %{name} marketplace", name: "backplane")}</h1>
         <p class="text-sm text-on-surface-variant">{dgettext("admin", "Select the plugin versions to publish through this marketplace.")}</p>
       </header>
+      <p :if={@choices == []} class="text-sm">{dgettext("admin", "Your Backplane catalog is empty.")} <.dm_link navigate={~p"/plugins"}>{dgettext("admin", "Open catalog")}</.dm_link></p>
+      <div :if={@choices != []} class="min-w-0 overflow-x-auto" role="region" aria-label={dgettext("admin", "Marketplace plugins")} tabindex="0">
+        <.admin_data_grid id="marketplace-plugins" data={@paging.rows} style="min-width: 45rem" hover zebra pagination={false}>
+          <:col :let={{plugin, releases}} label={dgettext("admin", "Plugin")} header={selection_header(assigns)}>
+            <.dm_checkbox id={"marketplace-enable-#{plugin.id}"} name="marketplace[enabled_plugins][]" {%{form: "plugin-marketplace-form"}} value={plugin.id} label={plugin.name} label_class="min-w-0 break-all" hidden_input={false} checked={plugin.id in @form[:enabled_plugins].value} disabled={releases == []} />
+          </:col>
+          <:col :let={{plugin, _}} label={dgettext("admin", "Publisher")}>{plugin.publisher}</:col>
+          <:col :let={{plugin, _}} label={dgettext("admin", "Catalog status")}>
+            {if plugin.enabled, do: dgettext("common", "Enabled"), else: dgettext("admin", "Disabled in Catalog")}
+          </:col>
+          <:col :let={{plugin, releases}} label={dgettext("admin", "Version")}>
+            <.dm_select :if={releases != []} id={"marketplace-release-#{plugin.id}"} name={"marketplace[versions][#{plugin.id}]"} {%{form: "plugin-marketplace-form"}} aria-label={dgettext("admin", "Marketplace version for %{name}", name: plugin.name)} select_class="w-full min-w-0" options={Enum.map(releases, &{&1.id, version_label(&1)})} value={@form[:versions].value[plugin.id]} disabled={plugin.id not in @form[:enabled_plugins].value} />
+            <span :if={releases == []} class="text-sm">{dgettext("admin", "No versions available.")} <.dm_link navigate={~p"/plugins/#{plugin.id}"}>{dgettext("admin", "View plugin")}</.dm_link></span>
+          </:col>
+        </.admin_data_grid>
+      </div>
+      <.pagination id="marketplace-pagination" page={@paging.page} page_size={@paging.page_size} total={@paging.total} event="marketplace-page" />
       <.form for={@form} id="plugin-marketplace-form" phx-change="change-marketplace" phx-submit="save-marketplace" class="space-y-4">
         <input type="hidden" name="marketplace[enabled_plugins][]" value="" />
-        <p :if={@choices == []} class="text-sm">{dgettext("admin", "Your Backplane catalog is empty.")} <.dm_link navigate={~p"/plugins"}>{dgettext("admin", "Open catalog")}</.dm_link></p>
-        <div :if={@choices != []} class="min-w-0 overflow-x-auto" role="region" aria-label={dgettext("admin", "Marketplace plugins")} tabindex="0">
-          <.dm_table id="marketplace-plugins" data={@paging.rows} style="min-width: 45rem" hover zebra>
-            <:col :let={{plugin, releases}} label={dgettext("admin", "Plugin")} header={selection_header(assigns)}>
-              <.dm_checkbox id={"marketplace-enable-#{plugin.id}"} name="marketplace[enabled_plugins][]" value={plugin.id} label={plugin.name} label_class="min-w-0 break-all" hidden_input={false} checked={plugin.id in @form[:enabled_plugins].value} disabled={releases == []} />
-            </:col>
-            <:col :let={{plugin, _}} label={dgettext("admin", "Publisher")}>{plugin.publisher}</:col>
-            <:col :let={{plugin, _}} label={dgettext("admin", "Catalog status")}>
-              {if plugin.enabled, do: dgettext("common", "Enabled"), else: dgettext("admin", "Disabled in Catalog")}
-            </:col>
-            <:col :let={{plugin, releases}} label={dgettext("admin", "Version")}>
-              <.dm_select :if={releases != []} id={"marketplace-release-#{plugin.id}"} name={"marketplace[versions][#{plugin.id}]"} aria-label={dgettext("admin", "Marketplace version for %{name}", name: plugin.name)} select_class="w-full min-w-0" options={Enum.map(releases, &{&1.id, version_label(&1)})} value={@form[:versions].value[plugin.id]} disabled={plugin.id not in @form[:enabled_plugins].value} />
-              <span :if={releases == []} class="text-sm">{dgettext("admin", "No versions available.")} <.dm_link navigate={~p"/plugins/#{plugin.id}"}>{dgettext("admin", "View plugin")}</.dm_link></span>
-            </:col>
-          </.dm_table>
-        </div>
-        <.pagination id="marketplace-pagination" page={@paging.page} pages={@paging.pages} event="marketplace-page" />
         <div class="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-outline-variant bg-surface py-2">
           <p :if={@error} id="plugin-form-error" role="alert" class="w-full text-sm text-error">{@error}</p>
           <span role="status" class="text-sm">{dgettext("admin", "%{count} selected", count: length(@form[:enabled_plugins].value))}</span>

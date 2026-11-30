@@ -9,11 +9,13 @@ defmodule Backplane.Admin.SkillBrowseLive do
   import Backplane.Admin.Components.Pagination
   import Backplane.Admin.SkillComponents
 
+  alias Backplane.Admin.Components.Pagination
   alias Backplane.Admin.SkillPreview
   alias Backplane.Skills
   alias Backplane.Skills.SkillSources
 
   @per_page 25
+  @max_size_bytes 9_007_199_254_740_991
 
   @impl true
   def mount(_params, _session, socket) do
@@ -25,6 +27,8 @@ defmodule Backplane.Admin.SkillBrowseLive do
        upstream_names: %{},
        total: 0,
        page: 1,
+       page_size: @per_page,
+       size_filter: nil,
        q: "",
        source_kind: "",
        category: "",
@@ -44,13 +48,16 @@ defmodule Backplane.Admin.SkillBrowseLive do
   @impl true
   def handle_params(params, _uri, socket) do
     page = parse_int(params["page"], 1)
+    page_size = Pagination.page_size(params["page_size"], @per_page)
+    size_filter = parse_size_filter(params["size"])
     q = params["q"] || ""
     source_kind = params["source_kind"] || ""
     category = params["category"] || ""
     tag = params["tag"] || ""
 
     socket =
-      assign(socket, page: page, q: q, source_kind: source_kind, category: category, tag: tag)
+      assign(socket, page: page, page_size: page_size, size_filter: size_filter,
+        q: q, source_kind: source_kind, category: category, tag: tag)
 
     case socket.assigns.live_action do
       :show ->
@@ -100,18 +107,22 @@ defmodule Backplane.Admin.SkillBrowseLive do
            source_kind: params["source_kind"] || "",
            category: params["category"] || "",
            tag: params["tag"] || "",
+           size_filter: validate_size_filter(params["size_bytes"]),
+           page_size: socket.assigns.page_size,
            page: 1
          })
      )}
   end
 
-  def handle_event("search", %{"q" => q}, socket) do
-    assigns = Map.put(socket.assigns, :q, q) |> Map.put(:page, 1)
-    {:noreply, push_patch(socket, to: browse_path(assigns))}
+  def handle_event("page", %{"current" => page}, socket) do
+    assigns = socket.assigns
+    page = Pagination.page(page, assigns.total, assigns.page_size, assigns.page)
+    {:noreply, push_patch(socket, to: browse_path(%{assigns | page: page}))}
   end
 
-  def handle_event("page", %{"page" => page}, socket) do
-    assigns = Map.put(socket.assigns, :page, parse_int(page, 1))
+  def handle_event("page", %{"page_size" => size}, socket) do
+    page_size = Pagination.page_size(size, socket.assigns.page_size)
+    assigns = %{socket.assigns | page_size: page_size, page: 1}
     {:noreply, push_patch(socket, to: browse_path(assigns))}
   end
 
@@ -285,7 +296,8 @@ defmodule Backplane.Admin.SkillBrowseLive do
     opts =
       [
         page: socket.assigns.page,
-        per_page: @per_page,
+        per_page: socket.assigns.page_size,
+        size_filter: socket.assigns.size_filter,
         include_invocation_policy: true,
         q: socket.assigns.q,
         category: socket.assigns.category,
@@ -294,7 +306,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
       ] ++ source_filter(socket.assigns.source_kind)
 
     result = Skills.paginated_list(opts)
-    page = min(socket.assigns.page, total_pages(result.total))
+    page = min(socket.assigns.page, Pagination.pages(result.total, socket.assigns.page_size))
 
     %{skills: skills, total: total} =
       if page == socket.assigns.page,
@@ -319,6 +331,35 @@ defmodule Backplane.Admin.SkillBrowseLive do
     assign(socket, categories: categories, tags: tags, upstream_names: upstream_names)
   end
 
+  defp browse_columns(assigns) do
+    sources =
+      for kind <- ~w(archive database github), do: %{value: kind, label: source_kind_label(kind)}
+
+    upstreams =
+      for {id, name} <- Enum.sort_by(assigns.upstream_names, &elem(&1, 1)),
+          do: %{value: "upstream:#{id}", label: upstream_label(name)}
+
+    categories =
+      for entry <- assigns.categories, do: %{value: entry.category, label: entry.category}
+
+    tags = for entry <- assigns.tags, do: %{value: entry.tag, label: entry.tag}
+
+    selection = if assigns.selectable?, do: [%{id: "selection"}], else: []
+
+    selection ++
+      [
+        %{id: "name"},
+        %{id: "description"},
+        %{id: "slug"},
+        %{filter_field: "source_kind", filter_options: sources ++ upstreams},
+        %{filter_field: "category", filter_options: categories},
+        %{filter_field: "tag", filter_options: tags},
+        %{filter_field: "size_bytes", value_type: "number", filter_operators: ~w(range eq gt gte lt lte),
+          label: dgettext("admin", "Size (bytes)")},
+        %{id: "actions"}
+      ]
+  end
+
   defp safe_call(fun, default) do
     fun.()
   rescue
@@ -333,6 +374,8 @@ defmodule Backplane.Admin.SkillBrowseLive do
     |> maybe_put("source_kind", assigns[:source_kind] || assigns["source_kind"])
     |> maybe_put("category", assigns[:category] || assigns["category"])
     |> maybe_put("tag", assigns[:tag] || assigns["tag"])
+    |> maybe_put("size", encode_size_filter(assigns[:size_filter]))
+    |> maybe_put("page_size", if(assigns[:page_size] != @per_page, do: assigns[:page_size]))
     |> maybe_put_int("page", assigns[:page] || assigns["page"])
   end
 
@@ -356,7 +399,52 @@ defmodule Backplane.Admin.SkillBrowseLive do
   defp parse_int(value, _default) when is_integer(value) and value > 0, do: value
   defp parse_int(_, default), do: default
 
-  defp total_pages(total), do: max(1, div(total + @per_page - 1, @per_page))
+  defp parse_size_filter(value) when is_binary(value) do
+    case String.split(value, ":", parts: 2) do
+      [op, bytes] -> validate_size_filter(%{"operator" => op, "value" => parse_size_bound(bytes)})
+      [range] -> parse_size_range(range)
+    end
+  end
+
+  defp parse_size_filter(_), do: nil
+
+  defp parse_size_range(value) do
+    case String.split(value, "..", parts: 2) do
+      [from, to] ->
+        validate_size_filter([parse_size_bound(from), parse_size_bound(to)])
+
+      [value] ->
+        parse_size_bound(value)
+    end
+  end
+
+  defp parse_size_bound(value) do
+    case Integer.parse(value) do
+      {size, ""} -> validate_size_filter(size)
+      _ -> nil
+    end
+  end
+
+  defp validate_size_filter(value) when is_integer(value) and value in 0..@max_size_bytes,
+    do: value
+
+  defp validate_size_filter([from, to]) do
+    from = validate_size_filter(from)
+    to = validate_size_filter(to)
+
+    if (from != nil or to != nil) and (from == nil or to == nil or from <= to), do: [from, to]
+  end
+
+  defp validate_size_filter(%{"operator" => op, "value" => value})
+       when op in ~w(gt gte lt lte) do
+    if bytes = validate_size_filter(value), do: %{"operator" => op, "value" => bytes}
+  end
+
+  defp validate_size_filter(_), do: nil
+
+  defp encode_size_filter([from, to]), do: "#{from}..#{to}"
+  defp encode_size_filter(%{"operator" => op, "value" => bytes}), do: "#{op}:#{bytes}"
+  defp encode_size_filter(value), do: value
 
   defp all_selected?(skills, selected) do
     ids = selectable_ids(skills)
@@ -406,6 +494,8 @@ defmodule Backplane.Admin.SkillBrowseLive do
   def render(%{live_action: :show} = assigns), do: render_detail(assigns)
 
   def render(assigns) do
+    assigns = assign(assigns, :selectable?, MapSet.size(selectable_ids(assigns.skills)) > 0)
+
     ~H"""
     <div class="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,auto)_minmax(4rem,1fr)_auto]">
       <div class="mb-6 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
@@ -421,69 +511,6 @@ defmodule Backplane.Admin.SkillBrowseLive do
       </div>
 
       <div class="min-h-0 overflow-y-auto">
-        <%!-- Filters --%>
-        <.dm_card variant="bordered" class="mb-4">
-          <.form for={%{}} as={:filters} id="skill-browse-filter" phx-change="filter" phx-submit="filter" class="space-y-3">
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <div>
-                <label class="block text-xs font-medium mb-1">{dgettext("common", "Search")}</label>
-                <input
-                  type="text"
-                  name="q"
-                  value={@q}
-                  placeholder={dgettext("admin", "Name, slug, or content")}
-                  class="input input-bordered w-full"
-                  phx-debounce="400"
-                />
-              </div>
-              <div>
-                <label for="skill-browse-source" class="block text-xs font-medium mb-1">{dgettext("admin", "Source")}</label>
-                <select id="skill-browse-source" name="source_kind" class="select select-bordered w-full">
-                  <option value="" selected={@source_kind == ""}>{dgettext("admin", "All sources")}</option>
-                  <option value="archive" selected={@source_kind == "archive"}>{dgettext("admin", "Archive")}</option>
-                  <option value="database" selected={@source_kind == "database"}>{dgettext("admin", "Database")}</option>
-                  <option value="github" selected={@source_kind == "github"}>GitHub</option>
-                  <optgroup :if={map_size(@upstream_names) > 0} label={dgettext("admin", "Upstream Sources")}>
-                    <option
-                      :for={{id, name} <- Enum.sort_by(@upstream_names, &elem(&1, 1))}
-                      value={"upstream:#{id}"}
-                      selected={@source_kind == "upstream:#{id}"}
-                    >
-                      {upstream_label(name)}
-                    </option>
-                  </optgroup>
-                </select>
-              </div>
-              <div>
-                <label class="block text-xs font-medium mb-1">{dgettext("admin", "Category")}</label>
-                <select name="category" class="select select-bordered w-full">
-                  <option value="" selected={@category == ""}>{dgettext("admin", "All categories")}</option>
-                  <option
-                    :for={cat <- @categories}
-                    value={cat.category}
-                    selected={@category == cat.category}
-                  >
-                    {cat.category} ({cat.count})
-                  </option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-xs font-medium mb-1">{dgettext("admin", "Tag")}</label>
-                <select name="tag" class="select select-bordered w-full">
-                  <option value="" selected={@tag == ""}>{dgettext("admin", "All tags")}</option>
-                  <option
-                    :for={t <- Enum.take(@tags, 50)}
-                    value={t.tag}
-                    selected={@tag == t.tag}
-                  >
-                    {t.tag} ({t.count})
-                  </option>
-                </select>
-              </div>
-            </div>
-          </.form>
-        </.dm_card>
-
         <%!-- Bulk actions bar --%>
         <div
           :if={MapSet.size(@selected) > 0}
@@ -600,115 +627,124 @@ defmodule Backplane.Admin.SkillBrowseLive do
         <div :if={@skills == [] and not @loading} class="text-on-surface-variant py-12 text-center">
           {dgettext("admin", "No skills match the current filters.")}
         </div>
-        <table :if={@skills != []} id="skills-browse-table" class="table table-hover table-zebra table-sticky">
-          <caption class="sr-only">{dgettext("admin", "Skills Library")}</caption>
-          <thead>
-            <tr role="row">
-              <th role="columnheader" scope="col">
-                <input
-                  type="checkbox"
-                  checked={all_selected?(@skills, @selected)}
-                  disabled={MapSet.size(selectable_ids(@skills)) == 0}
-                  phx-click="toggle-select-all"
-                  class="checkbox checkbox-sm"
-                  title={dgettext("admin", "Select all")}
-                />
-              </th>
-              <th role="columnheader" scope="col">{dgettext("common", "Name")}</th>
-              <th role="columnheader" scope="col">{dgettext("common", "Description")}</th>
-              <th role="columnheader" scope="col">{dgettext("admin", "Slug")}</th>
-              <th role="columnheader" scope="col">{dgettext("admin", "Source")}</th>
-              <th role="columnheader" scope="col">{dgettext("admin", "Category")}</th>
-              <th role="columnheader" scope="col">{dgettext("admin", "Tags")}</th>
-              <th role="columnheader" scope="col">{dgettext("admin", "Size")}</th>
-              <th role="columnheader" scope="col">{dgettext("common", "Actions")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :for={skill <- @skills} role="row">
-              <td role="cell">
-                <input
-                  :if={skill.source_kind != "github"}
-                  type="checkbox"
-                  checked={MapSet.member?(@selected, skill.id)}
-                  phx-click="toggle-select"
-                  phx-value-id={skill.id}
-                  class="checkbox checkbox-sm"
-                />
-              </td>
-              <td role="cell">
-                <.link
-                  patch={~p"/skills/browse/#{skill.id}?#{browse_params(assigns)}"}
-                  class="font-medium text-primary hover:underline no-underline whitespace-nowrap"
-                >
-                  {skill.name}
-                </.link>
-                <.manual_only_badge :if={skill.disable_model_invocation} />
-              </td>
-              <td role="cell" class="max-w-[200px]">
-                <%= if skill.description && skill.description != "" do %>
-                  <% tooltip_id = "skill-description-#{Base.url_encode64(skill.id, padding: false)}" %>
-                  <.dm_tooltip
-                    :let={trigger_attrs}
-                    id={tooltip_id}
-                    content={skill.description}
-                    position="bottom"
-                    class="max-w-[min(24rem,calc(100vw-2rem))] wrap-anywhere whitespace-normal text-left"
+        <.enhance_data_grid
+          id="skills-browse-table-grid"
+          pagination={false}
+          keyword_field="q"
+          filter_event="filter"
+          filter_values={browse_params(assigns) |> Map.take(~w(q source_kind category tag)) |> Map.put("size_bytes", @size_filter)}
+          columns={browse_columns(assigns)}
+        >
+          <table id="skills-browse-table" class="table table-hover table-zebra table-sticky">
+            <caption class="sr-only">{dgettext("admin", "Skills Library")}</caption>
+            <thead>
+              <tr role="row">
+                <th :if={@selectable?} role="columnheader" scope="col" class="w-px">
+                  <input
+                    type="checkbox"
+                    checked={all_selected?(@skills, @selected)}
+                    phx-click="toggle-select-all"
+                    class="checkbox checkbox-sm"
+                    title={dgettext("admin", "Select all")}
+                  />
+                </th>
+                <th role="columnheader" scope="col">{dgettext("common", "Name")}</th>
+                <th role="columnheader" scope="col">{dgettext("common", "Description")}</th>
+                <th role="columnheader" scope="col">{dgettext("admin", "Slug")}</th>
+                <th role="columnheader" scope="col">{dgettext("admin", "Source")}</th>
+                <th role="columnheader" scope="col">{dgettext("admin", "Category")}</th>
+                <th role="columnheader" scope="col">{dgettext("admin", "Tags")}</th>
+                <th role="columnheader" scope="col">{dgettext("admin", "Size")}</th>
+                <th role="columnheader" scope="col">{dgettext("common", "Actions")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={skill <- @skills} role="row">
+                <td :if={@selectable?} role="cell" class="w-px">
+                  <input
+                    :if={skill.source_kind != "github"}
+                    type="checkbox"
+                    checked={MapSet.member?(@selected, skill.id)}
+                    phx-click="toggle-select"
+                    phx-value-id={skill.id}
+                    class="checkbox checkbox-sm"
+                    aria-label={dgettext("admin", "Select %{name}", name: skill.name)}
+                  />
+                </td>
+                <td role="cell">
+                  <.link
+                    patch={~p"/skills/browse/#{skill.id}?#{browse_params(assigns)}"}
+                    class="font-medium text-primary hover:underline no-underline"
                   >
-                    <button
-                      {trigger_attrs}
-                      type="button"
-                      popovertarget={tooltip_id <> "-tooltip"}
-                      popovertargetaction="show"
-                      class="block max-w-full cursor-help truncate text-left text-xs text-on-surface-variant"
+                    {skill.name}
+                  </.link>
+                  <.manual_only_badge :if={skill.disable_model_invocation} />
+                </td>
+                <td role="cell" class="max-w-[200px]">
+                  <%= if skill.description && skill.description != "" do %>
+                    <% tooltip_id = "skill-description-#{Base.url_encode64(skill.id, padding: false)}" %>
+                    <.dm_tooltip
+                      :let={trigger_attrs}
+                      id={tooltip_id}
+                      content={skill.description}
+                      position="bottom"
+                      class="max-w-[min(24rem,calc(100vw-2rem))] wrap-anywhere whitespace-normal text-left"
                     >
-                      {skill.description}
-                    </button>
-                  </.dm_tooltip>
-                <% else %>
-                  <span class="text-xs text-on-surface-variant">-</span>
-                <% end %>
-              </td>
-              <td role="cell">
-                <code class="text-xs">{skill.slug}</code>
-              </td>
-              <td role="cell">
-                <.dm_badge variant={source_kind_variant(skill.source_kind)} size="sm">
-                  {source_label(skill, @upstream_names)}
-                </.dm_badge>
-              </td>
-              <td role="cell">
-                <span :if={skill.category} class="text-sm">{skill.category}</span>
-                <span :if={!skill.category} class="text-xs text-on-surface-variant">-</span>
-              </td>
-              <td role="cell">
-                <div class="flex flex-wrap gap-1">
-                  <.dm_badge :for={tag <- skill.tags} variant="ghost" size="sm">{tag}</.dm_badge>
-                  <span :if={skill.tags == []} class="text-xs text-on-surface-variant">-</span>
-                </div>
-              </td>
-              <td role="cell">
-                <span class="text-sm">{format_size(skill.size_bytes)}</span>
-              </td>
-              <td role="cell">
-                <div class="flex gap-2">
-                  <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "View")} position="bottom">
-                    <.dm_btn {tooltip_attrs}
-                      id={"view-skill-#{skill.id}"}
-                      size="xs"
-                      shape="circle"
-                      variant="outline"
-                      aria-label={dgettext("admin", "View %{name} skill", name: skill.name)}
-                      patch={~p"/skills/browse/#{skill.id}?#{browse_params(assigns)}"}
-                    >
-                      <.dm_mdi name="eye" class="w-4 h-4" />
-                    </.dm_btn>
-                  </.dm_tooltip>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                      <button
+                        {trigger_attrs}
+                        type="button"
+                        popovertarget={tooltip_id <> "-tooltip"}
+                        popovertargetaction="show"
+                        class="block max-w-full cursor-help truncate text-left text-xs text-on-surface-variant"
+                      >
+                        {skill.description}
+                      </button>
+                    </.dm_tooltip>
+                  <% else %>
+                    <span class="text-xs text-on-surface-variant">-</span>
+                  <% end %>
+                </td>
+                <td role="cell">
+                  <code class="text-xs">{skill.slug}</code>
+                </td>
+                <td role="cell">
+                  <.dm_badge variant={source_kind_variant(skill.source_kind)} size="sm">
+                    {source_label(skill, @upstream_names)}
+                  </.dm_badge>
+                </td>
+                <td role="cell">
+                  <span :if={skill.category} class="text-sm">{skill.category}</span>
+                  <span :if={!skill.category} class="text-xs text-on-surface-variant">-</span>
+                </td>
+                <td role="cell">
+                  <div class="flex flex-wrap gap-1">
+                    <.dm_badge :for={tag <- skill.tags} variant="ghost" size="sm">{tag}</.dm_badge>
+                    <span :if={skill.tags == []} class="text-xs text-on-surface-variant">-</span>
+                  </div>
+                </td>
+                <td role="cell">
+                  <span class="text-sm" data-grid-value={skill.size_bytes}>{format_size(skill.size_bytes)}</span>
+                </td>
+                <td role="cell">
+                  <div class="flex gap-2">
+                    <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "View")} position="bottom">
+                      <.dm_btn {tooltip_attrs}
+                        id={"view-skill-#{skill.id}"}
+                        size="xs"
+                        shape="circle"
+                        variant="outline"
+                        aria-label={dgettext("admin", "View %{name} skill", name: skill.name)}
+                        patch={~p"/skills/browse/#{skill.id}?#{browse_params(assigns)}"}
+                      >
+                        <.dm_mdi name="eye" class="w-4 h-4" />
+                      </.dm_btn>
+                    </.dm_tooltip>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </.enhance_data_grid>
       </div>
 
       <div :if={@total > 0} class="mt-4 space-y-2">
@@ -723,7 +759,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
             <.dm_mdi name="checkbox-multiple-marked-outline" class="w-4 h-4" />
           </.dm_btn>
         </.dm_tooltip>
-        <.pagination id="skill-browse-pagination" page={@page} pages={total_pages(@total)} />
+        <.pagination id="skill-browse-pagination" page={@page} page_size={@page_size} total={@total} />
       </div>
 
     </div>

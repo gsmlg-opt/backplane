@@ -27,9 +27,9 @@ defmodule Backplane.Admin.PluginsLive do
        form_error: nil,
        marketplace: nil,
        catalog_selection: MapSet.new(),
-       list_number: 1,
+       list_page: PluginTablePage.page([]),
        report_pages: %{},
-       support_page: 1,
+       support_page: %{},
        source_form: to_form(%{}, as: :source),
        editing_source: nil,
        builtin_sources: Presets.list(),
@@ -60,28 +60,33 @@ defmodule Backplane.Admin.PluginsLive do
        current_path: path,
        selected: selected,
        catalog_selection: MapSet.new(),
-       list_number: 1,
+       list_page: PluginTablePage.page([]),
        report_pages: %{},
-       support_page: 1
+       support_page: %{}
      )
      |> reload()}
   end
 
   @impl true
-  def handle_event("table-page", %{"page" => page}, socket) do
-    {:noreply, paginate(socket, page)}
+  def handle_event("table-page", params, socket) do
+    request = PluginTablePage.request(socket.assigns.list_page, params)
+    {:noreply, paginate(socket, request)}
   end
 
-  def handle_event("report-page-" <> id, %{"page" => page}, socket) do
+  def handle_event("report-page-" <> id, params, socket) do
     if Enum.any?(socket.assigns.list_page.rows, &(&1.id == id)) do
-      {:noreply, assign(socket, :report_pages, Map.put(socket.assigns.report_pages, id, page))}
+      report_pages = socket.assigns.report_pages
+      request = PluginTablePage.request(Map.get(report_pages, id, %{}), params)
+      {:noreply, assign(socket, :report_pages, Map.put(report_pages, id, request))}
     else
       {:noreply, socket}
     end
   end
 
-  def handle_event("support-page", %{"page" => page}, socket),
-    do: {:noreply, assign(socket, :support_page, page)}
+  def handle_event("support-page", params, socket) do
+    request = PluginTablePage.request(socket.assigns.support_page, params)
+    {:noreply, assign(socket, :support_page, request)}
+  end
 
   def handle_event(
         "catalog-selection",
@@ -382,10 +387,10 @@ defmodule Backplane.Admin.PluginsLive do
           else: []
         )
     )
-    |> paginate(socket.assigns.list_number)
+    |> paginate(socket.assigns.list_page)
   end
 
-  defp paginate(socket, requested) do
+  defp paginate(socket, request) do
     rows =
       case socket.assigns.live_action do
         :index -> socket.assigns.plugins
@@ -395,8 +400,7 @@ defmodule Backplane.Admin.PluginsLive do
         _ -> []
       end
 
-    page = PluginTablePage.page(rows, requested)
-    assign(socket, list_page: page, list_number: page.page)
+    assign(socket, list_page: PluginTablePage.page(rows, request))
   end
 
   defp component_details(nil), do: %{status: dgettext("errors", "Release is unavailable")}
@@ -566,7 +570,7 @@ defmodule Backplane.Admin.PluginsLive do
           <.dm_btn id="catalog-disable" size="sm" variant="outline" phx-click="catalog-enable" phx-value-enabled="false">{dgettext("admin", "Disable selected")}</.dm_btn>
         </div>
         <div :if={@plugins != []} class="overflow-x-auto">
-          <.dm_table id="plugin-catalog" data={@list_page.rows} class="[&>thead]:table-header-group!" compact hover>
+          <.admin_data_grid id="plugin-catalog" data={@list_page.rows} class="[&>thead]:table-header-group!" compact hover pagination={false}>
             <:col :let={plugin} label={dgettext("admin", "Plugin")} header={catalog_header(assigns)}>
               <div class="flex items-center gap-2">
                 <input type="checkbox" class="checkbox checkbox-sm shrink-0" id={"catalog-select-#{plugin.id}"} aria-label={dgettext("admin", "Select %{name}", name: @plugin_labels[plugin.id])} checked={MapSet.member?(@catalog_selection, plugin.id)} phx-click="catalog-selection" phx-value-id={plugin.id} />
@@ -579,21 +583,21 @@ defmodule Backplane.Admin.PluginsLive do
               </span>
             </:col>
             <:col :let={plugin} label={dgettext("admin", "Status")}><.dm_badge variant={if plugin.enabled, do: "success", else: "neutral"}>{if plugin.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}</.dm_badge></:col>
-          </.dm_table>
+          </.admin_data_grid>
         </div>
-        <.pagination id="catalog-pagination" event="table-page" page={@list_page.page} pages={@list_page.pages} />
+        <.pagination id="catalog-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
       </div>
 
       <div :if={@live_action == :craft} class="overflow-x-auto">
         <p :if={@list_page.rows == []}>{dgettext("admin", "No local plugins yet.")}</p>
-        <.dm_table :if={@list_page.rows != []} id="craft-plugins" data={@list_page.rows} hover zebra>
+        <.admin_data_grid :if={@list_page.rows != []} id="craft-plugins" data={@list_page.rows} hover zebra pagination={false}>
           <:col :let={plugin} label={dgettext("admin", "Plugin")}><.dm_link navigate={~p"/plugins/#{plugin.id}"}>{plugin.name}</.dm_link></:col>
           <:col :let={plugin} label={dgettext("admin", "Publisher")}>{plugin.publisher}</:col>
           <:col :let={plugin} label={dgettext("common", "Actions")}>
             <.dm_tooltip :let={attrs} content={dgettext("admin", "New version")} position="bottom"><.dm_btn {attrs} id={"craft-version-#{plugin.id}"} aria-label={dgettext("admin", "Create new version of %{name}", name: plugin.name)} type="button" shape="circle" size="xs" variant="outline" navigate={~p"/plugins/craft/#{plugin.id}/versions/new"}><.dm_mdi name="source-branch-plus" class="h-4 w-4" /></.dm_btn></.dm_tooltip>
           </:col>
-        </.dm_table>
-        <.pagination id="craft-pagination" event="table-page" page={@list_page.page} pages={@list_page.pages} />
+        </.admin_data_grid>
+        <.pagination id="craft-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
       </div>
 
       <div :if={@marketplace} class="space-y-6">
@@ -631,23 +635,23 @@ defmodule Backplane.Admin.PluginsLive do
             <p :if={release.diagnostics == []} class="text-sm">{dgettext("admin", "No package validation diagnostics.")}</p>
             <p :for={diagnostic <- release.diagnostics} class="text-sm">{diagnostic["severity"]} · {diagnostic["code"]} · {diagnostic["path"]}: {diagnostic["message"]}</p>
           </details>
-          <% report = PluginTablePage.page(release_installations(@installations, release.id), @report_pages[release.id]) %>
+          <% report = PluginTablePage.page(release_installations(@installations, release.id), Map.get(@report_pages, release.id, %{})) %>
           <details id={"plugin-actual-state-" <> release.id} class="space-y-2">
             <summary class="cursor-pointer">{dgettext("admin", "Actual consumer state")}</summary>
             <p :if={report.rows == []} class="text-sm">{dgettext("admin", "No consumer reports for this release.")}</p>
             <div :if={report.rows != []} class="overflow-x-auto" role="region" aria-label={dgettext("admin", "Consumer component reports")} tabindex="0">
-              <.dm_table id={"plugin-component-reports-" <> release.id} data={report.rows} style="min-width: 48rem" zebra>
+              <.admin_data_grid id={"plugin-component-reports-" <> release.id} data={report.rows} style="min-width: 48rem" zebra pagination={false}>
                 <:col :let={installation} label={dgettext("admin", "Target")}>{installation.target}</:col>
                 <:col :let={installation} label={dgettext("admin", "Actual release")}>{installation.actual_release_id || dgettext("admin", "Not reported")}</:col>
                 <:col :let={installation} label={dgettext("admin", "State")}>{installation.status}</:col>
                 <:col :let={installation} label={dgettext("admin", "Components")}><pre class="text-xs whitespace-pre-wrap">{Formata.JSON.encode!(installation.components, pretty: true)}</pre></:col>
-              </.dm_table>
+              </.admin_data_grid>
             </div>
-            <.pagination id={"reports-#{release.id}-pagination"} event={"report-page-#{release.id}"} page={report.page} pages={report.pages} />
+            <.pagination id={"reports-#{release.id}-pagination"} event={"report-page-#{release.id}"} page={report.page} page_size={report.page_size} total={report.total} />
           </details>
           <details><summary class="cursor-pointer" phx-click="inspect-package" phx-value-id={release.id}>{dgettext("admin", "Manifest, components and diagnostics (JSON)")}</summary><pre :if={@release_details[release.id]} class="text-xs whitespace-pre-wrap break-all">{Formata.JSON.encode!(%{manifest: release.manifest, diagnostics: release.diagnostics, provenance: release.provenance, components: @release_details[release.id]}, pretty: true)}</pre></details>
         </div>
-        <.pagination id="releases-pagination" event="table-page" page={@list_page.page} pages={@list_page.pages} />
+        <.pagination id="releases-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
         <details :if={@releases != []} id="plugin-global-channels" class="mt-4 space-y-3">
           <summary class="cursor-pointer font-semibold">{dgettext("admin", "Manage global channels")}</summary>
           <p class="text-sm">{dgettext("admin", "Choose a version to publish or roll back a global channel.")}</p>
@@ -664,13 +668,13 @@ defmodule Backplane.Admin.PluginsLive do
         <p class="text-sm text-on-surface-variant">{dgettext("admin", "Package validation, client capabilities and actual component state are separate results.")}</p>
         <div class="overflow-x-auto" role="region" aria-label={dgettext("admin", "Client support table")} tabindex="0">
           <% support = PluginTablePage.page(compatibility_rows(), @support_page) %>
-          <.dm_table id="plugin-client-support" data={support.rows} style="min-width: 48rem" zebra>
+          <.admin_data_grid id="plugin-client-support" data={support.rows} style="min-width: 48rem" zebra pagination={false}>
             <:col :let={row} label={dgettext("admin", "Client")}>{row.client}</:col>
             <:col :let={row} label={dgettext("admin", "Skills and MCP")}>{row.portable}</:col>
             <:col :let={row} label={dgettext("admin", "Extensions")}>{row.extensions}</:col>
             <:col :let={row} label={dgettext("admin", "Evidence and limits")}>{row.evidence}</:col>
-          </.dm_table>
-          <.pagination id="client-support-pagination" event="support-page" page={support.page} pages={support.pages} />
+          </.admin_data_grid>
+          <.pagination id="client-support-pagination" event="support-page" page={support.page} page_size={support.page_size} total={support.total} />
         </div>
       </details>
 
@@ -694,7 +698,7 @@ defmodule Backplane.Admin.PluginsLive do
           <h2 id="configured-marketplaces-heading" class="text-xl font-semibold">{dgettext("admin", "Configured upstreams")}</h2>
           <p :if={@sources == []} class="text-on-surface-variant">{dgettext("admin", "Choose a built-in marketplace or add a repository to fetch its plugins.")}</p>
         <div :if={@sources != []} class="overflow-x-auto">
-          <.dm_table id="plugin-sources" data={@list_page.rows} hover zebra>
+          <.admin_data_grid id="plugin-sources" data={@list_page.rows} hover zebra pagination={false}>
             <:col :let={source} label={dgettext("admin", "Source")}>
               <span class="font-medium">{source.name}</span>
               <p class="max-w-lg break-all text-xs text-on-surface-variant">{source.url} · {source.ref} · {source.path}</p>
@@ -721,9 +725,9 @@ defmodule Backplane.Admin.PluginsLive do
                 </.dm_tooltip>
               </div>
             </:col>
-          </.dm_table>
+          </.admin_data_grid>
         </div>
-        <.pagination id="sources-pagination" event="table-page" page={@list_page.page} pages={@list_page.pages} />
+        <.pagination id="sources-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
         </section>
       </div>
 

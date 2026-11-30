@@ -32,10 +32,22 @@ defmodule Backplane.Admin.Audit do
 
   def list(filters \\ %{}, opts \\ []) do
     limit = opts |> Keyword.get(:limit, 50) |> max(1) |> min(100)
-    query = from e in Event, order_by: [desc: e.inserted_at, desc: e.id], limit: ^limit
+    offset = Keyword.get(opts, :offset, 0)
 
+    filters
+    |> matching_events()
+    |> before(Keyword.get(opts, :cursor))
+    |> order_by([e], desc: e.inserted_at, desc: e.id)
+    |> offset(^offset)
+    |> limit(^limit)
+    |> Repo.all()
+  end
+
+  def count(filters), do: filters |> matching_events() |> Repo.aggregate(:count)
+
+  defp matching_events(filters) do
     query =
-      Enum.reduce([:action, :target_type, :target_id], query, fn key, query ->
+      Enum.reduce([:action, :target_type, :target_id], from(e in Event), fn key, query ->
         case filters[key] do
           value when is_binary(value) and value != "" ->
             where(query, [e], field(e, ^key) == ^value)
@@ -48,18 +60,12 @@ defmodule Backplane.Admin.Audit do
     query =
       if filters[:since], do: where(query, [e], e.inserted_at >= ^filters.since), else: query
 
-    query =
-      if filters[:until], do: where(query, [e], e.inserted_at <= ^filters.until), else: query
-
-    query =
-      case opts[:cursor] do
-        {time, id} ->
-          where(query, [e], e.inserted_at < ^time or (e.inserted_at == ^time and e.id < ^id))
-
-        nil ->
-          query
-      end
-
-    Repo.all(query)
+    if filters[:until], do: where(query, [e], e.inserted_at <= ^filters.until), else: query
   end
+
+  defp before(query, {time, id}) do
+    where(query, [e], e.inserted_at < ^time or (e.inserted_at == ^time and e.id < ^id))
+  end
+
+  defp before(query, nil), do: query
 end

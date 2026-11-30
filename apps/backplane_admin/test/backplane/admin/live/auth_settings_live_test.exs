@@ -99,7 +99,7 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     {:ok, _view, html} =
       live(conn, "/auth/audit?event_type=token.refresh_reuse_detected&severity=error")
 
-    assert html =~ ~s(id="auth-audit-filter-form")
+    assert html =~ ~s(id="auth-audit-table-grid")
     assert html =~ "token.refresh_reuse_detected"
     assert html =~ "error"
     refute html =~ "login.success"

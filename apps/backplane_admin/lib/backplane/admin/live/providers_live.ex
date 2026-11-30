@@ -103,7 +103,7 @@ defmodule Backplane.Admin.ProvidersLive do
       </div>
 
       <div :if={@providers != []} class="relative overflow-x-auto">
-        <.dm_table id="llm-providers-table" data={@providers} hover zebra>
+        <.admin_data_grid id="llm-providers-table" data={@providers} hover zebra>
           <:col :let={provider} label={dgettext("admin", "Provider")}>
             <div class="min-w-0">
               <div class="flex items-center gap-2">
@@ -183,7 +183,7 @@ defmodule Backplane.Admin.ProvidersLive do
               </.dm_tooltip>
             </div>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </div>
     </div>
     """

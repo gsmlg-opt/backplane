@@ -144,7 +144,7 @@ end %>
       </nav>
     </aside>
 
-    <main class={["min-w-0 flex-1 flex flex-col", skill_browse? && "min-h-0", memory_section? && "memory-workspace"]}>
+    <main id="admin-main" phx-hook="AdminPaginationDock" class={["min-w-0 flex-1 flex flex-col", skill_browse? && "min-h-0", memory_section? && "memory-workspace"]}>
       <div class={[
         "admin-content w-full flex-1 flex flex-col px-4 py-6 sm:px-6 lg:px-8",
         skill_browse? && "min-h-0"

@@ -198,7 +198,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, "#host-skill-active-directory", "/tmp/host-skills")
     refute has_element?(view, "#host-skill-selection")
 
-    view |> form("#host-skill-inventory-search", query: "existing") |> render_change()
+    view |> element("#host-installed-skills-grid") |> render_hook("filter", %{query: "existing"})
     refute has_element?(view, "#host-installed-skills tr", "deployed")
 
     view |> element("#configure-host-skills") |> render_click()
@@ -330,7 +330,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, header <> "[aria-checked=false]")
     view |> element("#host-skill-select-page") |> render_click()
     assert has_element?(view, "#host-skill-selected-count", "25 selected")
-    view |> element("#host-skill-inventory-pages-next button") |> render_click()
+    view |> element("#host-skill-inventory-pages button.pagination-next") |> render_click()
     refute has_element?(view, "input[phx-value-path='/second'][checked]")
     view |> element("input[phx-value-path='/second'][phx-value-name='entry-1']") |> render_click()
     assert has_element?(view, header <> "[aria-checked=mixed]")
@@ -339,15 +339,26 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, "#host-skill-upload-selected[disabled]")
     assert has_element?(view, "#host-skill-inventory", "does not support")
 
-    search = "#host-skill-inventory-search"
-    view |> form(search, status: "synced", query: "entry-1") |> render_change()
+    view |> form("#host-skill-inventory-pages-size", page_size: "10") |> render_change()
+    assert has_element?(view, "#host-skill-inventory-pages-jumper input[value='1'][max='3']")
+    assert has_element?(view, "input[phx-value-name='entry-10'][checked]")
+    refute has_element?(view, "input[phx-value-name='entry-11']")
+    assert has_element?(view, "#host-skill-selected-count", "26 selected")
+
+    view |> form("#host-skill-inventory-pages-jumper", current: "3") |> render_submit()
+    assert has_element?(view, "#host-skill-inventory-pages-jumper input[value='3']")
+    assert has_element?(view, "input[phx-value-name='entry-25'][checked]")
+    assert has_element?(view, "input[phx-value-path='/second'][checked]")
+
+    search = "#host-installed-skills-grid"
+    view |> element(search) |> render_hook("filter", %{status: "synced", query: "entry-1"})
     refute has_element?(view, "input[phx-value-path='/first']")
     assert has_element?(view, "input[phx-value-path='/second'][checked]")
     assert has_element?(view, header <> "[aria-checked=true]")
     view |> element("#host-skill-select-page") |> render_click()
     assert has_element?(view, "#host-skill-selected-count", "25 selected")
 
-    view |> form(search, status: "local", query: "entry-25") |> render_change()
+    view |> element(search) |> render_hook("filter", %{status: "local", query: "entry-25"})
     assert has_element?(view, "input[phx-value-name='entry-25'][checked]")
     refute has_element?(view, "input[phx-value-name='entry-1']")
     :ok = AgentManage.disconnect(host.id)
@@ -593,7 +604,11 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, row, ~r/Another skill.*Unknown/s)
     :ok = AgentManage.report_skill_inventory(host.id, %{inventory | "truncated" => false}, self())
     assert has_element?(view, row, ~r/Another skill.*Not found/s)
-    view |> form("#host-skill-search", query: "Manual Helper") |> render_change()
+
+    view
+    |> element("#host-skill-catalog-grid")
+    |> render_hook("filter", %{query: "Manual Helper"})
+
     assert has_element?(view, row, ~r/Manual Helper.*Present/s)
     refute has_element?(view, row, "Another skill")
 
@@ -606,6 +621,45 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
            )
 
     assert has_element?(view, row, ~r/Manual Helper.*Present/s)
+  end
+
+  test "the host deployment catalog changes page size and jumps with selections intact", %{
+    conn: conn
+  } do
+    {:ok, host} = Hosts.create_agent(%{name: "paginated-deployment-skill-catalog"})
+
+    for index <- 1..26 do
+      suffix = index |> Integer.to_string() |> String.pad_leading(2, "0")
+      insert_catalog_skill("paginated-#{suffix}")
+    end
+
+    {:ok, view, _html} = live(conn, "/system/host-agents/#{host.id}/skills")
+    view |> element("#configure-host-skills") |> render_click()
+    view |> form("#host-skill-selection", selection: %{mode: "selected"}) |> render_change()
+
+    size_picker = "#host-skill-pagination-size"
+    jumper = "#host-skill-pagination-jumper"
+    first_skill = "#host-skill-catalog input[phx-value-id='paginated-01']"
+    last_skill = "#host-skill-catalog input[phx-value-id='paginated-26']"
+
+    assert has_element?(view, size_picker <> " option[value='25'][selected]")
+    view |> element(first_skill) |> render_click()
+    view |> element("#host-skill-pagination button.pagination-next") |> render_click()
+    assert has_element?(view, last_skill)
+
+    view |> form(size_picker, page_size: "10") |> render_change()
+    assert has_element?(view, first_skill <> "[checked]")
+    refute has_element?(view, last_skill)
+    assert has_element?(view, jumper <> " input[value='1'][max='3']")
+
+    view |> form(jumper, current: "3") |> render_submit()
+    assert has_element?(view, last_skill)
+    refute has_element?(view, first_skill)
+
+    view |> element("#host-skill-catalog-grid") |> render_hook("filter", %{query: "paginated-01"})
+    assert has_element?(view, first_skill <> "[checked]")
+    refute has_element?(view, last_skill)
+    assert has_element?(view, size_picker <> " option[value='10'][selected]")
   end
 
   defp insert_catalog_skill(slug, opts \\ []) do

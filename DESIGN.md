@@ -57,7 +57,8 @@ Top-level navigation represents existing business domains; specific features liv
 
 ## 4. Lists and Table Actions
 
-- Prefer `dm_table` for structured configuration, with clear column names, readable status, and a separate **Actions** column; `hover` and `zebra` may be used to improve scanning.
+- Use Duskmoon Data Grid for tabular data. Use `admin_data_grid` for HEEx cells and `enhance_data_grid` around native markup with custom headers or rows. LiveView owns the native controls and server-rendered table, including the accessible table shown before JavaScript loads. Give columns clear names, display status as text, and keep row actions in a separate **Actions** column.
+- Use the Data Grid search box and its Advanced search popover for column criteria. Label the keyword input **Search loaded rows** when it searches the window loaded by LiveView. Keep server-side filters, cursors, and bulk selection on their owning LiveView. Keep business forms outside the grid's search form and connect row inputs with the HTML `form` attribute.
 - **All table actions use icon buttons**, not rows of Edit / Enable / Delete text buttons. Page-level Add and modal Save / Cancel keep their text labels.
 - Buttons use `dm_btn`; icons use `dm_mdi` / `dm_bsi`. Buttons in the same table share size and shape, usually compact circular buttons; never make an unlabeled SVG alone the click target.
 - Every button needs an accessible name and a tooltip. The `aria-label` includes the action and the object, for example `Edit openai route`; the tooltip is short, for example `Edit`; `sr-only` text may be added. Tooltips work on both hover and keyboard focus.
@@ -68,7 +69,8 @@ Top-level navigation represents existing business domains; specific features liv
 - Delete uses destructive styling and requires confirmation. The confirmation states the object and the impact; cancelling must not trigger a write.
 - Row actions keep stable, unique DOM IDs. Asynchronous actions need a visible in-progress state and must prevent duplicate submission; a failed request must never appear successful.
 - An empty list states that nothing is configured yet and points to Add. "No search results" and "nothing configured yet" get different messages; when pagination or filters exist, their state must remain understandable.
-- Lists with a known page count use the shared `Backplane.Admin.Components.Pagination` below the list. Center the outlined **Previous**, numbered pages, and **Next** controls. Fill the current page and mark it with `aria-current="page"`. Keep the first page, last page, and up to two neighbors on either side of the current page visible, using ellipses for omitted ranges. Disable navigation at the first and last page, hide the control for a single page or empty results, and let controls wrap on narrow screens. Cursor-based lists use their existing continuation controls.
+- Use Duskmoon Data Grid pagination for loaded rows and Duskmoon Phoenix pagination through `Backplane.Admin.Components.Pagination` for server-paged lists. Keep one paginator per table with a page size selector, page jumper, and an inclusive result range such as `1–20/398`. Show the current page and disable previous and next at the corresponding boundaries.
+- Keep the active paginator at the bottom of the viewport within the main column. Where several paginators share a page, dock the one for the section at the viewport bottom and keep the others with their own tables. In dialogs, keep pagination within the dialog body.
 
 Icon button example (adjust the accessible name to the business object):
 

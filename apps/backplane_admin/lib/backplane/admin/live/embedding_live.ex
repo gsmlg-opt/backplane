@@ -295,7 +295,7 @@ defmodule Backplane.Admin.EmbeddingLive do
           {dgettext("admin", "No embedding models configured.")}
         </div>
 
-        <.dm_table
+        <.admin_data_grid
           :if={@embedding_models != []}
           id="embedding-models-table"
           data={@embedding_models}
@@ -365,7 +365,7 @@ defmodule Backplane.Admin.EmbeddingLive do
               </.dm_tooltip>
             </div>
           </:col>
-        </.dm_table>
+        </.admin_data_grid>
       </.dm_card>
 
       <.provider_modal

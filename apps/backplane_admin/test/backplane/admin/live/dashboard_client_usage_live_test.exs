@@ -23,21 +23,45 @@ defmodule Backplane.Admin.DashboardClientUsageLiveTest do
     assert html =~ "Client Usage"
     assert has_element?(view, ~s(#client-usage-tab-llm.tab-active[aria-selected="true"]), "LLM")
     assert has_element?(view, ~s(#client-usage-tab-mcp[aria-selected="false"]), "MCP")
-    assert has_element?(view, "#client-llm-usage-table td", "usage-client")
-    assert has_element?(view, "#client-llm-usage-table td", "gpt-test")
-    assert has_element?(view, "#client-llm-usage-table td", "1,000 / 200 (20.0%)")
-    assert has_element?(view, "#client-llm-usage-table td", "250")
-    refute has_element?(view, "#client-llm-usage-table th", "Cached Tokens")
+
+    assert %{"id" => first_mount, "rows" => [row], "columns" => columns} =
+             grid(view, "#client-llm-usage-table")
+
+    assert %{
+             "client_name" => "usage-client",
+             "model" => "gpt-test",
+             "input_tokens" => 1_000,
+             "input_tokens_label" => "1,000 / 200 (20.0%)",
+             "output_tokens" => 250
+           } = row
+
+    refute Map.has_key?(row, "client")
+    refute Enum.any?(columns, &(&1["field"] == "cached_tokens"))
+    assert Enum.any?(columns, &(&1["field"] == "input_tokens" and &1["valueType"] == "number"))
+
+    render_hook(view, "client_usage_grid", %{"id" => first_mount, "type" => "sync"})
+    assert %{"id" => ^first_mount} = grid(view, "#client-llm-usage-table")
     refute has_element?(view, "#client-mcp-usage")
 
     view |> element("#client-usage-tab-mcp") |> render_click()
     assert_patch(view, "/dashboard/usage/clients/mcp?range=today")
 
     assert has_element?(view, ~s(#client-usage-tab-mcp.tab-active[aria-selected="true"]))
-    assert has_element?(view, "#client-mcp-tools-table td", "usage-client")
-    assert has_element?(view, "#client-mcp-tools-table td", "math::add")
-    assert has_element?(view, "#client-mcp-rpc-table td", "tools/call")
-    assert has_element?(view, "#client-mcp-rpc-table td", "40 ms")
+
+    assert %{"rows" => [%{"client_name" => "usage-client", "tool" => "math::add"}]} =
+             grid(view, "#client-mcp-tools-table")
+
+    assert %{
+             "rows" => [
+               %{
+                 "method" => "tools/call",
+                 "avg_duration_ms" => 40,
+                 "avg_duration_label" => "40 ms"
+               }
+             ]
+           } =
+             grid(view, "#client-mcp-rpc-table")
+
     refute has_element?(view, "#client-llm-usage")
   end
 
@@ -50,14 +74,14 @@ defmodule Backplane.Admin.DashboardClientUsageLiveTest do
 
     {:ok, view, _html} = live_with_sandbox(conn, "/dashboard/usage/clients?range=week")
 
-    assert has_element?(view, "#client-llm-usage-table td", "yesterday-model")
+    assert grid_contains?(view, "#client-llm-usage-table", "yesterday-model")
     assert has_element?(view, "#client-usage-idle", "No LLM usage: idle-client")
     refute has_element?(view, "#client-usage-idle", "busy-client")
 
     view |> element("#client-usage-tab-mcp") |> render_click()
     assert_patch(view, "/dashboard/usage/clients/mcp?range=week")
     assert has_element?(view, ~s(#client-usage-range a[aria-current="true"]), "Last 7 days")
-    assert has_element?(view, "#client-mcp-tools-table td", "yesterday::tool")
+    assert grid_contains?(view, "#client-mcp-tools-table", "yesterday::tool")
     assert has_element?(view, "#client-usage-idle", "No MCP usage: idle-client")
 
     path = "/dashboard/usage/clients/mcp?range=today"
@@ -85,9 +109,9 @@ defmodule Backplane.Admin.DashboardClientUsageLiveTest do
       assert has_element?(view, ~s(#client-usage-range a[aria-current="true"]), "Today")
 
       each_usage_table(view, path, fn selector, suffix ->
-        assert has_element?(view, selector, "today#{suffix}")
-        refute has_element?(view, selector, "yesterday#{suffix}")
-        refute has_element?(view, selector, "future#{suffix}")
+        assert grid_contains?(view, selector, "today#{suffix}")
+        refute grid_contains?(view, selector, "yesterday#{suffix}")
+        refute grid_contains?(view, selector, "future#{suffix}")
       end)
     end
 
@@ -143,14 +167,14 @@ defmodule Backplane.Admin.DashboardClientUsageLiveTest do
       assert has_element?(view, ~s(#client-usage-range a[aria-current="true"]), label)
 
       each_usage_table(view, path, fn selector, suffix ->
-        assert has_element?(view, selector, "last-complete-microsecond#{suffix}")
-        refute has_element?(view, selector, "before-#{days}-day-boundary#{suffix}")
+        assert grid_contains?(view, selector, "last-complete-microsecond#{suffix}")
+        refute grid_contains?(view, selector, "before-#{days}-day-boundary#{suffix}")
 
         for offset <- offsets do
           if offset > 0 and offset <= days do
-            assert has_element?(view, selector, "day-#{offset}#{suffix}")
+            assert grid_contains?(view, selector, "day-#{offset}#{suffix}")
           else
-            refute has_element?(view, selector, "day-#{offset}#{suffix}")
+            refute grid_contains?(view, selector, "day-#{offset}#{suffix}")
           end
         end
       end)
@@ -163,9 +187,25 @@ defmodule Backplane.Admin.DashboardClientUsageLiveTest do
     assert has_element?(view, ~s(#client-usage-range a[aria-current="true"]), "Today")
 
     each_usage_table(view, path, fn selector, suffix ->
-      assert has_element?(view, selector, "day-0#{suffix}")
-      refute has_element?(view, selector, "last-complete-microsecond#{suffix}")
+      assert grid_contains?(view, selector, "day-0#{suffix}")
+      refute grid_contains?(view, selector, "last-complete-microsecond#{suffix}")
     end)
+  end
+
+  defp grid_contains?(view, selector, value) do
+    Enum.any?(grid(view, selector)["rows"], &(value in Map.values(&1)))
+  end
+
+  defp grid(view, selector) do
+    [node] =
+      view
+      |> render()
+      |> Floki.parse_fragment!()
+      |> Floki.find(selector <> ~s( [phx-hook="DuskmoonDataGrid"]))
+
+    [id] = Floki.attribute(node, "id")
+    [snapshot] = Floki.attribute(node, "data-initial")
+    Map.put(JSON.decode!(snapshot), "id", id)
   end
 
   # Runs check on the LLM tab at `path`, then on both MCP tables with the same range,

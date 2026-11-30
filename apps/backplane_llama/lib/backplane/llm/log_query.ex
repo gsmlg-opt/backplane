@@ -34,6 +34,7 @@ defmodule Backplane.LLM.LogQuery do
 
   @type list_opts :: %{
           optional(:limit) => pos_integer(),
+          optional(:offset) => non_neg_integer(),
           optional(:cursor) => {DateTime.t(), binary()}
         }
 
@@ -81,10 +82,11 @@ defmodule Backplane.LLM.LogQuery do
           by_status: %{binary() => non_neg_integer()}
         }
 
-  @doc "Lists access records using keyset pagination on `(inserted_at, id)`."
+  @doc "Lists access records ordered by `(inserted_at, id)` with an optional cursor or offset."
   @spec list(filters(), list_opts()) :: [ProxyRequest.t()]
   def list(filters \\ %{}, opts \\ %{}) do
     limit = Map.get(opts, :limit, 50)
+    offset = Map.get(opts, :offset, 0)
     cursor = Map.get(opts, :cursor)
 
     filters
@@ -92,10 +94,15 @@ defmodule Backplane.LLM.LogQuery do
     |> apply_cursor(cursor)
     |> with_client_name()
     |> order_by([l], desc: l.inserted_at, desc: l.id)
+    |> offset(^offset)
     |> limit(^limit)
     |> Repo.all()
     |> Enum.map(&with_virtual_model/1)
   end
+
+  @doc "Counts all persisted access records matching the same filters as the list."
+  @spec count(filters()) :: non_neg_integer()
+  def count(filters), do: filters |> base_query() |> Repo.aggregate(:count)
 
   @doc "Gets a single access record by primary key."
   @spec get(binary(), category() | nil) :: ProxyRequest.t() | nil

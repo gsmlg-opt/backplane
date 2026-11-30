@@ -458,7 +458,7 @@ defmodule Backplane.Admin.HostAgentsLive do
 
       <.token_notice :if={@generated_token} generated_token={@generated_token} />
 
-      <div class="overflow-x-auto rounded-md border border-outline-variant bg-surface-container">
+      <.enhance_data_grid id="host-agents-grid" class="overflow-x-auto rounded-md border border-outline-variant bg-surface-container">
         <table id="host-agents-table" class="min-w-full text-sm">
           <thead class="bg-surface-container-high text-on-surface">
             <tr>
@@ -509,7 +509,7 @@ defmodule Backplane.Admin.HostAgentsLive do
             </tr>
           </tbody>
         </table>
-      </div>
+      </.enhance_data_grid>
 
       <.agent_modal :if={@agent_modal_open} error={@create_error} />
     </div>
@@ -710,7 +710,7 @@ defmodule Backplane.Admin.HostAgentsLive do
           {dgettext("user", "No tokens assigned.")}
         </div>
 
-        <div :if={@entry.tokens != []} class="overflow-x-auto">
+        <.enhance_data_grid id="agent-auth-grid" :if={@entry.tokens != []} class="overflow-x-auto">
           <table id="agent-auth-table" class="min-w-full text-sm">
             <thead class="bg-surface-container-high text-on-surface">
               <tr>
@@ -756,7 +756,7 @@ defmodule Backplane.Admin.HostAgentsLive do
               </tr>
             </tbody>
           </table>
-        </div>
+        </.enhance_data_grid>
       </.dm_card>
 
       <.dm_card variant="bordered">
@@ -948,7 +948,7 @@ defmodule Backplane.Admin.HostAgentsLive do
         <p :if={@result} class="mb-3 text-sm text-success">{@result}</p>
         <p :if={@error} class="mb-3 text-sm text-error">{@error}</p>
 
-        <div class="overflow-x-auto">
+        <.enhance_data_grid id="host-agent-plugins-grid" class="overflow-x-auto">
           <table id="host-agent-plugins-table" class="min-w-full text-sm">
             <thead class="bg-surface-container-high text-on-surface">
               <tr>
@@ -992,7 +992,7 @@ defmodule Backplane.Admin.HostAgentsLive do
               </tr>
             </tbody>
           </table>
-        </div>
+        </.enhance_data_grid>
       </.dm_card>
 
     </div>
