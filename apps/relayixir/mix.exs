@@ -1,7 +1,7 @@
 defmodule Relayixir.MixProject do
   use Mix.Project
 
-  @version "1.10.114"
+  @version "1.10.115"
   @source_url "https://github.com/gsmlg-dev/relayixir"
 
   def project do
