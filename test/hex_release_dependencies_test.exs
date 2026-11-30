@@ -3,7 +3,7 @@ ExUnit.start()
 defmodule Backplane.HexReleaseDependenciesTest do
   use ExUnit.Case, async: true
 
-  @packages ~w(backplane_agent_runtime backplane_ai_protocol backplane_cdp backplane_skill_protocol backplane_mcp_protocol backplane_oauth)
+  @packages ~w(backplane_agent_runtime backplane_ai_protocol backplane_cdp backplane_skill_protocol backplane_mcp_protocol backplane_oauth day_ex)
 
   test "preflight archives contain the standalone project when invoked from an app directory" do
     jobs = read_yaml_file!(".github/workflows/release.yml")["jobs"]
@@ -13,6 +13,11 @@ defmodule Backplane.HexReleaseDependenciesTest do
         jobs["hex-preflight"]["steps"],
         &(&1["name"] == "Build packages and documentation before any publication")
       )
+
+    [_, packages] = Regex.run(~r/for package in ([\w ]+); do/, step["run"])
+
+    assert Enum.sort(String.split(packages)) ==
+             Enum.sort(["backplane_plugin_protocol" | @packages])
 
     [archive] = Regex.run(~r/git[^\n]+archive[^\n]+/, step["run"])
     workspace = File.cwd!()
@@ -56,8 +61,11 @@ defmodule Backplane.HexReleaseDependenciesTest do
       assert Enum.sort(jobs["hex-packages"]["needs"]) == Enum.sort(expected_dependencies)
 
       if gate == "publish" do
-        assert Enum.map(jobs["hex-packages"]["strategy"]["matrix"]["package"], & &1["name"]) ==
-                 @packages -- ["backplane_mcp_protocol"]
+        assert jobs["hex-packages"]["strategy"]["matrix"]["package"] ==
+                 Enum.map(
+                   @packages -- ["backplane_mcp_protocol"],
+                   &%{"name" => &1, "path" => "apps/#{&1}"}
+                 )
       else
         assert jobs["hex-packages"]["strategy"]["matrix"] ==
                  "${{ fromJSON(needs.qualify.outputs.package_matrix) }}"
@@ -210,20 +218,44 @@ defmodule Backplane.HexReleaseDependenciesTest do
     directory = temporary_directory()
     output = Path.join(directory, "output")
 
-    cdp_checkout = Enum.find(qualify["steps"], &(&1["with"]["path"] == "qualified-source"))
-    assert cdp_checkout["with"]["ref"] == "${{ steps.gate.outputs.sha }}"
+    checkout = Enum.find(qualify["steps"], &(&1["with"]["path"] == "qualified-source"))
+    assert checkout["with"]["ref"] == "${{ steps.gate.outputs.sha }}"
+    assert checkout["if"] == "inputs.packages == 'all'"
 
-    cdp_manifest = Path.join(directory, "qualified-source/apps/backplane_cdp/mix.exs")
+    assert Enum.sort(String.split(checkout["with"]["sparse-checkout"])) ==
+             [".github/workflows/release.yml", "apps/backplane_cdp/mix.exs"]
+
+    qualified = Path.join(directory, "qualified-source")
+    cdp_manifest = Path.join(qualified, "apps/backplane_cdp/mix.exs")
+    matrix_source = Path.join(qualified, ".github/workflows/release.yml")
     File.mkdir_p!(Path.dirname(cdp_manifest))
+    File.mkdir_p!(Path.dirname(matrix_source))
     package_manifest = File.read!("apps/backplane_cdp/mix.exs")
+    current_release = File.read!(".github/workflows/release.yml")
 
-    for {selection, manifest, expected} <- [
-          {"all", "@version \"1.10.110\"\n", @packages -- ["backplane_cdp"]},
-          {"all", package_manifest, @packages},
-          {"backplane_agent_runtime", package_manifest, ["backplane_agent_runtime"]}
+    prior_release =
+      current_release
+      |> read_yaml!()
+      |> update_in(~w(jobs hex-packages strategy matrix package), fn packages ->
+        Enum.reject(packages, &(&1["name"] == "day_ex"))
+      end)
+      |> Formata.JSON.encode!()
+
+    for {selection, manifest, release, expected} <- [
+          {"all", "@version \"1.10.110\"\n", prior_release,
+           @packages -- ["backplane_cdp", "day_ex"]},
+          {"all", package_manifest, prior_release, @packages -- ["day_ex"]},
+          {"all", package_manifest, current_release, @packages},
+          {"backplane_agent_runtime", nil, nil, ["backplane_agent_runtime"]}
         ] do
       File.write!(output, "")
-      File.write!(cdp_manifest, manifest)
+
+      if selection == "all" do
+        File.write!(cdp_manifest, manifest)
+        File.write!(matrix_source, release)
+      else
+        File.rm_rf!(qualified)
+      end
 
       {log, status} =
         System.cmd("bash", ["-e", "-o", "pipefail", "-c", step["run"]],

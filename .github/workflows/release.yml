@@ -86,7 +86,7 @@ jobs:
               fi
 
               case "$app" in
-                backplane_plugin_protocol|backplane_agent_runtime|backplane_ai_protocol|backplane_cdp|backplane_skill_protocol|backplane_mcp_protocol|backplane_oauth)
+                backplane_plugin_protocol|backplane_agent_runtime|backplane_ai_protocol|backplane_cdp|backplane_skill_protocol|backplane_mcp_protocol|backplane_oauth|day_ex)
                   echo "Selective runtime releases cannot publish Hex packages; use all" >&2
                   exit 1
                   ;;
@@ -368,7 +368,7 @@ jobs:
       - name: Build packages and documentation before any publication
         run: |
           mkdir -p "$GITHUB_WORKSPACE/artifacts/hex"
-          for package in backplane_plugin_protocol backplane_mcp_protocol backplane_agent_runtime backplane_ai_protocol backplane_cdp backplane_skill_protocol backplane_oauth; do
+          for package in backplane_plugin_protocol backplane_mcp_protocol backplane_agent_runtime backplane_ai_protocol backplane_cdp backplane_skill_protocol backplane_oauth day_ex; do
             (
               cd "apps/$package"
               mix docs
@@ -695,6 +695,8 @@ jobs:
             path: apps/backplane_skill_protocol
           - name: backplane_oauth
             path: apps/backplane_oauth
+          - name: day_ex
+            path: apps/day_ex
 
     permissions:
       contents: read

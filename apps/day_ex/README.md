@@ -4,15 +4,19 @@ Lightweight Elixir port of [dayjs](https://day.js.org/) — pipe-friendly date/t
 
 ## Installation
 
-Add `day_ex` to your dependencies in `mix.exs`:
+Add DayEx to your Mix dependencies. Its Hex package version follows the Backplane release version.
 
 ```elixir
 def deps do
   [
-    {:day_ex, "~> 0.1.0"}
+    {:day_ex, "~> 1.10"}
   ]
 end
 ```
+
+Backplane umbrella apps use `{:day_ex, in_umbrella: true}`. To work with named time zones,
+set `config :elixir, :time_zone_database, Tzdata.TimeZoneDatabase` in the
+application's `config/config.exs`.
 
 ## Quick Start
 

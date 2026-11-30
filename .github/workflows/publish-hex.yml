@@ -74,13 +74,15 @@ jobs:
           --version "$RELEASE_VERSION"
           --source-run-id "$SOURCE_RUN_ID"
 
-      - name: Check out CDP metadata from the qualified source
+      - name: Check out publication metadata from the qualified source
         if: inputs.packages == 'all'
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.gate.outputs.sha }}
           path: qualified-source
-          sparse-checkout: apps/backplane_cdp/mix.exs
+          sparse-checkout: |
+            apps/backplane_cdp/mix.exs
+            .github/workflows/release.yml
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -92,7 +94,7 @@ jobs:
         run: |
           case "$PACKAGE_SELECTION" in
             all)
-              packages='["backplane_agent_runtime","backplane_ai_protocol","backplane_cdp","backplane_skill_protocol","backplane_mcp_protocol","backplane_oauth"]'
+              packages='["backplane_agent_runtime","backplane_ai_protocol","backplane_cdp","backplane_skill_protocol","backplane_mcp_protocol","backplane_oauth","day_ex"]'
               ;;
             backplane_agent_runtime)
               packages='["backplane_agent_runtime"]'
@@ -104,7 +106,7 @@ jobs:
           esac
           echo "Selected Hex packages: $PACKAGE_SELECTION"
           python3 - "$packages" >> "$GITHUB_OUTPUT" <<'PY'
-          import json, sys
+          import json, subprocess, sys
           from pathlib import Path
 
           names = json.loads(sys.argv[1])
@@ -114,6 +116,13 @@ jobs:
               cdp_manifest.is_file() and "package: package()," in cdp_manifest.read_text()
           ):
               names.remove("backplane_cdp")
+          # Older revisions already contained day_ex but did not select it for Hex.
+          if "day_ex" in names:
+              workflow = "qualified-source/.github/workflows/release.yml"
+              query = '(.jobs."hex-packages".strategy.matrix.package // [])[] | select(.name == "day_ex") | .path'
+              paths = subprocess.check_output(["yq", "-r", query, workflow], text=True)
+              if "apps/day_ex" not in paths.splitlines():
+                  names.remove("day_ex")
           packages = [{"name": name, "path": f"apps/{name}"} for name in names]
           print("matrix=" + json.dumps({"package": packages}, separators=(",", ":")))
           PY

@@ -157,7 +157,7 @@ defmodule Backplane.ReleaseConfigTest do
 
     hex_selections =
       Enum.map(
-        ~w(backplane_agent_runtime backplane_ai_protocol backplane_skill_protocol backplane_mcp_protocol),
+        ~w(backplane_agent_runtime backplane_ai_protocol backplane_skill_protocol backplane_mcp_protocol day_ex),
         &"backplane_host_agent,#{&1}"
       )
 

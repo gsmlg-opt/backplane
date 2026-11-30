@@ -30,7 +30,8 @@ Test suite may also cover domain unit tests; publication does not rerun that sui
    workflow SHA and resulting release SHA are both recorded in the release
    manifest. Compilation applies to the original source before version-only edits.
 3. Build shared static assets once, build the two Backplane OTP targets, prepare
-   the Docker image, and compile documentation/build the seven Hex packages.
+   the Docker image, and build the Hex packages and their documentation.
+   A full release publishes `day_ex` to Hex.pm and HexDocs at the Backplane version.
    Runtime and MCP tarballs are prepared outside the umbrella so their published
    dependencies are Hex requirements. These jobs do not run test suites.
 4. Validate archive versions/checksums and stage the twelve core assets in a
