@@ -1,7 +1,7 @@
 {
   "dependencies": {
-    "@duskmoon-dev/core": "^2.2.0",
-    "duskmoon_phoenix": "^2.1.0",
+    "@duskmoon-dev/core": "2.5.2",
+    "duskmoon_phoenix": "2.5.2",
     "tailwindcss": "4.3.5"
   },
   "name": "backplane_api",

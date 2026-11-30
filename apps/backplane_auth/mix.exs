@@ -36,7 +36,7 @@ defmodule BackplaneAuth.MixProject do
       {:styx, "~> 0.2"},
       {:ecto_sql, "~> 3.12"},
       {:bcrypt_elixir, "~> 4.0"},
-      {:eqrcode, "~> 0.2.1"},
+      {:eqrcode, "~> 0.3.0"},
       {:backplane_oauth, in_umbrella: true},
       {:joken, "~> 2.6"},
       {:jose, "~> 1.11"},

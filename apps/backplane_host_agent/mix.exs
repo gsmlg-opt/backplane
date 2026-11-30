@@ -47,7 +47,7 @@ defmodule Backplane.HostAgent.MixProject do
       {:backplane_memory, in_umbrella: true, only: [:dev, :test], runtime: false},
       {:day_ex, in_umbrella: true},
       {:math_ex, in_umbrella: true},
-      {:ex_turso, "~> 3.1.18"}
+      {:ex_turso, "~> 3.2.0"}
     ]
   end
 end
