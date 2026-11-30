@@ -5,7 +5,7 @@ defmodule Backplane.HostAgent.AgentChannel do
 
   use Phoenix.SocketClient.Channel
 
-  alias Backplane.HostAgent.{ApiForwarder, Services, SkillActions}
+  alias Backplane.HostAgent.{ApiForwarder, ConfigFile, PluginInstaller, Services, SkillActions}
   alias Phoenix.SocketClient.Channel.Helpers
 
   # Rejoining belongs to Worker, which also refreshes the capture channel
@@ -53,6 +53,17 @@ defmodule Backplane.HostAgent.AgentChannel do
     {actions, state} = skill_actions(state)
     GenServer.cast(actions, {:request, request})
     {:noreply, state}
+  end
+
+  def handle_message("config_file_request", %{"call_id" => id} = request, state)
+      when is_binary(id) and byte_size(id) == 36 do
+    response =
+      case config_file_request(request, state) do
+        {:ok, file} -> %{"call_id" => id, "ok" => true, "result" => file}
+        {:error, code} -> %{"call_id" => id, "ok" => false, "error" => Atom.to_string(code)}
+      end
+
+    Helpers.handle_push_cast({"config_file_result", response}, state)
   end
 
   def handle_message("api_services", payload, state) when is_map(payload) do
@@ -129,21 +140,47 @@ defmodule Backplane.HostAgent.AgentChannel do
 
   def plugin_call_result(%{"call_id" => call_id, "name" => name, "arguments" => args}, ctx)
       when is_binary(call_id) and is_binary(name) and is_map(args) do
-    case Services.resolve(name) do
-      {:ok, service, bare} ->
-        case service.call(bare, args, ctx) do
-          {:ok, result} -> %{"call_id" => call_id, "ok" => true, "result" => result}
-          {:error, reason} -> plugin_call_error(call_id, reason)
-        end
-
-      :error ->
-        plugin_call_error(call_id, {:unknown_tool, name})
+    case call_plugin_tool(name, args, ctx) do
+      {:ok, result} -> %{"call_id" => call_id, "ok" => true, "result" => result}
+      {:error, reason} -> plugin_call_error(call_id, reason)
     end
   end
 
   def plugin_call_result(payload, _ctx) when is_map(payload) do
     plugin_call_error(payload["call_id"], "invalid plugin call")
   end
+
+  defp call_plugin_tool("host_agent::browse_plugin_directories", args, _ctx),
+    do: PluginInstaller.browse_directories(args["directory"])
+
+  defp call_plugin_tool("host_agent::install_plugin_in_directory", args, _ctx),
+    do: PluginInstaller.install_in_directory(args["plugin"], args["runtime"], args["directory"])
+
+  defp call_plugin_tool(name, args, ctx) do
+    case Services.resolve(name) do
+      {:ok, service, bare} -> service.call(bare, args, ctx)
+      :error -> {:error, {:unknown_tool, name}}
+    end
+  end
+
+  defp config_file_request(request, %{sup_pid: socket, topic: "host_agent:" <> id}) do
+    case Phoenix.SocketClient.get_state(socket, :config_file_source) do
+      %{host_id: ^id} = source -> access_config_file(request, source)
+      _ -> {:error, :unavailable}
+    end
+  end
+
+  defp access_config_file(%{"operation" => "read"}, source), do: ConfigFile.read(source)
+
+  defp access_config_file(
+         %{"operation" => "write", "revision" => revision, "content" => content},
+         source
+       )
+       when is_binary(revision) and byte_size(revision) in 1..128 and is_binary(content) and
+              byte_size(content) <= 65_536,
+       do: ConfigFile.write(source, revision, content)
+
+  defp access_config_file(_request, _source), do: {:error, :invalid_config}
 
   defp plugin_call_error(call_id, reason) do
     %{"call_id" => call_id, "ok" => false, "error" => format_error(reason)}

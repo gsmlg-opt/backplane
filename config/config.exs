@@ -2,7 +2,7 @@ import Config
 
 config :phoenix,
        :filter_parameters,
-       ~w(password secret token code nonce state transaction continuation otp recovery verifier assertion user attempt verification invitation)
+       ~w(password secret token code nonce state transaction continuation otp recovery verifier assertion user attempt verification invitation host_config_file)
 
 config :elixir, :time_zone_database, Tzdata.TimeZoneDatabase
 config :tzdata, :autoupdate, :disabled

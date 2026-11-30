@@ -3,9 +3,102 @@ defmodule Backplane.HostAgent.PluginInstallerTest do
 
   alias Backplane.HostAgent.Memory.Hooks.Cursor
   alias Backplane.HostAgent.PluginInstaller
+  alias Backplane.HostAgent.PluginInstaller.Directories
 
   @url "http://127.0.0.1:4232"
   @real_source Path.expand("../../../../../integrations/memory", __DIR__)
+
+  @tag :tmp_dir
+  test "browses only host home directories and skips symlinks", %{tmp_dir: tmp_dir} do
+    home = Path.join(tmp_dir, "home")
+    File.mkdir_p!(Path.join(home, "projects"))
+    File.write!(Path.join(home, "file"), "file")
+    File.ln_s!(tmp_dir, Path.join(home, "outside"))
+
+    assert {:ok, %{"directory" => ^home, "parent" => nil, "directories" => ["projects"]}} =
+             Directories.browse(nil, home)
+
+    assert {:ok, %{"parent" => ^home, "directories" => []}} =
+             Directories.browse("~/projects", home)
+
+    assert {:error, :invalid_install_directory} = Directories.browse("~/outside", home)
+    assert {:error, :invalid_install_directory} = Directories.browse(tmp_dir, home)
+  end
+
+  @tag :tmp_dir
+  test "installed custom targets are used for status and removal for each runtime", %{
+    tmp_dir: tmp_dir
+  } do
+    home = Path.join(tmp_dir, "home")
+    opts = %{home_dir: home, source_root: @real_source, host_agent_url: @url}
+
+    for {runtime, suffix} <- [
+          {"claude_code", "claude"},
+          {"codex", "codex"},
+          {"cursor", "hooks.json"},
+          {"hermes", "backplane-memory"},
+          {"openclaw", "backplane-memory"}
+        ] do
+      target = Path.join([home, "project", runtime, suffix])
+
+      assert {:ok, %{"valid" => true, "target_path" => ^target}} =
+               PluginInstaller.install_in_directory(
+                 "memory",
+                 runtime,
+                 "~/project/#{runtime}",
+                 opts
+               )
+
+      assert {:ok, %{"valid" => true, "target_path" => ^target}} =
+               PluginInstaller.status("memory", runtime, opts)
+
+      assert {:ok, %{"installed" => false, "target_path" => ^target}} =
+               PluginInstaller.remove("memory", runtime, opts)
+
+      assert {:ok, %{"installed" => false, "target_path" => default}} =
+               PluginInstaller.status("memory", runtime, opts)
+
+      assert default != target
+    end
+  end
+
+  @tag :tmp_dir
+  test "custom installs preserve unrelated targets and reject paths through symlinks", %{
+    tmp_dir: tmp_dir
+  } do
+    home = Path.join(tmp_dir, "home")
+    target = Path.join(home, "project/backplane-memory")
+    File.mkdir_p!(target)
+    File.write!(Path.join(target, "keep"), "keep")
+    File.ln_s!(tmp_dir, Path.join(home, "outside"))
+    opts = %{home_dir: home, source_root: @real_source}
+
+    assert {:error, :unexpected_target_contents} =
+             PluginInstaller.install_in_directory("memory", "hermes", "~/project", opts)
+
+    assert File.read!(Path.join(target, "keep")) == "keep"
+
+    assert {:error, :invalid_install_directory} =
+             PluginInstaller.install_in_directory("memory", "cursor", "~/outside", opts)
+  end
+
+  @tag :tmp_dir
+  test "removing the latest install reveals a previous custom target", %{tmp_dir: tmp_dir} do
+    home = Path.join(tmp_dir, "home")
+    opts = %{home_dir: home, source_root: @real_source}
+
+    assert {:ok, %{"target_path" => first}} =
+             PluginInstaller.install_in_directory("memory", "hermes", "~/first", opts)
+
+    assert {:ok, %{"target_path" => second}} =
+             PluginInstaller.install_in_directory("memory", "hermes", "~/second", opts)
+
+    assert {:ok, %{"target_path" => ^second, "installed" => false}} =
+             PluginInstaller.remove("memory", "hermes", opts)
+
+    assert {:ok, %{"target_path" => ^first, "valid" => true}} =
+             PluginInstaller.status("memory", "hermes", opts)
+  end
 
   @tag :tmp_dir
   test "installs packaged memory plugin for Hermes into the default home target", %{

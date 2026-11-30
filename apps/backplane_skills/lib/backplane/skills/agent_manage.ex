@@ -182,17 +182,21 @@ defmodule Backplane.Skills.AgentManage do
 
   @doc "Update runtime state reported by heartbeat."
   @spec update_runtime(Ecto.UUID.t(), map()) :: :ok | {:error, :invalid_payload | :not_connected}
-  def update_runtime(host_id, payload) when is_map(payload) do
+  @spec update_runtime(Ecto.UUID.t(), map(), pid() | nil) ::
+          :ok | {:error, :invalid_payload | :not_connected}
+  def update_runtime(host_id, payload, channel_pid \\ nil)
+
+  def update_runtime(host_id, payload, channel_pid) when is_map(payload) do
     with {:ok, runtime} <- normalize_runtime(payload),
          {:ok, pid} <- lookup(host_id) do
-      Manager.update_runtime(pid, runtime)
+      Manager.update_runtime(pid, runtime, channel_pid)
     else
       {:error, :invalid_payload} = error -> error
       {:error, :not_found} -> {:error, :not_connected}
     end
   end
 
-  def update_runtime(_host_id, _payload), do: {:error, :invalid_payload}
+  def update_runtime(_host_id, _payload, _channel_pid), do: {:error, :invalid_payload}
 
   @doc "Store latest runtime config reported by a connected host agent."
   @spec report_config(Ecto.UUID.t(), map()) :: :ok | {:error, :invalid_payload | :not_connected}
@@ -294,11 +298,74 @@ defmodule Backplane.Skills.AgentManage do
 
   def record_sync(_host_id, _payload), do: {:error, :not_connected}
 
+  @config_file_limit 65_536
+  @config_file_errors ~w(conflict invalid_config protected_settings too_large unavailable read_only unauthorized)a
+
+  @doc "Read the editable config document from the connected host agent."
+  def read_config_file(host_id), do: config_file_request(host_id, %{"operation" => "read"})
+
+  @doc "Save the host agent's config if the on-disk revision still matches."
+  def write_config_file(host_id, revision, content)
+      when is_binary(content) and byte_size(content) <= @config_file_limit and
+             is_binary(revision) and byte_size(revision) in 1..128 do
+    config_file_request(host_id, %{
+      "operation" => "write",
+      "revision" => revision,
+      "content" => content
+    })
+  end
+
+  def write_config_file(_host_id, _revision, content)
+      when is_binary(content) and byte_size(content) > @config_file_limit,
+      do: {:error, :too_large}
+
+  def write_config_file(_host_id, _revision, _content), do: {:error, :invalid_config}
+
+  defp config_file_request(host_id, request) do
+    case lookup(host_id) do
+      {:ok, pid} -> Manager.host_request(pid, :config_file, request, 5_000)
+      {:error, :not_found} -> {:error, :not_connected}
+    end
+  end
+
+  @doc "Check that a queued request still belongs to the calling channel."
+  def config_file_pending?(host_id, call_id) do
+    case lookup(host_id) do
+      {:ok, pid} -> Manager.pending?(pid, :config_file, call_id)
+      _ -> false
+    end
+  end
+
+  @doc "Deliver a config file response from the calling authenticated channel process."
+  def complete_config_file(host_id, call_id, payload) do
+    with {:ok, pid} <- lookup(host_id) do
+      Manager.complete(pid, :config_file, call_id, config_file_reply(payload))
+    end
+  end
+
+  defp config_file_reply(%{
+         "ok" => true,
+         "result" =>
+           %{"path" => path, "format" => format, "revision" => revision, "content" => content} =
+             file
+       })
+       when is_binary(path) and byte_size(path) in 1..4096 and format in ["toml", "yaml"] and
+              is_binary(revision) and byte_size(revision) in 1..128 and
+              is_binary(content) and byte_size(content) <= @config_file_limit do
+    {:ok, Map.take(file, ~w(path format revision content))}
+  end
+
+  defp config_file_reply(%{"ok" => false, "error" => code}) do
+    {:error, Enum.find(@config_file_errors, :invalid_response, &(Atom.to_string(&1) == code))}
+  end
+
+  defp config_file_reply(_payload), do: {:error, :invalid_response}
+
   @doc "Request an installed-skill operation from the connected agent."
   def skill_action_request(host_id, request) do
     with {:ok, request} <- skill_action(request),
          {:ok, pid} <- lookup(host_id) do
-      Manager.skill_action_request(pid, request, skill_action_timeout(request))
+      Manager.host_request(pid, :skill_action, request, skill_action_timeout(request))
     else
       {:error, :not_found} -> {:error, :not_connected}
       error -> error
@@ -339,7 +406,7 @@ defmodule Backplane.Skills.AgentManage do
   @doc "Check whether a skill action still belongs to this channel."
   def skill_action_pending?(host_id, call_id) do
     case lookup(host_id) do
-      {:ok, pid} -> Manager.skill_action_pending?(pid, call_id)
+      {:ok, pid} -> Manager.pending?(pid, :skill_action, call_id)
       _ -> false
     end
   end
@@ -347,7 +414,7 @@ defmodule Backplane.Skills.AgentManage do
   @doc "Deliver a skill action response from the active channel."
   def complete_skill_action(host_id, call_id, payload) when is_map(payload) do
     with {:ok, pid} <- lookup(host_id) do
-      Manager.complete_skill_action(pid, call_id, payload)
+      Manager.complete(pid, :skill_action, call_id, payload)
     end
   end
 
@@ -501,17 +568,21 @@ defmodule Backplane.Skills.AgentManage do
         %{}
         |> maybe_put(:status, payload["status"] || "online")
         |> maybe_put(:agent_version, payload["agent_version"])
+        |> maybe_put(:channel_rtt_ms, valid_rtt(payload["channel_rtt_ms"]))
         |> maybe_put(:targets, payload["targets"])
         |> maybe_put(:metadata, payload["metadata"])
         |> maybe_put(:capture, payload["capture"])
         |> maybe_put(:memory, payload["memory"])
         |> maybe_put(:diagnostics, diagnostic_health(payload["diagnostics"]))
+        |> Map.merge(Backplane.Skills.AgentManage.HostStatusReport.normalize(payload))
 
       {:ok, runtime}
     end
   end
 
   @max_error_bytes 1_000
+
+  defp valid_rtt(value), do: if(counter?(value), do: value)
 
   defp diagnostic_health(%{"status" => status} = health)
        when status in ~w(connected disconnected paused unavailable disabled unauthorized invalid_receipt unsupported_schema unsupported_capability transport_unavailable persistence_unavailable) do

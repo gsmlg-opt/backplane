@@ -116,6 +116,43 @@ defmodule Backplane.HostAgent.AgentChannelTest do
     assert error =~ "invalid plugin call"
   end
 
+  @tag :tmp_dir
+  test "the management channel browses and installs in the selected host directory", %{
+    tmp_dir: home
+  } do
+    previous_home = Application.get_env(:backplane_host_agent, :home_dir)
+    Application.put_env(:backplane_host_agent, :home_dir, home)
+
+    on_exit(fn ->
+      if previous_home,
+        do: Application.put_env(:backplane_host_agent, :home_dir, previous_home),
+        else: Application.delete_env(:backplane_host_agent, :home_dir)
+    end)
+
+    File.mkdir!(Path.join(home, "plugins"))
+
+    assert %{"ok" => true, "result" => %{"directory" => ^home, "directories" => ["plugins"]}} =
+             AgentChannel.plugin_call_result(%{
+               "call_id" => "browse",
+               "name" => "host_agent::browse_plugin_directories",
+               "arguments" => %{"directory" => nil}
+             })
+
+    assert %{"ok" => true, "result" => %{"valid" => true, "target_path" => target}} =
+             AgentChannel.plugin_call_result(%{
+               "call_id" => "install",
+               "name" => "host_agent::install_plugin_in_directory",
+               "arguments" => %{
+                 "plugin" => "memory",
+                 "runtime" => "hermes",
+                 "directory" => "~/plugins"
+               }
+             })
+
+    assert target == Path.join(home, "plugins/backplane-memory")
+    assert File.regular?(Path.join(target, "plugin.yaml"))
+  end
+
   test "retired memory events cannot mutate local state or emit acknowledgements" do
     for event <- ~w(memory_facts memory_wipe memory_available memory_access_changed) do
       assert {:noreply, %{}} = AgentChannel.handle_message(event, %{"receipt_key" => "old"}, %{})

@@ -2,7 +2,7 @@ defmodule Backplane.HostAgent.ReporterTest do
   use ExUnit.Case, async: true
 
   alias Backplane.HostAgent.Memory.{Local, Migrator, Store}
-  alias Backplane.HostAgent.Reporter
+  alias Backplane.HostAgent.{PluginInstaller, Reporter}
 
   defmodule CaptureSpool do
     def stats(:capture_spool) do
@@ -69,6 +69,47 @@ defmodule Backplane.HostAgent.ReporterTest do
     assert is_binary(hostname)
     assert hostname != ""
     assert otp_release == System.otp_release()
+    assert %{"native" => native, "servers" => servers, "truncated" => false} = payload["mcp"]
+    assert is_list(native) and is_list(servers)
+
+    assert Enum.map(payload["plugins"], & &1["runtime"]) == PluginInstaller.runtimes("memory")
+
+    assert Enum.all?(
+             payload["plugins"],
+             &(Map.keys(&1) -- ~w(plugin runtime installed valid) == [])
+           )
+  end
+
+  @tag :tmp_dir
+  test "packaged plugin reports distinguish absent, invalid, installed, and unverified runtimes",
+       %{tmp_dir: tmp_dir} do
+    source = Path.join(tmp_dir, "source")
+    home = Path.join(tmp_dir, "home")
+    hermes = Path.join([home, ".hermes", "plugins", "backplane-memory"])
+    opts = %{source_root: source, home_dir: home}
+
+    for directory <- ["hermes", "codex"], do: File.mkdir_p!(Path.join(source, directory))
+    File.mkdir_p!(hermes)
+
+    rows = Map.new(PluginInstaller.installation_report(opts), &{&1["runtime"], &1})
+
+    assert rows["codex"] == %{
+             "plugin" => "memory",
+             "runtime" => "codex",
+             "installed" => false,
+             "valid" => false
+           }
+
+    assert %{"installed" => true, "valid" => false} = rows["hermes"]
+    assert rows["cursor"] == %{"plugin" => "memory", "runtime" => "cursor"}
+
+    for file <- ~w(README.md plugin.yaml __init__.py INSTRUCTIONS.md),
+        do: File.touch!(Path.join(hermes, file))
+
+    assert Enum.any?(
+             PluginInstaller.installation_report(opts),
+             &match?(%{"runtime" => "hermes", "installed" => true, "valid" => true}, &1)
+           )
   end
 
   test "heartbeat includes content-free capture runtime metrics" do

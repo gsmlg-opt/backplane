@@ -46,9 +46,17 @@ defmodule Backplane.HostAgent.Worker do
     channel_module = Map.get(state, :channel_module, Channel)
     started_at = DateTime.utc_now()
 
-    with {:ok, _reply} <-
-           push(channel_module, channel, "config_report", Reporter.config_report(config, state)),
-         {:ok, _reply} <- push(channel_module, channel, "heartbeat", Reporter.heartbeat(config)),
+    config_report = Reporter.config_report(config, state)
+
+    {channel_rtt_ms, config_reply} =
+      :timer.tc(
+        fn -> push(channel_module, channel, "config_report", config_report) end,
+        :millisecond
+      )
+
+    with {:ok, _reply} <- config_reply,
+         heartbeat = Map.put(Reporter.heartbeat(config), "channel_rtt_ms", channel_rtt_ms),
+         {:ok, _reply} <- push(channel_module, channel, "heartbeat", heartbeat),
          {:ok, desired_state} <- desired_state(state),
          :ok <- ConfiguredMCP.apply_desired(desired_state),
          {:ok, effective_config} <- SkillInventory.deployment_config(config, desired_state),

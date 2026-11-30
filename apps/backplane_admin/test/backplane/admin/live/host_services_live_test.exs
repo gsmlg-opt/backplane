@@ -16,6 +16,40 @@ defmodule Backplane.Admin.HostServicesLiveTest do
     %{host: host}
   end
 
+  test "API Services is reachable from the host menu and keeps the menu visible", %{
+    conn: conn,
+    host: host
+  } do
+    path = "/system/host-agents/#{host.id}"
+    {:ok, view, _} = live(conn, path <> "/overview")
+    refute has_element?(view, "#host-api-services-link")
+    assert has_element?(view, "#host-agent-menu-services #agent-tab-services", "API Services")
+    assert has_element?(view, "#host-agent-menu-services li:only-child")
+
+    for section <- ~w(auth config status) do
+      assert has_element?(view, "#host-agent-menu-configuration #agent-tab-#{section}")
+    end
+
+    assert has_element?(view, "#host-agent-menu-capabilities #agent-tab-plugin", "Memory")
+    assert has_element?(view, "#host-agent-menu-capabilities #agent-tab-mcp")
+    assert has_element?(view, "#host-agent-menu-capabilities #agent-tab-skills")
+
+    result = view |> element("#agent-tab-services") |> render_click()
+    {:ok, services, _} = follow_redirect(result, conn, path <> "/services")
+
+    assert has_element?(
+             services,
+             "#host-agent-menu #agent-tab-services[aria-current=page].text-primary-content"
+           )
+
+    assert has_element?(services, "#host-agent-panel #add-host-api-service")
+    refute has_element?(services, "#host-api-service-form")
+
+    result = services |> element("#agent-tab-overview") |> render_click()
+    {:ok, overview, _} = follow_redirect(result, conn, path <> "/overview")
+    assert has_element?(overview, "#host-agent-menu #agent-tab-overview[aria-current=page]")
+  end
+
   test "configures explicit APIs on a host and edits and deletes the service", %{
     conn: conn,
     host: host
@@ -23,12 +57,16 @@ defmodule Backplane.Admin.HostServicesLiveTest do
     {:ok, view, html} = live(conn, "/system/host-agents/#{host.id}/services")
     assert html =~ "API Services"
     refute html =~ "vLLM"
+    assert has_element?(view, "#host-api-services-empty")
+    refute has_element?(view, "#host-api-service-modal")
+
+    view |> element("#add-host-api-service") |> render_click()
+    assert has_element?(view, "dialog#host-api-service-modal #host-api-service-form")
 
     view
     |> form("#host-api-service-form", %{
       "service" => %{
         "name" => "my-local-api",
-        "enabled" => "true",
         "openai_responses" => "http://127.0.0.1:8000/native/responses",
         "anthropic_messages" => "http://127.0.0.1:8000/native/messages"
       }
@@ -36,21 +74,39 @@ defmodule Backplane.Admin.HostServicesLiveTest do
     |> render_submit()
 
     assert [service] = HostServices.list_for_host(host.id)
+    assert service.enabled
 
     assert service.endpoints == %{
              "openai_responses" => "http://127.0.0.1:8000/native/responses",
              "anthropic_messages" => "http://127.0.0.1:8000/native/messages"
            }
 
-    assert has_element?(view, "#host-api-service-#{service.id}", "my-local-api")
+    refute has_element?(view, "#host-api-service-modal")
+
+    assert has_element?(
+             view,
+             "#host-api-services-table #host-api-service-#{service.id}",
+             "my-local-api"
+           )
+
+    assert has_element?(view, "#host-api-services-table .badge", "Enabled")
+
+    view |> element("#toggle-host-api-service-#{service.id}") |> render_click()
+    assert has_element?(view, "#host-api-services-table .badge", "Disabled")
 
     view |> element("#edit-host-api-service-#{service.id}") |> render_click()
 
+    assert has_element?(
+             view,
+             "#host-api-service-modal #host-api-service-name[value='my-local-api']"
+           )
+
     view
-    |> form("#host-api-service-form", %{"service" => %{"name" => "renamed", "enabled" => "false"}})
+    |> form("#host-api-service-form", %{"service" => %{"name" => "renamed"}})
     |> render_submit()
 
     assert %{name: "renamed", enabled: false} = HostServices.get(service.id)
+    refute has_element?(view, "#host-api-service-modal")
     view |> element("#delete-host-api-service-#{service.id}") |> render_click()
     assert [] = HostServices.list_for_host(host.id)
   end
@@ -60,16 +116,23 @@ defmodule Backplane.Admin.HostServicesLiveTest do
     host: host
   } do
     {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/services")
+    view |> element("#add-host-api-service") |> render_click()
 
     html =
       view
       |> form("#host-api-service-form", %{
-        "service" => %{"name" => "missing", "enabled" => "true"}
+        "service" => %{"name" => "missing"}
       })
       |> render_submit()
 
     assert html =~ "must declare at least one supported API endpoint"
     assert [] = HostServices.list_for_host(host.id)
+    assert has_element?(view, "#host-api-service-modal #host-api-service-name[value=missing]")
+    view |> element("#host-api-service-modal button", "Cancel") |> render_click()
+    refute has_element?(view, "#host-api-service-modal")
+    view |> element("#add-host-api-service") |> render_click()
+    refute has_element?(view, "#host-api-service-modal [role=alert]")
+    assert has_element?(view, ~s(#host-api-service-modal #host-api-service-name[value=""]))
 
     {:ok, other_host} =
       Hosts.create_agent(%{

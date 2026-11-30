@@ -349,11 +349,17 @@ defmodule Backplane.Skills.AgentManageTest do
     assert :ok =
              AgentManage.update_runtime(host.id, %{
                "agent_version" => "0.3.0",
+               "channel_rtt_ms" => 0,
                "capture" => %{"connection_state" => "connected", "spool_depth" => 4}
              })
 
-    assert {:ok, %{last_heartbeat_at: last_heartbeat_at}} = AgentManage.get_agent(host.id)
+    assert {:ok, %{last_heartbeat_at: last_heartbeat_at, runtime: %{channel_rtt_ms: 0}}} =
+             AgentManage.get_agent(host.id)
+
     assert :ok = AgentManage.register_connection(host, auth_token, replacement_channel, %{})
+
+    assert {:error, :not_connected} =
+             AgentManage.update_runtime(host.id, %{"channel_rtt_ms" => 9}, first_channel)
 
     inventory = %{"directories" => [], "truncated" => false}
 
@@ -366,12 +372,38 @@ defmodule Backplane.Skills.AgentManageTest do
             %{
               status: :online,
               last_heartbeat_at: ^last_heartbeat_at,
-              runtime: %{capture: %{"connection_state" => "disconnected", "spool_depth" => 4}}
+              runtime: runtime
             }} = AgentManage.get_agent(host.id)
 
+    assert %{capture: %{"connection_state" => "disconnected", "spool_depth" => 4}} = runtime
+    refute Map.has_key?(runtime, :channel_rtt_ms)
     assert :ok = AgentManage.update_runtime(host.id, %{"agent_version" => "0.2.0"})
     assert {:ok, %{runtime: runtime}} = AgentManage.get_agent(host.id)
     refute Map.has_key?(runtime, :capture)
+  end
+
+  test "config calls belong to the admitting channel and a replacement renegotiates support" do
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{"name" => "config-file-host"})
+    assert {:error, :not_connected} = AgentManage.read_config_file(host.id)
+    :ok = AgentManage.register_connection(host, token, self(), %{config_file_supported: true})
+
+    read = Task.async(fn -> AgentManage.read_config_file(host.id) end)
+
+    assert_receive {:agent_push, "config_file_request",
+                    %{"operation" => "read", "call_id" => call_id}}
+
+    assert {:error, :not_connected} =
+             Task.async(fn -> AgentManage.complete_config_file(host.id, call_id, %{}) end)
+             |> Task.await()
+
+    assert :ok = AgentManage.register_connection(host, token, self(), %{})
+    assert {:error, :not_connected} = Task.await(read)
+    assert {:error, :not_found} = AgentManage.complete_config_file(host.id, call_id, %{})
+    assert {:ok, %{config_file_supported: false}} = AgentManage.get_agent(host.id)
+    assert {:error, :unsupported} = AgentManage.read_config_file(host.id)
+
+    assert {:error, :too_large} =
+             AgentManage.write_config_file(host.id, "rev", String.duplicate("a", 65_537))
   end
 
   test "refresh and sync negotiate independently of bulk actions and serialize per host" do

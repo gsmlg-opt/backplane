@@ -52,6 +52,32 @@ defmodule Backplane.Skills.AgentPlugins do
     call_tool(entry, "host_agent::install_plugin", plugin_args(params))
   end
 
+  @doc "Browses installation directories through the selected Host Agent connection."
+  def browse_directories(host_id, directory) do
+    AgentManage.call_local_tool(
+      host_id,
+      "host_agent::browse_plugin_directories",
+      %{"directory" => directory},
+      plugin_call_timeout()
+    )
+  end
+
+  @doc "Installs through the selected Host Agent connection without HTTP fallback."
+  def install_on_host(host_id, runtime, directory) do
+    {method, args} =
+      case directory do
+        "" -> {"install_plugin", %{"force" => true}}
+        path -> {"install_plugin_in_directory", %{"directory" => path}}
+      end
+
+    AgentManage.call_local_tool(
+      host_id,
+      "host_agent::" <> method,
+      Map.merge(%{"plugin" => "memory", "runtime" => runtime}, args),
+      plugin_call_timeout()
+    )
+  end
+
   @doc "Removes a plugin from the host agent."
   def remove(entry, params) when is_map(params) do
     call_tool(entry, "host_agent::remove_plugin", plugin_args(params))

@@ -9,6 +9,162 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     on_exit(fn -> AgentManage.clear() end)
   end
 
+  test "chooses a runtime and installs Memory on the host shown on the page", %{conn: conn} do
+    {:ok, current, token, _} = Hosts.create_agent_with_token(%{"name" => "current-agent"})
+    :ok = AgentManage.register_connection(current, token, self(), %{})
+    {:ok, view, _} = live(conn, "/system/host-agents/#{current.id}/plugin")
+
+    assert has_element?(view, "#host-plugin-installations-empty")
+    refute has_element?(view, "#host-agent-plugins-table tbody tr[id^='installed-plugin-']")
+    view |> element("#open-plugin-install") |> render_click()
+    assert has_element?(view, "#host-plugin-install-modal", "Install Backplane Memory")
+    assert has_element?(view, "#plugin-install-runtime option[value='codex']", "Codex")
+    assert has_element?(view, "#plugin-install-runtime option[value='openclaw']", "OpenClaw")
+    assert has_element?(view, "#host-plugin-install-modal button[type=submit][disabled]")
+    refute has_element?(view, "#plugin-install-host")
+
+    assert has_element?(
+             view,
+             "#host-plugin-install-form",
+             "Backplane appends the plugin folder name"
+           )
+
+    refute_received {:agent_push, "plugin_call", _}
+    view |> element("#host-plugin-install-modal button", "Cancel") |> render_click()
+    refute has_element?(view, "#host-plugin-install-modal")
+    refute_received {:agent_push, "plugin_call", _}
+
+    view |> element("#open-plugin-install") |> render_click()
+
+    view
+    |> form("#host-plugin-install-form", install: %{runtime: "codex", directory: ""})
+    |> render_change()
+
+    view |> element("#browse-plugin-directories") |> render_click()
+
+    assert_receive {:agent_push, "plugin_call",
+                    %{
+                      "name" => "host_agent::browse_plugin_directories",
+                      "call_id" => browse_id
+                    }}
+
+    assert :ok =
+             AgentManage.complete_plugin_call(current.id, browse_id, %{
+               "ok" => true,
+               "result" => %{"directory" => "/home/current", "directories" => ["plugins"]}
+             })
+
+    assert render_async(view) =~ "Use this directory"
+    view |> element("#plugin-directory-browser button", "Use this directory") |> render_click()
+    assert has_element?(view, "#plugin-install-directory[value='/home/current']")
+
+    submit = fn ->
+      Task.async(fn ->
+        view
+        |> form("#host-plugin-install-form",
+          install: %{runtime: "codex", directory: "~/custom"}
+        )
+        |> render_submit()
+      end)
+    end
+
+    request = submit.()
+
+    assert_receive {:agent_push, "plugin_call",
+                    %{
+                      "name" => "host_agent::install_plugin_in_directory",
+                      "call_id" => install_id,
+                      "arguments" => %{"runtime" => "codex", "directory" => "~/custom"}
+                    }}
+
+    :ok =
+      AgentManage.complete_plugin_call(current.id, install_id, %{
+        "ok" => false,
+        "error" => ":invalid_install_directory"
+      })
+
+    assert Task.await(request) =~ "Choose a directory inside"
+    assert has_element?(view, "#plugin-install-directory[value='~/custom']")
+
+    request = submit.()
+    assert_receive {:agent_push, "plugin_call", %{"call_id" => install_id}}
+
+    :ok =
+      AgentManage.complete_plugin_call(current.id, install_id, %{
+        "ok" => true,
+        "result" => %{
+          "plugin" => "memory",
+          "name" => "Backplane Memory",
+          "runtime" => "codex",
+          "installed" => true,
+          "valid" => true,
+          "target_path" => "/home/current/custom/codex"
+        }
+      })
+
+    Task.await(request)
+    assert has_element?(view, "p", "Backplane Memory Codex installed")
+    refute has_element?(view, "#host-plugin-install-modal")
+    assert has_element?(view, "#installed-plugin-codex", "/home/current/custom/codex")
+  end
+
+  test "refresh only shows existing Memory installations", %{conn: conn} do
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{"name" => "refresh-memory"})
+    :ok = AgentManage.register_connection(host, token, self(), %{})
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/plugin")
+    assert has_element?(view, "#host-plugin-installations-empty")
+
+    refresh = Task.async(fn -> view |> element("#refresh-plugin-status") |> render_click() end)
+
+    assert_receive {:agent_push, "plugin_call",
+                    %{"call_id" => call_id, "name" => "host_agent::list_plugins"}}
+
+    statuses = [
+      %{"plugin" => "memory", "runtime" => "codex", "installed" => true, "valid" => true},
+      %{"plugin" => "memory", "runtime" => "hermes", "installed" => true, "valid" => false},
+      %{"plugin" => "memory", "runtime" => "openclaw", "installed" => false, "valid" => false}
+    ]
+
+    :ok =
+      AgentManage.complete_plugin_call(host.id, call_id, %{
+        "ok" => true,
+        "result" => %{"plugins" => statuses}
+      })
+
+    Task.await(refresh)
+    assert has_element?(view, "#installed-plugin-codex", "Installed")
+    assert has_element?(view, "#installed-plugin-hermes", "Invalid")
+    refute has_element?(view, "#installed-plugin-openclaw")
+    refute has_element?(view, "#host-plugin-installations-empty")
+  end
+
+  test "renames the host from the Overview modal", %{conn: conn} do
+    {:ok, host} = Hosts.create_agent(%{name: "rename-from-overview"})
+    {:ok, _other} = Hosts.create_agent(%{name: "name-already-taken"})
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/overview")
+
+    assert has_element?(view, "#host-agent-overview-name", host.name)
+    refute has_element?(view, "#agent-name-form")
+
+    view |> element("#edit-host-agent-name") |> render_click()
+    assert has_element?(view, "dialog#host-agent-rename-modal #agent-name[value='#{host.name}']")
+
+    view |> form("#agent-name-form", agent: %{name: "name-already-taken"}) |> render_submit()
+    assert has_element?(view, "#agent-name[value='name-already-taken'][aria-invalid=true]")
+    assert Hosts.get_host(host.id).name == host.name
+
+    view |> element("#host-agent-rename-modal button", "Cancel") |> render_click()
+    refute has_element?(view, "#host-agent-rename-modal")
+    view |> element("#edit-host-agent-name") |> render_click()
+    assert has_element?(view, "#agent-name[value='#{host.name}']")
+    view |> form("#agent-name-form", agent: %{name: "renamed-from-overview"}) |> render_submit()
+
+    refute has_element?(view, "#host-agent-rename-modal")
+    assert has_element?(view, "#host-agent-overview-name", "renamed-from-overview")
+    assert has_element?(view, "h1", "renamed-from-overview")
+    assert Hosts.get_host(host.id).name == "renamed-from-overview"
+  end
+
   test "host menu navigates to the inventory and saves multiple directories for that host", %{
     conn: conn
   } do
@@ -33,10 +189,10 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
 
     path = "/system/host-agents/#{host.id}"
     {:ok, view, _html} = live(conn, path <> "/overview")
-    assert has_element?(view, "#agent-tab-overview")
+    assert has_element?(view, "nav#host-agent-menu #agent-tab-overview[aria-current=page]")
     view |> element("#agent-tab-skills") |> render_click()
     assert_patch(view, path <> "/skills")
-    assert has_element?(view, "#agent-tab-skills")
+    assert has_element?(view, "nav#host-agent-menu #agent-tab-skills[aria-current=page]")
     assert has_element?(view, "#host-installed-skills tr", ~r/existing-local.*Local/s)
     assert has_element?(view, "#host-installed-skills tr", ~r/deployed.*Synced/s)
     assert has_element?(view, "#host-skill-active-directory", "/tmp/host-skills")
@@ -503,8 +659,10 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(catalog, "#host-agent-mcp-catalog", "Sample MCP")
     refute has_element?(catalog, "#host-agent-mcp-catalog th", "Connection")
     refute has_element?(catalog, "h2", "Backplane MCP Services")
+    refute has_element?(catalog, "h2", "Connected Agents")
+    assert has_element?(catalog, ~s(a[href="/system/host-agents"]), "Configure host agents")
 
-    path = "/system/host-agents/#{host.id}/config"
+    path = "/system/host-agents/#{host.id}/mcp"
     {:ok, view, _html} = live(conn, path)
     assert has_element?(view, ~s(input[value="builtin:cdp"][checked]))
     assert has_element?(view, ~s|input[value="#{global.id}"]:not([checked])|)
@@ -531,45 +689,82 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert Hosts.get_host(host.id).mcp_selection == []
   end
 
-  test "Proxied saves selected Backplane servers for the chosen host", %{conn: conn} do
+  test "Proxied bulk actions apply globally and a host can opt out on its MCP page", %{conn: conn} do
+    alias Backplane.MCP.HostAgentProxy
     alias Backplane.Registry.ToolRegistry
+
+    key = HostAgentProxy.setting_key()
+    cached = :ets.lookup(:backplane_settings, key)
+    prefixes = ["proxy_fixture", "other_fixture"]
+    ids = Enum.map(prefixes, &("managed:" <> &1))
+
+    on_exit(fn ->
+      :ets.delete(:backplane_settings, key)
+      :ets.insert(:backplane_settings, cached)
+      Enum.each(prefixes, &ToolRegistry.deregister_managed/1)
+    end)
+
+    for prefix <- prefixes do
+      :ok =
+        ToolRegistry.register_managed(prefix, [
+          %{name: prefix <> "::echo", description: "Echo", input_schema: %{}, handler: &{:ok, &1}}
+        ])
+    end
+
+    {:ok, view, _html} = live(conn, "/mcp/agent/proxied")
+    assert has_element?(view, "a[aria-current=page]", "Proxied")
+    assert has_element?(view, "#proxied-mcp-catalog")
+    refute has_element?(view, "#proxied-mcp-host")
+
+    header = "#select-all-proxied-mcp"
+    assert has_element?(view, header <> ~s([aria-checked="false"]))
+
+    view |> element(~s(input[value="managed:proxy_fixture"])) |> render_click()
+    assert has_element?(view, header <> ~s([aria-checked="mixed"]))
+
+    view |> element(header) |> render_click()
+    assert has_element?(view, header <> ~s([aria-checked="true"][checked]))
+    assert has_element?(view, ~s(input[value="managed:other_fixture"][checked]))
+
+    view |> element(header) |> render_click()
+    assert has_element?(view, header <> ~s([aria-checked="false"]))
+    refute has_element?(view, ~s(input[value="managed:other_fixture"][checked]))
+
+    view
+    |> form("#proxied-mcp-selection", proxied: %{selection: ids})
+    |> put_submitter("#enable-proxied-selection")
+    |> render_submit()
+
+    for id <- ids do
+      assert has_element?(view, ~s(tr[id="proxied-#{id}"] [data-proxied="true"]))
+    end
 
     {:ok, host} = Hosts.create_agent(%{name: "proxied-mcp-host"})
     {:ok, other} = Hosts.create_agent(%{name: "other-proxied-host"})
-    on_exit(fn -> ToolRegistry.deregister_managed("proxy_fixture") end)
 
-    :ok =
-      ToolRegistry.register_managed("proxy_fixture", [
-        %{
-          name: "proxy_fixture::echo",
-          description: "Echo",
-          input_schema: %{},
-          handler: &{:ok, &1}
-        }
-      ])
+    {:ok, config, _html} = live(conn, "/system/host-agents/#{host.id}/mcp")
+    assert has_element?(config, ~s|input[value="managed:proxy_fixture"]:not([checked])|)
 
-    {:ok, view, _html} = live(conn, "/mcp/agent")
-    view |> element(~s(a[href="/mcp/agent/proxied"])) |> render_click()
-    assert_patch(view, "/mcp/agent/proxied")
-    assert has_element?(view, "a[aria-current=page]", "Proxied")
-    refute has_element?(view, "#host-agent-mcp-catalog")
-
-    view
-    |> form("#proxied-mcp-host", host: %{id: host.id})
-    |> render_change()
-
-    assert_patch(view, "/mcp/agent/proxied?host=#{host.id}")
-
-    view
-    |> form("#proxied-mcp-selection", proxied: %{selection: ["managed:proxy_fixture"]})
+    config
+    |> form("#host-proxied-mcp-selection", proxy: %{disabled: ["managed:proxy_fixture"]})
     |> render_submit()
 
-    assert Hosts.get_host(host.id).mcp_proxy_selection == ["managed:proxy_fixture"]
-    assert Hosts.get_host(other.id).mcp_proxy_selection == []
-    assert has_element?(view, ~s(input[value="managed:proxy_fixture"][checked]))
+    assert Hosts.get_host(host.id).mcp_proxy_disabled == ["managed:proxy_fixture"]
+    assert Hosts.get_host(other.id).mcp_proxy_disabled == []
+    assert has_element?(config, ~s(input[value="managed:proxy_fixture"][checked]))
 
-    render_submit(view, "save_proxied_mcp", %{"proxied" => %{"present" => "true"}})
-    assert Hosts.get_host(host.id).mcp_proxy_selection == []
+    view
+    |> form("#proxied-mcp-selection", proxied: %{selection: ids})
+    |> put_submitter("#disable-proxied-selection")
+    |> render_submit()
+
+    for id <- ids do
+      assert has_element?(view, ~s(tr[id="proxied-#{id}"] [data-proxied="false"]))
+    end
+
+    assert has_element?(config, ~s(input[value="managed:proxy_fixture"][checked]))
+    render_submit(config, "save_host_proxy_exceptions", %{"proxy" => %{"present" => "true"}})
+    assert Hosts.get_host(host.id).mcp_proxy_disabled == []
   end
 
   test "/system/host-agents lists durable agents with manager runtime state", %{conn: conn} do
@@ -666,12 +861,12 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
         "local_settings_applied_at" => "2026-10-20T01:00:00Z"
       })
 
-    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/config")
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/config?section=reported")
     assert has_element?(view, "#host-local-settings-report", "2026-10-20T01:00:00Z")
     refute render(view) =~ "secret-not-rendered"
     :ok = AgentManage.disconnect(host.id)
     assert has_element?(view, "#host-report-stale", "stale")
-    {:ok, sync, _} = live(conn, "/system/host-agents/#{host.id}/sync")
+    {:ok, sync, _} = live(conn, "/system/host-agents/#{host.id}/status")
     assert has_element?(sync, "#host-memory-health", "Pending uploads: 3")
     assert has_element?(sync, "#host-memory-health", "Failed uploads: 1")
     assert has_element?(sync, "#host-memory-health", "sync: gateway rejected kind")
@@ -683,7 +878,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
 
   test "unreported memory health is unavailable", %{conn: conn} do
     {:ok, host} = Hosts.create_agent(%{"name" => "unreported-memory-host"})
-    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/sync")
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/status")
     assert has_element?(view, "#host-memory-health", "Unavailable")
   end
 
@@ -706,7 +901,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
           }
         })
 
-      {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/sync")
+      {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/status")
       assert has_element?(view, "#host-memory-health", "Failed uploads: #{unquote(failed)}")
       assert has_element?(view, "#host-memory-health", "Needs attention") == unquote(badge?)
 
@@ -722,9 +917,9 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     {:ok, host, token, _} = Hosts.create_agent_with_token(%{"name" => "unavailable-mem"})
     :ok = AgentManage.register_connection(host, token, self(), %{})
     :ok = AgentManage.update_runtime(host.id, %{"memory" => %{"status" => "unavailable"}})
-    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/sync")
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/status")
     assert has_element?(view, "#host-memory-health", "Local memory store is not running")
-    assert has_element?(view, "#host-memory-health", "Last heartbeat")
+    assert has_element?(view, "#host-connection-status", "Last heartbeat")
   end
 
   test "failed uploads show the newest failed upload's reason", %{conn: conn} do
@@ -740,7 +935,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
         }
       })
 
-    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/sync")
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/status")
     assert has_element?(view, "#host-memory-failed-error", "invalid: kind is invalid")
     refute has_element?(view, "#host-memory-health", "Last error")
   end
@@ -749,7 +944,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     {:ok, host, token, _} = Hosts.create_agent_with_token(%{"name" => "disabled-memory-host"})
     :ok = AgentManage.register_connection(host, token, self(), %{})
     :ok = AgentManage.update_runtime(host.id, %{"memory" => %{"status" => "disabled"}})
-    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/sync")
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/status")
     assert has_element?(view, "#host-memory-health", "Local memory is disabled")
   end
 
@@ -761,7 +956,117 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
              live(conn, "/system/host-agents/#{host.id}")
   end
 
-  test "detail page manages overview auth config plugin desired sync and danger tabs", %{
+  test "the old sync bookmark opens Status", %{conn: conn} do
+    {:ok, host} = Hosts.create_agent(%{name: "status-bookmark"})
+    path = "/system/host-agents/#{host.id}/status"
+
+    assert {:error, {:live_redirect, %{to: ^path}}} =
+             live(conn, "/system/host-agents/#{host.id}/sync")
+  end
+
+  test "the old Desired State bookmark opens its Config tab", %{conn: conn} do
+    {:ok, host} = Hosts.create_agent(%{name: "desired-bookmark"})
+    path = "/system/host-agents/#{host.id}/config?section=desired"
+
+    assert {:error, {:live_redirect, %{to: ^path}}} =
+             live(conn, "/system/host-agents/#{host.id}/desired")
+  end
+
+  test "Status follows the host's heartbeat, packaged plugins, skill inventory and MCP reports",
+       %{
+         conn: conn
+       } do
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{name: "status-host"})
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/status")
+    assert has_element?(view, "#host-connection-status", "Offline")
+    assert has_element?(view, "#host-channel-rtt", "Unavailable")
+
+    for section <- ~w(plugin skills mcp) do
+      assert has_element?(view, "#host-#{section}-status", "Not reported")
+    end
+
+    :ok = AgentManage.register_connection(host, token, self())
+    assert has_element?(view, "#host-connection-status", "Awaiting heartbeat")
+
+    :ok =
+      AgentManage.update_runtime(host.id, %{
+        "channel_rtt_ms" => 12,
+        "plugins" => [
+          %{"plugin" => "memory", "runtime" => "codex", "installed" => true, "valid" => false},
+          %{"plugin" => "memory", "runtime" => "cursor", "installed" => false, "valid" => false}
+        ],
+        "mcp" => %{
+          "native" => ["day", "math"],
+          "servers" => [
+            %{"prefix" => "docs", "status" => "ready", "env" => %{"key" => "omit-from-report"}},
+            %{"prefix" => "search", "status" => "failed"}
+          ],
+          "truncated" => false
+        }
+      })
+
+    :ok =
+      AgentManage.report_skill_inventory(host.id, %{
+        "truncated" => true,
+        "directories" => [
+          %{
+            "path" => "/skills",
+            "status" => "available",
+            "skills" => [
+              %{"name" => "from-backplane", "managed" => true},
+              %{"name" => "local", "managed" => false}
+            ]
+          },
+          %{"path" => "/private/skills", "status" => "unavailable", "skills" => []}
+        ]
+      })
+
+    assert has_element?(view, "#host-connection-status", "Received")
+    assert has_element?(view, "#host-connection-status time[datetime]")
+    assert has_element?(view, "#host-channel-rtt", "12 ms")
+    assert has_element?(view, "#host-plugin-status dl > div", ~r/Codex.*Invalid/s)
+    assert has_element?(view, "#host-plugin-status dl > div", ~r/Cursor.*Not installed/s)
+    assert has_element?(view, "#host-skills-status", "1 managed · 1 local")
+    assert has_element?(view, "#host-skills-status", "Unavailable")
+    assert has_element?(view, "#host-skills-status", "reporting limit")
+    assert has_element?(view, "#host-mcp-status", "day, math")
+    assert has_element?(view, "#host-mcp-status dd", ~r/docs.*Ready/s)
+    assert has_element?(view, "#host-mcp-status dd", ~r/search.*Failed/s)
+    {:ok, entry} = AgentManage.get_agent(host.id)
+    refute inspect(entry.runtime.mcp) =~ "omit-from-report"
+
+    :ok = AgentManage.disconnect(host.id)
+    assert has_element?(view, "#host-connection-status", "Offline")
+    assert has_element?(view, "#host-channel-rtt", "Unavailable")
+
+    for section <- ~w(plugin skills mcp) do
+      assert has_element?(view, "#host-#{section}-status", "Last known report")
+    end
+
+    :ok = AgentManage.register_connection(host, token, self())
+    assert has_element?(view, "#host-connection-status", "Awaiting heartbeat")
+    :ok = AgentManage.update_runtime(host.id, %{"channel_rtt_ms" => 0})
+    assert has_element?(view, "#host-channel-rtt", "0 ms")
+    assert has_element?(view, "#host-plugin-status", "Not reported")
+    assert has_element?(view, "#host-mcp-status", "Not reported")
+    assert has_element?(view, "#host-skills-status", "Last known report")
+  end
+
+  test "a delayed heartbeat is distinct from a disconnected host", %{conn: conn} do
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{name: "delayed-host"})
+    :ok = AgentManage.register_connection(host, token, self())
+    :ok = AgentManage.report_config(host.id, %{"agent" => %{"interval_ms" => 1}})
+    :ok = AgentManage.update_runtime(host.id, %{"channel_rtt_ms" => 7})
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/status")
+
+    Process.sleep(5)
+    send(view.pid, :status_tick)
+    assert has_element?(view, "#host-connection-status", "Delayed")
+    assert has_element?(view, "#host-channel-rtt", "7 ms")
+    assert render(view) =~ "Online"
+  end
+
+  test "detail page manages overview auth config plugin desired status and danger tabs", %{
     conn: conn
   } do
     assert {:ok, host, auth_token, _token} = Hosts.create_agent_with_token(%{"name" => "t430"})
@@ -795,8 +1100,8 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, "#agent-tab-auth")
     assert has_element?(view, "#agent-tab-config")
     assert has_element?(view, "#agent-tab-plugin")
-    assert has_element?(view, "#agent-tab-desired")
-    assert has_element?(view, "#agent-tab-sync")
+    refute has_element?(view, "#agent-tab-desired")
+    assert has_element?(view, "#agent-tab-status", "Status")
     assert has_element?(view, "#agent-tab-danger")
     assert html =~ ~s(href="/system/host-agents/#{host.id}/config")
 
@@ -814,11 +1119,14 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
 
     assert html =~ "bha_"
 
-    html =
-      view
-      |> element("#agent-tab-config")
-      |> render_click()
+    view |> element("#agent-tab-config") |> render_click()
+    assert has_element?(view, "#host-config-tab-file[aria-current=page]")
+    refute has_element?(view, "#setup-example-yaml")
+    refute has_element?(view, "#reported-config-yaml")
+    refute has_element?(view, "#host-config-desired-state")
 
+    html = view |> element("#host-config-tab-setup") |> render_click()
+    assert_patch(view, "/system/host-agents/#{host.id}/config?section=setup")
     assert html =~ "Setup Example"
     assert html =~ "host_id: #{host.id}"
     assert html =~ "token: REPLACE_WITH_AUTH_TOKEN"
@@ -827,6 +1135,9 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert html =~ "telemetry:"
     assert html =~ "db_path: ~/.local/share/backplane/host_agent/memory/host_agent_memory.db"
     assert has_element?(view, "#setup-example-yaml code.language-yaml")
+
+    html = view |> element("#host-config-tab-reported") |> render_click()
+    refute has_element?(view, "#setup-example-yaml")
     assert html =~ "Reported Config"
     assert html =~ "hub_url: http://10.100.10.28:4220"
     assert html =~ "token: REDACTED"
@@ -841,39 +1152,40 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
       |> element("#agent-tab-plugin")
       |> render_click()
 
-    assert html =~ "Packaged Plugins"
-    assert html =~ "Backplane Memory"
-    assert html =~ "Hermes"
-    assert html =~ "OpenClaw"
+    assert html =~ "Memory Installations"
+    assert has_element?(view, "#open-plugin-install", "Install")
+    assert has_element?(view, "#host-plugin-installations-empty")
+    refute has_element?(view, "#host-plugin-config-modal")
+    refute html =~ "Local MCP Endpoint"
+
+    html = view |> element("#open-plugin-config") |> render_click()
+    assert has_element?(view, "dialog#host-plugin-config-modal", "Local MCP Endpoint")
+    assert has_element?(view, "dialog#host-plugin-config-modal", "Tool Prefix")
     assert html =~ "host_agent::install_plugin"
     assert html =~ "http://127.0.0.1:4222/memory/t430/mcp"
     refute html =~ "/memory/#{host.id}/mcp"
+    render_hook(view, "cancel", %{})
+    refute has_element?(view, "#host-plugin-config-modal")
 
-    for runtime <- ~w(claude_code codex cursor hermes openclaw) do
-      assert has_element?(view, "#install-plugin-#{runtime}")
-      assert has_element?(view, "#remove-plugin-#{runtime}")
-    end
-
-    assert html =~ "Claude Code"
-    assert html =~ "Cursor"
-    assert html =~ "~/.cursor/hooks.json + ~/.cursor/mcp.json"
-
-    html =
-      view
-      |> element("#agent-tab-desired")
-      |> render_click()
-
+    view |> element("#agent-tab-config") |> render_click()
+    view |> element("#host-config-tab-desired") |> render_click()
+    assert_patch(view, "/system/host-agents/#{host.id}/config?section=desired")
+    assert has_element?(view, "#agent-tab-config[aria-current=page]")
+    assert has_element?(view, "#host-config-tab-desired[aria-current=page]")
+    refute has_element?(view, "#reported-config-yaml")
+    html = render(view)
     assert html =~ "Desired State"
-    assert html =~ host.id
-    assert html =~ "mcp_servers"
+    assert has_element?(view, "#host-config-desired-state code", host.id)
+    assert has_element?(view, "#host-config-desired-state code", "mcp_servers")
 
     html =
       view
-      |> element("#agent-tab-sync")
+      |> element("#agent-tab-status", "Status")
       |> render_click()
 
-    assert html =~ "Desired Servers"
-    assert html =~ "Desired Skills"
+    assert_patch(view, "/system/host-agents/#{host.id}/status")
+    assert has_element?(view, "#agent-tab-status[aria-current=page]", "Status")
+    assert html =~ "Last round-trip latency"
 
     html =
       view
@@ -887,53 +1199,46 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
   end
 
   test "installing a plugin shows next steps from the host agent", %{conn: conn} do
-    assert {:ok, host, _auth_token, _token} = Hosts.create_agent_with_token(%{"name" => "steps"})
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{"name" => "steps"})
+    :ok = AgentManage.register_connection(host, token, self(), %{})
+    {:ok, view, _html} = live(conn, "/system/host-agents/#{host.id}/plugin")
+    view |> element("#open-plugin-install") |> render_click()
 
-    assert :ok =
-             AgentManage.report_config(host.id, %{
-               "agent" => %{"host_id" => host.id, "machine_name" => "steps", "http_port" => 4222}
-             })
+    submit =
+      Task.async(fn ->
+        view
+        |> form("#host-plugin-install-form", install: %{runtime: "claude_code", directory: ""})
+        |> render_submit()
+      end)
 
-    previous = Application.get_env(:backplane_skills, :host_agent_plugin_http_options)
+    assert_receive {:agent_push, "plugin_call",
+                    %{
+                      "call_id" => id,
+                      "name" => "host_agent::install_plugin",
+                      "arguments" => %{"plugin" => "memory", "runtime" => "claude_code"}
+                    }}
 
-    Application.put_env(:backplane_skills, :host_agent_plugin_http_options,
-      adapter: {HTTP.Test, __MODULE__}
-    )
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:backplane_skills, :host_agent_plugin_http_options, previous),
-        else: Application.delete_env(:backplane_skills, :host_agent_plugin_http_options)
-    end)
-
-    HTTP.Test.stub(__MODULE__, fn _request ->
-      status = %{
-        "plugin" => "memory",
-        "name" => "Backplane Memory",
-        "runtime" => "claude_code",
-        "installed" => true,
-        "valid" => true,
-        "next_steps" => ["claude plugin marketplace add /d/plugins/claude"]
-      }
-
-      HTTP.Test.json(%{
-        "jsonrpc" => "2.0",
-        "id" => 1,
+    :ok =
+      AgentManage.complete_plugin_call(host.id, id, %{
+        "ok" => true,
         "result" => %{
-          "isError" => false,
-          "content" => [%{"type" => "text", "text" => Formata.JSON.encode!(status)}]
+          "plugin" => "memory",
+          "name" => "Backplane Memory",
+          "runtime" => "claude_code",
+          "installed" => true,
+          "valid" => true,
+          "target_path" => "/d/plugins/claude",
+          "next_steps" => ["claude plugin marketplace add /d/plugins/claude"]
         }
       })
-    end)
 
-    {:ok, view, _html} = live(conn, "/system/host-agents/#{host.id}/plugin")
+    Task.await(submit)
 
-    html =
-      view
-      |> form("#install-plugin-claude_code")
-      |> render_submit()
-
-    assert html =~ "claude plugin marketplace add /d/plugins/claude"
+    assert has_element?(
+             view,
+             "#host-agent-plugins-table code",
+             "claude plugin marketplace add /d/plugins/claude"
+           )
   end
 
   test "delete agent requires typing the agent name and revokes tokens", %{conn: conn} do

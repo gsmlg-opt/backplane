@@ -155,6 +155,11 @@ defmodule Backplane.Settings do
       type: "string",
       desc: "Local filesystem root for skill archive blob storage"
     },
+    "host_agent.mcp.proxied.enabled_sources" => %{
+      value: [],
+      type: "json",
+      desc: "Backplane MCP sources proxied by host agents"
+    },
     # Managed Services
     "services.day.enabled" => %{
       value: true,

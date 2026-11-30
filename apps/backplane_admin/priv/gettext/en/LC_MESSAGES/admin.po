@@ -150,9 +150,19 @@ msgstr ""
 msgid "%{identity} releases"
 msgstr ""
 
+#: lib/backplane/admin/live/host_agents_live.ex:1098
+#, elixir-autogen, elixir-format
+msgid "%{managed} managed · %{local} local"
+msgstr ""
+
 #: lib/backplane/admin/live/host_agents_live.ex:1136
 #, elixir-autogen, elixir-format
 msgid "%{message}. Next steps: %{steps}"
+msgstr ""
+
+#: lib/backplane/admin/live/host_agents_live.ex:995
+#, elixir-autogen, elixir-format
+msgid "%{milliseconds} ms"
 msgstr ""
 
 #: lib/backplane/admin/live/host_agents_live.ex:1125
@@ -920,6 +930,11 @@ msgstr ""
 msgid "Avg Duration"
 msgstr ""
 
+#: lib/backplane/admin/live/host_agents_live.ex:1495
+#, elixir-autogen, elixir-format
+msgid "Awaiting heartbeat"
+msgstr ""
+
 #: lib/backplane/admin/live/logs_jobs_live.ex:50
 #, elixir-autogen, elixir-format
 msgid "Background Jobs"
@@ -1652,6 +1667,11 @@ msgstr ""
 msgid "Count"
 msgstr ""
 
+#: lib/backplane/admin/live/host_agents_live.ex:1020
+#, elixir-autogen, elixir-format
+msgid "Counts are partial because the host inventory reached its reporting limit."
+msgstr ""
+
 #: lib/backplane/admin/live/skill_overview_live.ex:190
 #, elixir-autogen, elixir-format
 msgid "Create & edit skills"
@@ -1888,6 +1908,11 @@ msgstr ""
 msgid "Degraded"
 msgstr ""
 
+#: lib/backplane/admin/live/host_agents_live.ex:1494
+#, elixir-autogen, elixir-format
+msgid "Delayed"
+msgstr ""
+
 #: lib/backplane/admin/live/api_usage_live.ex:269
 #: lib/backplane/admin/live/monitor_plans_live.ex:395
 #: lib/backplane/admin/live/providers_live.ex:216
@@ -2054,16 +2079,6 @@ msgstr ""
 msgid "Description:"
 msgstr ""
 
-#: lib/backplane/admin/live/host_agents_live.ex:784
-#, elixir-autogen, elixir-format
-msgid "Desired Servers"
-msgstr ""
-
-#: lib/backplane/admin/live/host_agents_live.ex:788
-#, elixir-autogen, elixir-format
-msgid "Desired Skills"
-msgstr ""
-
 #: lib/backplane/admin/live/host_agents_live.ex:72
 #: lib/backplane/admin/live/host_agents_live.ex:754
 #, elixir-autogen, elixir-format
@@ -2101,6 +2116,11 @@ msgstr ""
 #: lib/backplane/admin/live/provider_show_live.ex:397
 #, elixir-autogen, elixir-format
 msgid "Direct HTTP"
+msgstr ""
+
+#: lib/backplane/admin/live/host_agents_live.ex:1105
+#, elixir-autogen, elixir-format
+msgid "Directory missing"
 msgstr ""
 
 #: lib/backplane/admin/live/provider_show_live.ex:1013
@@ -2838,6 +2858,11 @@ msgstr ""
 msgid "Headers (JSON object, optional)"
 msgstr ""
 
+#: lib/backplane/admin/live/host_agents_live.ex:979
+#, elixir-autogen, elixir-format
+msgid "Heartbeat"
+msgstr ""
+
 #: lib/backplane/admin/live/codex_catalog_live.ex:204
 #, elixir-autogen, elixir-format
 msgid "Hidden"
@@ -2883,6 +2908,11 @@ msgstr ""
 #: lib/backplane/admin/live/host_agents_live.ex:983
 #, elixir-autogen, elixir-format
 msgid "Host agent token"
+msgstr ""
+
+#: lib/backplane/admin/live/host_agents_live.ex:976
+#, elixir-autogen, elixir-format
+msgid "Host connection"
 msgstr ""
 
 #: lib/backplane/admin/live/host_services_live.ex:156
@@ -3181,12 +3211,14 @@ msgid "Last Connected"
 msgstr ""
 
 #: lib/backplane/admin/live/host_agents_live.ex:774
+#: lib/backplane/admin/live/host_agents_live.ex:1059
 #, elixir-autogen, elixir-format
 msgid "Last Error"
 msgstr ""
 
 #: lib/backplane/admin/live/host_agents_live.ex:373
 #: lib/backplane/admin/live/host_agents_live.ex:770
+#: lib/backplane/admin/live/host_agents_live.ex:1055
 #, elixir-autogen, elixir-format
 msgid "Last Sync"
 msgstr ""
@@ -3218,15 +3250,25 @@ msgstr ""
 msgid "Last error"
 msgstr ""
 
-#: lib/backplane/admin/live/host_agents_live.ex:834
+#: lib/backplane/admin/live/host_agents_live.ex:983
 #, elixir-autogen, elixir-format
-msgid "Last heartbeat: %{time}"
+msgid "Last heartbeat"
+msgstr ""
+
+#: lib/backplane/admin/live/host_agents_live.ex:1072
+#, elixir-autogen, elixir-format
+msgid "Last known report"
 msgstr ""
 
 #: lib/backplane/admin/live/provider_show_live.ex:891
 #: lib/backplane/admin/live/provider_show_live.ex:891
 #, elixir-autogen, elixir-format
 msgid "Last reload completed successfully."
+msgstr ""
+
+#: lib/backplane/admin/live/host_agents_live.ex:992
+#, elixir-autogen, elixir-format
+msgid "Last round-trip latency"
 msgstr ""
 
 #: lib/backplane/admin/live/dashboard_api_usage_live.ex:196
@@ -3395,6 +3437,7 @@ msgid "Local settings applied"
 msgstr ""
 
 #: lib/backplane/admin/live/host_agents_live.ex:781
+#: lib/backplane/admin/live/host_agents_live.ex:1031
 #, elixir-autogen, elixir-format
 msgid "MCP"
 msgstr ""
@@ -3811,6 +3854,11 @@ msgstr ""
 msgid "Native resource:"
 msgstr ""
 
+#: lib/backplane/admin/live/host_agents_live.ex:1035
+#, elixir-autogen, elixir-format
+msgid "Native services"
+msgstr ""
+
 #: lib/backplane/admin/live/provider_new_live.ex:593
 #: lib/backplane/admin/live/provider_show_live.ex:1440
 #: lib/backplane/admin/live/provider_show_live.ex:1440
@@ -4136,6 +4184,11 @@ msgstr ""
 msgid "No package validation diagnostics."
 msgstr ""
 
+#: lib/backplane/admin/live/host_agents_live.ex:1005
+#, elixir-autogen, elixir-format
+msgid "No packaged plugins reported."
+msgstr ""
+
 #: lib/backplane/admin/live/monitor_plans_live.ex:307
 #, elixir-autogen, elixir-format
 msgid "No plans configured. Add a subscription plan to monitor its usage."
@@ -4217,6 +4270,11 @@ msgstr ""
 #: lib/backplane/admin/live/memory_sessions_live.ex:50
 #, elixir-autogen, elixir-format
 msgid "No sessions have been captured yet."
+msgstr ""
+
+#: lib/backplane/admin/live/host_agents_live.ex:1021
+#, elixir-autogen, elixir-format
+msgid "No skill directories reported."
 msgstr ""
 
 #: lib/backplane/admin/live/skill_browse_live.ex:461
@@ -4320,6 +4378,8 @@ msgstr ""
 #: lib/backplane/admin/live/dashboard_plan_usage_live.ex:323
 #: lib/backplane/admin/live/dashboard_plan_usage_live.ex:1051
 #: lib/backplane/admin/live/dashboard_plan_usage_live.ex:1055
+#: lib/backplane/admin/live/host_agents_live.ex:988
+#: lib/backplane/admin/live/host_agents_live.ex:1071
 #: lib/backplane/admin/live/plugins_live.ex:459
 #: lib/backplane/admin/live/plugins_live.ex:513
 #, elixir-autogen, elixir-format
@@ -4714,6 +4774,7 @@ msgstr ""
 
 #: lib/backplane/admin/live/host_agents_live.ex:71
 #: lib/backplane/admin/live/host_agents_live.ex:683
+#: lib/backplane/admin/live/host_agents_live.ex:1003
 #: lib/backplane/admin/live/plugins_live.ex:518
 #, elixir-autogen, elixir-format
 msgid "Plugin"
@@ -5080,6 +5141,11 @@ msgstr ""
 #: lib/backplane/admin/live/codex_catalog_live.ex:297
 #, elixir-autogen, elixir-format
 msgid "Reasoning"
+msgstr ""
+
+#: lib/backplane/admin/live/host_agents_live.ex:1493
+#, elixir-autogen, elixir-format
+msgid "Received"
 msgstr ""
 
 #: lib/backplane/admin/live/settings_live.ex:1892
@@ -5775,6 +5841,11 @@ msgstr ""
 msgid "Server Info"
 msgstr ""
 
+#: lib/backplane/admin/live/host_agents_live.ex:1039
+#, elixir-autogen, elixir-format
+msgid "Server connections"
+msgstr ""
+
 #: lib/backplane/admin/live/managed_live.ex:179
 #: lib/backplane/admin/live/managed_tool_detail_live.ex:236
 #: lib/backplane/admin/live/settings_live.ex:1116
@@ -6115,6 +6186,7 @@ msgid "Supported methods: %{value}"
 msgstr ""
 
 #: lib/backplane/admin/live/host_agents_live.ex:767
+#: lib/backplane/admin/live/host_agents_live.ex:1052
 #: lib/backplane/admin/live/skill_upstream_live.ex:600
 #, elixir-autogen, elixir-format
 msgid "Sync"
@@ -6154,11 +6226,6 @@ msgstr ""
 #: lib/backplane/admin/live/skill_overview_live.ex:184
 #, elixir-autogen, elixir-format
 msgid "Sync skills from GitHub"
-msgstr ""
-
-#: lib/backplane/admin/live/host_agents_live.ex:73
-#, elixir-autogen, elixir-format
-msgid "Sync/MCP"
 msgstr ""
 
 #: lib/backplane/admin/live/skill_upstream_live.ex:352
@@ -6305,6 +6372,11 @@ msgstr ""
 #: lib/backplane/admin/live/audio_live.ex:595
 #, elixir-autogen, elixir-format
 msgid "Text (maximum 200 characters)"
+msgstr ""
+
+#: lib/backplane/admin/live/host_agents_live.ex:1047
+#, elixir-autogen, elixir-format
+msgid "The MCP report reached its reporting limit."
 msgstr ""
 
 #: lib/backplane/admin/live/monitor_plans_live.ex:281
@@ -6588,6 +6660,8 @@ msgstr ""
 #: lib/backplane/admin/live/host_agents_live.ex:838
 #: lib/backplane/admin/live/host_agents_live.ex:844
 #: lib/backplane/admin/live/host_agents_live.ex:848
+#: lib/backplane/admin/live/host_agents_live.ex:996
+#: lib/backplane/admin/live/host_agents_live.ex:1107
 #: lib/backplane/admin/live/logs_llm_live.ex:287
 #: lib/backplane/admin/live/logs_llm_live.ex:300
 #: lib/backplane/admin/live/logs_llm_live.ex:308

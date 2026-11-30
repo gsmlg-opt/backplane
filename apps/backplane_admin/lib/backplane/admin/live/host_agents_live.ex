@@ -1,93 +1,111 @@
 defmodule Backplane.Admin.HostAgentsLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.HostAgentDetails
+
+  alias Backplane.MCP.HostAgentProxy
+  alias Backplane.Settings
   alias Backplane.Skills.{AgentManage, AgentMcpServers, AgentPlugins, DesiredState, Host, Hosts}
 
-  @tab_ids ["overview", "auth", "config", "skills", "plugin", "desired", "sync", "danger"]
+  @proxy_setting HostAgentProxy.setting_key()
+
+  @tab_ids ~w(overview auth config mcp skills plugin status danger)
+  @config_sections ~w(file setup reported desired)
   @default_tab "overview"
-  @memory_plugin_rows [
-    %{
-      "plugin" => "memory",
-      "name" => "Backplane Memory",
-      "runtime" => "claude_code",
-      "target_path" => "~/.local/share/backplane/plugins/claude"
-    },
-    %{
-      "plugin" => "memory",
-      "name" => "Backplane Memory",
-      "runtime" => "codex",
-      "target_path" => "~/.local/share/backplane/plugins/codex"
-    },
-    %{
-      "plugin" => "memory",
-      "name" => "Backplane Memory",
-      "runtime" => "cursor",
-      "target_path" => "~/.cursor/hooks.json + ~/.cursor/mcp.json"
-    },
-    %{
-      "plugin" => "memory",
-      "name" => "Backplane Memory",
-      "runtime" => "hermes",
-      "target_path" => "~/.hermes/plugins/backplane-memory"
-    },
-    %{
-      "plugin" => "memory",
-      "name" => "Backplane Memory",
-      "runtime" => "openclaw",
-      "target_path" => "~/.openclaw/extensions/backplane-memory"
-    }
-  ]
 
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket) do
       AgentManage.subscribe()
       AgentMcpServers.subscribe()
+      Settings.subscribe()
     end
 
     {:ok,
      assign(socket,
        current_path: "/system/host-agents",
-       tabs: tabs(),
        agents: [],
        entry: nil,
        active_tab: "overview",
+       config_section: "file",
+       status_timer: nil,
+       status_now: DateTime.utc_now(),
        agent_modal_open: false,
        create_error: nil,
        token_error: nil,
+       rename_name: nil,
        rename_error: nil,
        delete_error: nil,
        delete_modal_open: false,
        generated_token: nil,
        revealed_token: nil,
-       plugin_statuses: nil,
+       plugin_modal: nil,
+       plugin_statuses: [],
        plugin_result: nil,
        plugin_error: nil
      )}
   end
 
-  defp tabs do
-    [
-      {"overview", dgettext("admin", "Overview")},
-      {"auth", dgettext("user", "Auth")},
-      {"config", dgettext("admin", "Config")},
-      {"skills", dgettext("navigation", "Skills")},
-      {"plugin", dgettext("admin", "Plugin")},
-      {"desired", dgettext("admin", "Desired State")},
-      {"sync", dgettext("admin", "Sync/MCP")},
-      {"danger", dgettext("admin", "Danger")}
-    ]
-  end
-
   @impl true
   def handle_params(params, _uri, socket) do
+    socket = status_clock(socket, params["tab"] in ["status", "sync"])
+
     case socket.assigns.live_action do
-      :show -> {:noreply, load_show(socket, params["id"], params["tab"])}
-      _ -> {:noreply, load_index(socket)}
+      :show ->
+        socket = if params["tab"] == "overview", do: socket, else: close_rename(socket)
+
+        socket =
+          cond do
+            params["id"] != get_in(socket.assigns, [:entry, :host, Access.key(:id)]) ->
+              assign(socket,
+                plugin_modal: nil,
+                plugin_statuses: [],
+                plugin_result: nil,
+                plugin_error: nil
+              )
+
+            params["tab"] != "plugin" ->
+              assign(socket, :plugin_modal, nil)
+
+            true ->
+              socket
+          end
+
+        {:noreply,
+         socket
+         |> assign(:config_section, config_section(params))
+         |> load_show(params["id"], params["tab"])}
+
+      _ ->
+        {:noreply, load_index(socket)}
     end
   end
 
   @impl true
+  def handle_info(:status_tick, socket) do
+    {:noreply, assign(socket, :status_now, DateTime.utc_now())}
+  end
+
+  def handle_info(:close_host_plugin_install, socket) do
+    {:noreply, assign(socket, :plugin_modal, nil)}
+  end
+
+  def handle_info({:host_plugin_installed, host_id, status}, %{assigns: %{entry: entry}} = socket) do
+    Backplane.Admin.Audit.record("host_agent.install_plugin", "host_agent", host_id)
+
+    if entry && entry.host.id == host_id do
+      {:noreply,
+       assign(socket,
+         plugin_modal: nil,
+         plugin_statuses: merge_plugin_status(socket.assigns.plugin_statuses, status),
+         plugin_result: plugin_action_message(status, "installed"),
+         plugin_error: nil
+       )}
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_info(:agents_changed, %{assigns: %{live_action: :show, entry: entry}} = socket) do
     {:noreply, load_show(socket, entry && entry.host.id, socket.assigns.active_tab)}
   end
@@ -98,18 +116,51 @@ defmodule Backplane.Admin.HostAgentsLive do
 
   def handle_info(
         :agent_mcp_servers_changed,
-        %{assigns: %{entry: %{host: host}, active_tab: "config"}} = socket
+        %{assigns: %{entry: %{host: host}, active_tab: "mcp"}} = socket
       ) do
-    {:noreply, load_show(socket, host.id, "config")}
+    {:noreply, load_show(socket, host.id, "mcp")}
   end
 
   def handle_info(:agent_mcp_servers_changed, socket), do: {:noreply, socket}
 
+  def handle_info(
+        {:setting_changed, @proxy_setting, _},
+        %{assigns: %{entry: %{host: host}, active_tab: "mcp"}} = socket
+      ) do
+    {:noreply, assign(socket, proxy_choices: HostAgentProxy.host_choices(host))}
+  end
+
+  def handle_info({:setting_changed, _key, _value}, socket), do: {:noreply, socket}
+
   @impl true
+  def handle_event(
+        "save_host_proxy_exceptions",
+        %{"proxy" => params},
+        %{assigns: %{entry: %{host: host}, active_tab: "mcp"}} = socket
+      ) do
+    case HostAgentProxy.set_disabled_for_host(host, Map.get(params, "disabled", [])) do
+      {:ok, updated} ->
+        Backplane.Admin.Audit.record("host_agent.mcp_proxy.update", "host_agent", updated.id)
+
+        {:noreply,
+         socket
+         |> put_flash(:info, dgettext("admin", "Proxied MCP exceptions saved"))
+         |> load_show(updated.id, "mcp")}
+
+      {:error, _reason} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           dgettext("errors", "Unable to save MCP selection. Review the available servers.")
+         )}
+    end
+  end
+
   def handle_event(
         "save_host_mcp",
         %{"mcp" => params},
-        %{assigns: %{entry: %{host: host}}} = socket
+        %{assigns: %{entry: %{host: host}, active_tab: "mcp"}} = socket
       ) do
     case AgentMcpServers.select_for_host(host, Map.get(params, "selection", [])) do
       {:ok, host} ->
@@ -121,7 +172,7 @@ defmodule Backplane.Admin.HostAgentsLive do
            :info,
            dgettext("admin", "MCP selection saved. The host will apply it on its next sync.")
          )
-         |> load_show(host.id, "config")}
+         |> load_show(host.id, "mcp")}
 
       {:error, _reason} ->
         {:noreply,
@@ -180,22 +231,19 @@ defmodule Backplane.Admin.HostAgentsLive do
     end
   end
 
-  def handle_event("install_plugin", %{"plugin" => params}, %{assigns: %{entry: entry}} = socket) do
-    case AgentPlugins.install(entry, params) do
-      {:ok, status} ->
-        Backplane.Admin.Audit.record("host_agent.install_plugin", "host_agent", entry.host.id)
+  def handle_event(
+        "open_plugin_install",
+        _params,
+        %{assigns: %{active_tab: "plugin"}} = socket
+      ),
+      do: {:noreply, assign(socket, :plugin_modal, :install)}
 
-        {:noreply,
-         assign(socket,
-           plugin_statuses: merge_plugin_status(socket.assigns.plugin_statuses, status),
-           plugin_result: plugin_action_message(status, "installed"),
-           plugin_error: nil
-         )}
-
-      {:error, reason} ->
-        {:noreply, assign(socket, plugin_result: nil, plugin_error: plugin_error(reason))}
-    end
-  end
+  def handle_event(
+        "open_plugin_config",
+        _params,
+        %{assigns: %{active_tab: "plugin"}} = socket
+      ),
+      do: {:noreply, assign(socket, :plugin_modal, :config)}
 
   def handle_event("remove_plugin", %{"plugin" => params}, %{assigns: %{entry: entry}} = socket) do
     case AgentPlugins.remove(entry, params) do
@@ -214,20 +262,41 @@ defmodule Backplane.Admin.HostAgentsLive do
     end
   end
 
-  def handle_event("rename_agent", %{"agent" => params}, %{assigns: %{entry: entry}} = socket) do
-    case Hosts.update_agent(entry.host, normalize_agent_params(params)) do
+  def handle_event(
+        "open_rename",
+        _params,
+        %{assigns: %{entry: %{host: host}, active_tab: "overview"}} = socket
+      ) do
+    {:noreply, assign(socket, rename_name: host.name, rename_error: nil)}
+  end
+
+  def handle_event("cancel", _params, %{assigns: %{plugin_modal: :config}} = socket),
+    do: {:noreply, assign(socket, :plugin_modal, nil)}
+
+  def handle_event("cancel", _params, socket), do: {:noreply, close_rename(socket)}
+
+  def handle_event(
+        "rename_agent",
+        %{"agent" => %{"name" => name}},
+        %{assigns: %{entry: entry, rename_name: draft}} = socket
+      )
+      when is_binary(name) and is_binary(draft) do
+    case Hosts.update_agent(entry.host, %{"name" => String.trim(name)}) do
       {:ok, host} ->
         Backplane.Admin.Audit.record("host_agent.update", "host_agent", host.id)
 
         {:noreply,
          socket
-         |> assign(rename_error: nil)
+         |> close_rename()
          |> load_show(host.id, socket.assigns.active_tab)}
 
       {:error, changeset} ->
-        {:noreply, assign(socket, rename_error: changeset_summary(changeset))}
+        {:noreply, assign(socket, rename_name: name, rename_error: changeset_summary(changeset))}
     end
   end
+
+  def handle_event(event, _params, socket) when event in ["open_rename", "rename_agent"],
+    do: {:noreply, socket}
 
   def handle_event("create_token", %{"token" => params}, %{assigns: %{entry: entry}} = socket) do
     params =
@@ -315,70 +384,47 @@ defmodule Backplane.Admin.HostAgentsLive do
   def render(%{live_action: :show} = assigns) do
     ~H"""
     <div>
-      <div class="mb-6">
-        <.link navigate={~p"/system/host-agents"} class="text-sm text-primary underline">
-          {dgettext("navigation", "Host Agents")}
-        </.link>
-        <div class="mt-2 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <h1 class="text-2xl font-bold">{@entry.host.name}</h1>
-            <p class="mt-1 font-mono text-xs text-on-surface-variant">{@entry.host.id}</p>
-          </div>
-          <.dm_badge variant={status_variant(@entry.status)} size="sm">
-            {status_label(@entry.status)}
-          </.dm_badge>
-        </div>
-      </div>
-
-      <.link id="host-api-services-link" navigate={~p"/system/host-agents/#{@entry.host.id}/services"} class="mb-4 inline-block text-sm text-primary">
-        {dgettext("admin", "Configure API Services")}
-      </.link>
-
-      <div class="mb-6 flex flex-wrap gap-2 border-b border-outline-variant pb-2">
-        <.link
-          :for={{tab, label} <- @tabs}
-          id={"agent-tab-#{tab}"}
-          patch={~p"/system/host-agents/#{@entry.host.id}/#{tab}"}
-          class={[
-            "rounded px-3 py-2 text-sm font-medium",
-            tab == @active_tab && "bg-primary text-on-primary",
-            tab != @active_tab && "text-on-surface-variant hover:bg-surface-container-high"
-          ]}
-        >
-          {label}
-        </.link>
-      </div>
-
-      <.overview_tab :if={@active_tab == "overview"} entry={@entry} error={@rename_error} />
-      <.auth_tab
-        :if={@active_tab == "auth"}
-        entry={@entry}
-        error={@token_error}
-        revealed_token={@revealed_token}
-      />
-      <.config_tab :if={@active_tab == "config"} entry={@entry} mcp_choices={@mcp_choices} />
+      <.host_agent_details host={@entry.host} online={@entry.status == :online} active={@active_tab}>
+        <.overview_tab :if={@active_tab == "overview"} entry={@entry} />
+        <.auth_tab
+          :if={@active_tab == "auth"}
+          entry={@entry}
+          error={@token_error}
+          revealed_token={@revealed_token}
+        />
+        <.config_tab :if={@active_tab == "config"} entry={@entry} section={@config_section} />
+        <.mcp_tab :if={@active_tab == "mcp"} mcp_choices={@mcp_choices} proxy_choices={@proxy_choices} />
+        <.live_component
+          :if={@active_tab == "skills"}
+          module={Backplane.Admin.HostSkillSelectionComponent}
+          id={"host-skills-#{@entry.host.id}"}
+          host={@entry.host}
+          targets={get_in(@entry.config, ["targets"])}
+          inventory={@entry.skill_inventory}
+          online={@entry.status == :online}
+          actions_supported={Map.get(@entry, :skill_actions_supported, false)}
+          controls_supported={Map.get(@entry, :skill_controls_supported, false)}
+          inventory_stale={@entry.status != :online or !Map.get(@entry, :skill_inventory_current)}
+        />
+        <.plugin_tab
+          :if={@active_tab == "plugin"}
+          statuses={@plugin_statuses}
+          result={@plugin_result}
+          error={@plugin_error}
+        />
+        <.status_tab :if={@active_tab == "status"} entry={@entry} now={@status_now} />
+        <.danger_tab :if={@active_tab == "danger"} entry={@entry} />
+      </.host_agent_details>
       <.live_component
-        :if={@active_tab == "skills"}
-        module={Backplane.Admin.HostSkillSelectionComponent}
-        id={"host-skills-#{@entry.host.id}"}
-        host={@entry.host}
-        targets={get_in(@entry.config, ["targets"])}
-        inventory={@entry.skill_inventory}
+        :if={@active_tab == "plugin" and @plugin_modal == :install}
+        module={Backplane.Admin.HostPluginInstallComponent}
+        id="host-plugin-install-modal"
+        host_id={@entry.host.id}
         online={@entry.status == :online}
-        actions_supported={Map.get(@entry, :skill_actions_supported, false)}
-        controls_supported={Map.get(@entry, :skill_controls_supported, false)}
-        inventory_stale={@entry.status != :online or !Map.get(@entry, :skill_inventory_current)}
+        runtime_options={memory_runtime_options()}
       />
-      <.plugin_tab
-        :if={@active_tab == "plugin"}
-        entry={@entry}
-        statuses={@plugin_statuses}
-        result={@plugin_result}
-        error={@plugin_error}
-      />
-      <.desired_tab :if={@active_tab == "desired"} entry={@entry} />
-      <.sync_tab :if={@active_tab == "sync"} entry={@entry} />
-      <.danger_tab :if={@active_tab == "danger"} entry={@entry} />
+      <.plugin_config_modal :if={@active_tab == "plugin" and @plugin_modal == :config} entry={@entry} />
+      <.rename_modal :if={@rename_name != nil} name={@rename_name} error={@rename_error} />
       <.delete_agent_modal
         :if={@delete_modal_open}
         entry={@entry}
@@ -479,12 +525,14 @@ defmodule Backplane.Admin.HostAgentsLive do
       agent_modal_open: false,
       create_error: nil,
       token_error: nil,
+      rename_name: nil,
       rename_error: nil,
       delete_error: nil,
       delete_modal_open: false,
       generated_token: socket.assigns.generated_token,
       revealed_token: nil,
-      plugin_statuses: nil,
+      plugin_modal: nil,
+      plugin_statuses: [],
       plugin_result: nil,
       plugin_error: nil
     )
@@ -513,14 +561,21 @@ defmodule Backplane.Admin.HostAgentsLive do
             entry: entry,
             active_tab: active_tab,
             mcp_choices:
-              if(active_tab == "config", do: AgentMcpServers.choices(entry.host), else: []),
+              if(active_tab == "mcp", do: AgentMcpServers.choices(entry.host), else: []),
+            proxy_choices:
+              if(active_tab == "mcp", do: HostAgentProxy.host_choices(entry.host), else: []),
             agent_modal_open: false,
             create_error: nil,
             delete_modal_open: socket.assigns.delete_modal_open
           )
 
         if redirect? do
-          push_patch(socket, to: ~p"/system/host-agents/#{entry.host.id}/#{active_tab}")
+          path =
+            if active_tab == "config",
+              do: config_path(entry.host.id, socket.assigns.config_section),
+              else: ~p"/system/host-agents/#{entry.host.id}/#{active_tab}"
+
+          push_patch(socket, to: path)
         else
           socket
         end
@@ -530,8 +585,37 @@ defmodule Backplane.Admin.HostAgentsLive do
     end
   end
 
+  defp normalize_tab("sync"), do: {"status", true}
+  defp normalize_tab("desired"), do: {"config", true}
   defp normalize_tab(tab) when tab in @tab_ids, do: {tab, false}
   defp normalize_tab(_tab), do: {@default_tab, true}
+
+  defp config_section(%{"tab" => "desired"}), do: "desired"
+
+  defp config_section(%{"tab" => "config", "section" => section})
+       when section in @config_sections,
+       do: section
+
+  defp config_section(_params), do: "file"
+
+  defp config_path(id, "file"), do: ~p"/system/host-agents/#{id}/config"
+  defp config_path(id, section), do: ~p"/system/host-agents/#{id}/config?#{%{section: section}}"
+
+  defp status_clock(%{assigns: %{status_timer: nil}} = socket, true) do
+    if connected?(socket) do
+      {:ok, timer} = :timer.send_interval(5_000, :status_tick)
+      assign(socket, status_timer: timer, status_now: DateTime.utc_now())
+    else
+      socket
+    end
+  end
+
+  defp status_clock(%{assigns: %{status_timer: timer}} = socket, false) when not is_nil(timer) do
+    :timer.cancel(timer)
+    assign(socket, :status_timer, nil)
+  end
+
+  defp status_clock(socket, _active), do: socket
 
   defp normalize_agent_params(params) do
     params
@@ -542,53 +626,74 @@ defmodule Backplane.Admin.HostAgentsLive do
     Map.update(params, "name", "", &String.trim/1)
   end
 
+  defp close_rename(socket), do: assign(socket, rename_name: nil, rename_error: nil)
+
   defp overview_tab(assigns) do
     ~H"""
-    <div class="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_24rem]">
-      <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "Overview")}</:title>
-        <dl class="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
-          <div>
-            <dt class="font-medium">{dgettext("common", "Status")}</dt>
-            <dd class="text-on-surface-variant">{status_label(@entry.status)}</dd>
-          </div>
-          <div>
-            <dt class="font-medium">{dgettext("admin", "Connect IP")}</dt>
-            <dd class="text-on-surface-variant">{connect_ip(@entry)}</dd>
-          </div>
-          <div>
-            <dt class="font-medium">{dgettext("admin", "IP Source")}</dt>
-            <dd class="text-on-surface-variant">{@entry.connect_ip_source || "-"}</dd>
-          </div>
-          <div>
-            <dt class="font-medium">{dgettext("admin", "Agent Version")}</dt>
-            <dd class="text-on-surface-variant">{agent_version(@entry)}</dd>
-          </div>
-          <div>
-            <dt class="font-medium">{dgettext("admin", "Targets")}</dt>
-            <dd class="text-on-surface-variant">{targets_summary(@entry)}</dd>
-          </div>
-          <div>
-            <dt class="font-medium">{dgettext("admin", "Connected")}</dt>
-            <dd class="text-on-surface-variant">{relative_time(@entry.connected_at)}</dd>
-          </div>
-        </dl>
-      </.dm_card>
+    <.dm_card variant="bordered">
+      <:title>{dgettext("admin", "Overview")}</:title>
+      <dl class="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+        <div class="min-w-0">
+          <dt class="font-medium">{dgettext("common", "Name")}</dt>
+          <dd class="flex items-center gap-2 text-on-surface-variant">
+            <span id="host-agent-overview-name" class="min-w-0 wrap-anywhere">{@entry.host.name}</span>
+            <.dm_tooltip :let={attrs} content={dgettext("admin", "Edit name")} position="bottom">
+              <.dm_btn {attrs} id="edit-host-agent-name" type="button" variant="outline" size="xs" shape="circle"
+                aria-label={dgettext("admin", "Edit host agent name")} aria-haspopup="dialog"
+                phx-click={JS.push("open_rename") |> JS.push_focus()}>
+                <.dm_mdi name="pencil" class="size-4" aria-hidden="true" />
+              </.dm_btn>
+            </.dm_tooltip>
+          </dd>
+        </div>
+        <div>
+          <dt class="font-medium">{dgettext("common", "Status")}</dt>
+          <dd class="text-on-surface-variant">{status_label(@entry.status)}</dd>
+        </div>
+        <div>
+          <dt class="font-medium">{dgettext("admin", "Connect IP")}</dt>
+          <dd class="text-on-surface-variant">{connect_ip(@entry)}</dd>
+        </div>
+        <div>
+          <dt class="font-medium">{dgettext("admin", "IP Source")}</dt>
+          <dd class="text-on-surface-variant">{@entry.connect_ip_source || "-"}</dd>
+        </div>
+        <div>
+          <dt class="font-medium">{dgettext("admin", "Agent Version")}</dt>
+          <dd class="text-on-surface-variant">{agent_version(@entry)}</dd>
+        </div>
+        <div>
+          <dt class="font-medium">{dgettext("admin", "Targets")}</dt>
+          <dd class="text-on-surface-variant">{targets_summary(@entry)}</dd>
+        </div>
+        <div>
+          <dt class="font-medium">{dgettext("admin", "Connected")}</dt>
+          <dd class="text-on-surface-variant">{relative_time(@entry.connected_at)}</dd>
+        </div>
+      </dl>
+    </.dm_card>
+    """
+  end
 
-      <.dm_card variant="bordered">
-        <:title>{dgettext("common", "Name")}</:title>
-        <form id="agent-name-form" phx-submit="rename_agent" class="space-y-4">
-          <.dm_input
-            id="agent-name"
-            name="agent[name]"
-            label={dgettext("common", "Name")}
-            value={@entry.host.name}
-          />
-          <p :if={@error} class="text-sm text-error">{@error}</p>
-          <.dm_btn type="submit" variant="primary" size="sm">{dgettext("common", "Save")}</.dm_btn>
-        </form>
-      </.dm_card>
-    </div>
+  defp rename_modal(assigns) do
+    ~H"""
+    <.dm_modal id="host-agent-rename-modal" phx-hook="OpenAIServiceModal"
+      phx-remove={JS.dispatch("click", to: "#host-agent-rename-modal .dialog-close") |> JS.pop_focus()}
+      close_label={dgettext("common", "Close")}>
+      <:title>{dgettext("admin", "Edit host agent name")}</:title>
+      <:body>
+        <.form for={%{}} id="agent-name-form" phx-submit="rename_agent">
+          <.dm_input id="agent-name" name="agent[name]" label={dgettext("common", "Name")}
+            value={@name} errors={List.wrap(@error)} autofocus required />
+        </.form>
+      </:body>
+      <:footer>
+        <.dm_btn type="button" variant="ghost" phx-click="cancel">{dgettext("common", "Cancel")}</.dm_btn>
+        <.dm_btn type="submit" form="agent-name-form" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>
+          {dgettext("common", "Save")}
+        </.dm_btn>
+      </:footer>
+    </.dm_modal>
     """
   end
 
@@ -670,17 +775,14 @@ defmodule Backplane.Admin.HostAgentsLive do
     """
   end
 
-  defp config_tab(assigns) do
+  defp mcp_tab(assigns) do
     ~H"""
     <div class="space-y-6">
       <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "Host Agent MCP")}</:title>
+        <:title>{dgettext("admin", "Hosted MCP")}</:title>
         <p class="mb-4 text-sm text-on-surface-variant">
           {dgettext("admin", "Choose which MCP servers this host provides. Chrome DevTools also requires local CDP configuration.")}
           <.link navigate={~p"/mcp/agent"} class="text-primary underline">{dgettext("admin", "Manage hosted MCP")}</.link>
-          <.link navigate={~p"/mcp/agent/proxied?#{%{host: @entry.host.id}}"} class="ms-2 text-primary underline">
-            {dgettext("admin", "Configure proxied MCP")}
-          </.link>
         </p>
         <.form for={%{}} as={:mcp} id="host-mcp-selection" phx-submit="save_host_mcp" class="space-y-4">
           <input type="hidden" name="mcp[present]" value="true" />
@@ -709,6 +811,70 @@ defmodule Backplane.Admin.HostAgentsLive do
       </.dm_card>
 
       <.dm_card variant="bordered">
+        <:title>{dgettext("admin", "Proxied MCP")}</:title>
+        <p class="mb-4 text-sm text-on-surface-variant">
+          {dgettext("admin", "Check which globally enabled servers to disable on this host.")}
+          <.link navigate={~p"/mcp/agent/proxied"} class="text-primary underline">{dgettext("admin", "Manage global proxied MCPs")}</.link>
+        </p>
+        <p :if={@proxy_choices == []} class="text-sm text-on-surface-variant">
+          {dgettext("admin", "No proxied MCP servers are enabled globally.")}
+        </p>
+        <.form :if={@proxy_choices != []} for={%{}} as={:proxy} id="host-proxied-mcp-selection" phx-submit="save_host_proxy_exceptions" class="space-y-4">
+          <input type="hidden" name="proxy[present]" value="true" />
+          <fieldset class="space-y-2">
+            <legend class="sr-only">{dgettext("admin", "Disable proxied MCP servers on this host")}</legend>
+            <div :for={server <- @proxy_choices} class="flex flex-wrap items-center gap-2 text-sm">
+              <label class="flex flex-wrap items-center gap-2">
+                <input
+                  type="checkbox"
+                  class="checkbox checkbox-sm"
+                  name="proxy[disabled][]"
+                  value={server.id}
+                  checked={server.disabled_for_host}
+                />
+                {server.name}
+                <span class="break-all font-mono text-xs text-on-surface-variant">{server.prefix}::</span>
+                <span class="sr-only">{dgettext("admin", "Disable on this host")}</span>
+              </label>
+              <.dm_badge :if={!server.proxied} variant="neutral" size="sm">{dgettext("admin", "Disabled globally")}</.dm_badge>
+            </div>
+          </fieldset>
+          <.dm_btn type="submit" size="sm" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>
+            {dgettext("admin", "Save host exceptions")}
+          </.dm_btn>
+        </.form>
+      </.dm_card>
+    </div>
+    """
+  end
+
+  defp config_tab(assigns) do
+    ~H"""
+    <div class="space-y-4">
+      <nav id="host-config-tabs" aria-label={dgettext("admin", "Host configuration sections")} class="tabs tabs-lifted flex-wrap">
+        <.link
+          :for={{section, label} <- config_sections()}
+          id={"host-config-tab-#{section}"}
+          patch={config_path(@entry.host.id, section)}
+          aria-current={if @section == section, do: "page"}
+          class={["tab", @section == section && "tab-active"]}
+        >
+          {label}
+        </.link>
+      </nav>
+
+      <div id="host-config-file-panel" hidden={@section != "file"}>
+        <.live_component
+          module={Backplane.Admin.HostConfigFileComponent}
+          id={"host-config-file-#{@entry.host.id}"}
+          host_id={@entry.host.id}
+          active={@section == "file"}
+          online={@entry.status == :online}
+          supported={Map.get(@entry, :config_file_supported, false)}
+        />
+      </div>
+
+      <.dm_card :if={@section == "setup"} variant="bordered">
         <:title>{dgettext("admin", "Setup Example")}</:title>
         <div class="space-y-4 text-sm">
           <p class="text-on-surface-variant">
@@ -721,7 +887,7 @@ defmodule Backplane.Admin.HostAgentsLive do
         </div>
       </.dm_card>
 
-      <.dm_card variant="bordered">
+      <.dm_card :if={@section == "reported"} variant="bordered">
         <:title>{dgettext("admin", "Reported Config")}</:title>
         <div :if={is_nil(@entry.config)} class="text-sm text-on-surface-variant">
           {dgettext("admin", "Config not reported yet.")}
@@ -738,27 +904,44 @@ defmodule Backplane.Admin.HostAgentsLive do
           ><code class="language-yaml">{yaml(@entry.config)}</code></pre>
         </div>
       </.dm_card>
+
+      <.desired_tab :if={@section == "desired"} entry={@entry} />
     </div>
     """
   end
 
+  defp config_sections do
+    [
+      {"file", dgettext("admin", "Configuration file")},
+      {"setup", dgettext("admin", "Setup Example")},
+      {"reported", dgettext("admin", "Reported Config")},
+      {"desired", dgettext("admin", "Desired State")}
+    ]
+  end
+
   defp plugin_tab(assigns) do
-    assigns =
-      assigns
-      |> assign(:plugin_rows, plugin_rows(assigns.statuses))
-      |> assign(:plugin_endpoint, plugin_endpoint(assigns.entry))
-      |> assign(:plugin_example, plugin_example(assigns.entry))
+    rows =
+      for %{"plugin" => "memory", "installed" => true} = status <- assigns.statuses,
+          do: status
+
+    assigns = assign(assigns, :plugin_rows, Enum.sort_by(rows, & &1["runtime"]))
 
     ~H"""
     <div class="space-y-6">
       <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "Packaged Plugins")}</:title>
-        <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div class="text-sm text-on-surface-variant">
-            {dgettext("admin", "Memory is the only packaged plugin currently available; install it for any supported client.")}
-          </div>
-          <.dm_btn id="refresh-plugin-status" type="button" size="sm" variant="outline" phx-click="refresh_plugins">
+        <:title>{dgettext("admin", "Memory Installations")}</:title>
+        <div class="mb-4 flex flex-wrap justify-end gap-2">
+          <.dm_btn id="refresh-plugin-status" type="button" size="sm" variant="outline"
+            phx-click="refresh_plugins" phx-disable-with={dgettext("admin", "Refreshing…")}>
             {dgettext("common", "Refresh")}
+          </.dm_btn>
+          <.dm_btn id="open-plugin-config" type="button" size="sm" variant="outline"
+            phx-click={JS.push("open_plugin_config") |> JS.push_focus()}>
+            {dgettext("admin", "Plugin Config")}
+          </.dm_btn>
+          <.dm_btn id="open-plugin-install" type="button" size="sm" variant="primary"
+            phx-click={JS.push("open_plugin_install") |> JS.push_focus()}>
+            {dgettext("admin", "Install")}
           </.dm_btn>
         </div>
 
@@ -777,7 +960,12 @@ defmodule Backplane.Admin.HostAgentsLive do
               </tr>
             </thead>
             <tbody class="divide-y divide-outline-variant">
-              <tr :for={row <- @plugin_rows}>
+              <tr :if={@plugin_rows == []} id="host-plugin-installations-empty">
+                <td colspan="5" class="px-3 py-4 text-center text-on-surface-variant">
+                  {dgettext("admin", "No Memory installations to display.")}
+                </td>
+              </tr>
+              <tr :for={row <- @plugin_rows} id={"installed-plugin-#{row["runtime"]}"}>
                 <td class="px-3 py-2 align-top font-medium">{row["name"]}</td>
                 <td class="px-3 py-2 align-top">{runtime_label(row["runtime"])}</td>
                 <td class="px-3 py-2 align-top">
@@ -793,23 +981,13 @@ defmodule Backplane.Admin.HostAgentsLive do
                   </div>
                 </td>
                 <td class="px-3 py-2 align-top">
-                  <div class="flex flex-wrap gap-2">
-                    <form id={"install-plugin-#{row["runtime"]}"} phx-submit="install_plugin">
-                      <input type="hidden" name="plugin[plugin]" value={row["plugin"]} />
-                      <input type="hidden" name="plugin[runtime]" value={row["runtime"]} />
-                      <input type="hidden" name="plugin[force]" value="true" />
-                      <.dm_btn type="submit" size="xs" variant="primary">
-                        {dgettext("admin", "Install")}
-                      </.dm_btn>
-                    </form>
-                    <form id={"remove-plugin-#{row["runtime"]}"} phx-submit="remove_plugin">
-                      <input type="hidden" name="plugin[plugin]" value={row["plugin"]} />
-                      <input type="hidden" name="plugin[runtime]" value={row["runtime"]} />
-                      <.dm_btn type="submit" size="xs" variant="outline">
-                        {dgettext("admin", "Remove")}
-                      </.dm_btn>
-                    </form>
-                  </div>
+                  <form id={"remove-plugin-#{row["runtime"]}"} phx-submit="remove_plugin">
+                    <input type="hidden" name="plugin[plugin]" value={row["plugin"]} />
+                    <input type="hidden" name="plugin[runtime]" value={row["runtime"]} />
+                    <.dm_btn type="submit" size="xs" variant="outline">
+                      {dgettext("admin", "Remove")}
+                    </.dm_btn>
+                  </form>
                 </td>
               </tr>
             </tbody>
@@ -817,21 +995,30 @@ defmodule Backplane.Admin.HostAgentsLive do
         </div>
       </.dm_card>
 
-      <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "Plugin Config")}</:title>
+    </div>
+    """
+  end
+
+  defp plugin_config_modal(assigns) do
+    ~H"""
+    <.dm_modal id="host-plugin-config-modal" size="lg" phx-hook="OpenAIServiceModal"
+      phx-remove={JS.dispatch("click", to: "#host-plugin-config-modal .dialog-close") |> JS.pop_focus()}
+      close_label={dgettext("common", "Close")}>
+      <:title>{dgettext("admin", "Plugin Config")}</:title>
+      <:body>
         <dl class="mb-4 grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
           <div>
             <dt class="font-medium">{dgettext("admin", "Local MCP Endpoint")}</dt>
-            <dd class="text-on-surface-variant break-all">{@plugin_endpoint}</dd>
+            <dd class="text-on-surface-variant break-all">{plugin_endpoint(@entry)}</dd>
           </div>
           <div>
             <dt class="font-medium">{dgettext("admin", "Tool Prefix")}</dt>
             <dd class="text-on-surface-variant">host_agent</dd>
           </div>
         </dl>
-        <pre class="overflow-x-auto rounded-md bg-surface-container-high p-4 text-xs"><code>{@plugin_example}</code></pre>
-      </.dm_card>
-    </div>
+        <pre class="whitespace-pre-wrap break-all rounded-md bg-surface-container-high p-4 text-xs"><code>{plugin_example(@entry)}</code></pre>
+      </:body>
+    </.dm_modal>
     """
   end
 
@@ -839,25 +1026,109 @@ defmodule Backplane.Admin.HostAgentsLive do
     assigns = assign(assigns, desired: desired_state(assigns.entry))
 
     ~H"""
-    <.dm_card variant="bordered">
+    <.dm_card id="host-config-desired-state" variant="bordered">
       <:title>{dgettext("admin", "Desired State")}</:title>
       <pre class="overflow-x-auto rounded-md bg-surface-container-high p-4 text-xs"><code>{json(@desired)}</code></pre>
     </.dm_card>
     """
   end
 
-  defp sync_tab(assigns) do
-    assigns = assign(assigns, desired: desired_state(assigns.entry))
+  defp status_tab(assigns) do
+    heartbeat = heartbeat_state(assigns.entry, assigns.now)
+
+    assigns =
+      assign(assigns,
+        heartbeat: heartbeat,
+        rtt: assigns.entry.runtime[:channel_rtt_ms],
+        plugins: assigns.entry.runtime[:plugins],
+        mcp: assigns.entry.runtime[:mcp],
+        inventory: assigns.entry.skill_inventory
+      )
 
     ~H"""
-    <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
+    <div class="grid grid-cols-1 gap-6 wrap-anywhere md:grid-cols-2">
+      <.dm_card id="host-connection-status" variant="bordered">
+        <:title>{dgettext("admin", "Host connection")}</:title>
+        <dl class="space-y-3 text-sm">
+          <div>
+            <dt class="font-medium">{dgettext("admin", "Heartbeat")}</dt>
+            <dd><.dm_badge variant={status_variant(@heartbeat)} size="sm">{status_label(@heartbeat)}</.dm_badge></dd>
+          </div>
+          <div>
+            <dt class="font-medium">{dgettext("admin", "Last heartbeat")}</dt>
+            <dd class="text-on-surface-variant">
+              <time :if={@entry.last_heartbeat_at} datetime={report_timestamp(@entry.last_heartbeat_at)}>
+                {relative_time(@entry.last_heartbeat_at, @now)} · {report_timestamp(@entry.last_heartbeat_at)}
+              </time>
+              <span :if={is_nil(@entry.last_heartbeat_at)}>{dgettext("admin", "Not reported")}</span>
+            </dd>
+          </div>
+          <div>
+            <dt class="font-medium">{dgettext("admin", "Last round-trip latency")}</dt>
+            <dd id="host-channel-rtt" class="text-on-surface-variant">
+              {if is_integer(@rtt) and @heartbeat in [:received, :delayed],
+                do: dgettext("admin", "%{milliseconds} ms", milliseconds: @rtt),
+                else: dgettext("admin", "Unavailable")}
+            </dd>
+          </div>
+        </dl>
+      </.dm_card>
+
+      <.dm_card id="host-plugin-status" variant="bordered">
+        <:title>{dgettext("admin", "Plugin")}</:title>
+        <.report_notice report={@plugins} stale={@heartbeat != :received} />
+        <p :if={@plugins == []} class="text-sm">{dgettext("admin", "No packaged plugins reported.")}</p>
+        <div :for={{plugin, rows} <- Enum.group_by(@plugins || [], & &1["plugin"])} class="space-y-2 text-sm">
+          <h3 class="font-semibold">{if plugin == "memory", do: "Backplane Memory", else: plugin}</h3>
+          <dl class="space-y-1">
+            <div :for={row <- rows} class="flex flex-wrap items-center justify-between gap-2">
+              <dt>{runtime_label(row["runtime"])}</dt>
+              <dd><.dm_badge variant={plugin_status_variant(row)} size="sm">{plugin_status_label(row)}</.dm_badge></dd>
+            </div>
+          </dl>
+        </div>
+      </.dm_card>
+
+      <.dm_card id="host-skills-status" variant="bordered">
+        <:title>{dgettext("navigation", "Skills")}</:title>
+        <.report_notice report={@inventory} stale={@entry.status != :online or @heartbeat == :delayed or stale_report?(@entry.skill_inventory_reported_at, @entry.connected_at)} />
+        <p :if={get_in(@inventory, ["truncated"])} class="text-sm text-warning">{dgettext("admin", "Counts are partial because the host inventory reached its reporting limit.")}</p>
+        <p :if={get_in(@inventory, ["directories"]) == []} class="text-sm">{dgettext("admin", "No skill directories reported.")}</p>
+        <dl :if={@inventory} class="space-y-3 text-sm">
+          <div :for={directory <- @inventory["directories"]}>
+            <dt class="font-mono text-xs">{directory["path"]}</dt>
+            <dd class="text-on-surface-variant">{skill_directory_status(directory)}</dd>
+          </div>
+        </dl>
+      </.dm_card>
+
+      <.dm_card id="host-mcp-status" variant="bordered">
+        <:title>{dgettext("admin", "MCP")}</:title>
+        <.report_notice report={@mcp} stale={@heartbeat != :received} />
+        <dl :if={@mcp} class="space-y-3 text-sm">
+          <div>
+            <dt class="font-medium">{dgettext("admin", "Native services")}</dt>
+            <dd class="text-on-surface-variant">{if @mcp["native"] == [], do: dgettext("common", "None"), else: Enum.join(@mcp["native"], ", ")}</dd>
+          </div>
+          <div>
+            <dt class="font-medium">{dgettext("admin", "Server connections")}</dt>
+            <dd :if={@mcp["servers"] == []} class="text-on-surface-variant">{dgettext("common", "None")}</dd>
+            <dd :for={server <- @mcp["servers"]} class="mt-1 flex flex-wrap items-center justify-between gap-2">
+              <span>{server["prefix"]}</span>
+              <.dm_badge variant={status_variant(server["status"])} size="sm">{status_label(server["status"])}</.dm_badge>
+            </dd>
+          </div>
+        </dl>
+        <p :if={get_in(@mcp, ["truncated"])} class="text-sm text-warning">{dgettext("admin", "The MCP report reached its reporting limit.")}</p>
+      </.dm_card>
+
       <div id="host-memory-health"><.memory_health entry={@entry} /></div>
       <.dm_card variant="bordered">
         <:title>{dgettext("admin", "Sync")}</:title>
         <dl class="space-y-3 text-sm">
           <div>
             <dt class="font-medium">{dgettext("admin", "Last Sync")}</dt>
-            <dd class="text-on-surface-variant">{relative_time(@entry.last_sync)}</dd>
+            <dd class="text-on-surface-variant">{relative_time(@entry.last_sync, @now)}</dd>
           </div>
           <div>
             <dt class="font-medium">{dgettext("admin", "Last Error")}</dt>
@@ -866,22 +1137,49 @@ defmodule Backplane.Admin.HostAgentsLive do
         </dl>
       </.dm_card>
 
-      <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "MCP")}</:title>
-        <dl class="space-y-3 text-sm">
-          <div>
-            <dt class="font-medium">{dgettext("admin", "Desired Servers")}</dt>
-            <dd class="text-on-surface-variant">{length(@desired.native_mcp_prefixes) + length(@desired.mcp_servers)}</dd>
-          </div>
-          <div>
-            <dt class="font-medium">{dgettext("admin", "Desired Skills")}</dt>
-            <dd class="text-on-surface-variant">{length(@desired.skills)}</dd>
-          </div>
-        </dl>
-      </.dm_card>
     </div>
     """
   end
+
+  defp report_notice(assigns) do
+    ~H"""
+    <p :if={is_nil(@report)} class="text-sm text-on-surface-variant">{dgettext("admin", "Not reported")}</p>
+    <p :if={not is_nil(@report) and @stale} class="mb-2 text-sm text-warning">{dgettext("admin", "Last known report")}</p>
+    """
+  end
+
+  defp heartbeat_state(%{status: :offline}, _now), do: :offline
+
+  defp heartbeat_state(entry, now) do
+    interval = get_in(entry.config, ["agent", "interval_ms"])
+
+    cond do
+      is_nil(entry.last_heartbeat_at) or
+          stale_report?(entry.last_heartbeat_at, entry.connected_at) ->
+        :awaiting_heartbeat
+
+      is_integer(interval) and interval > 0 and
+          DateTime.diff(now, entry.last_heartbeat_at, :millisecond) > 2 * interval ->
+        :delayed
+
+      true ->
+        :received
+    end
+  end
+
+  defp skill_directory_status(%{"status" => "available", "skills" => skills}) do
+    managed = Enum.count(skills, & &1["managed"])
+
+    dgettext("admin", "%{managed} managed · %{local} local",
+      managed: managed,
+      local: length(skills) - managed
+    )
+  end
+
+  defp skill_directory_status(%{"status" => "missing"}),
+    do: dgettext("admin", "Directory missing")
+
+  defp skill_directory_status(_), do: dgettext("admin", "Unavailable")
 
   @doc false
   attr(:entry, :map, required: true)
@@ -919,9 +1217,6 @@ defmodule Backplane.Admin.HostAgentsLive do
         <div><dt class="font-medium">{dgettext("admin", "Last sync: %{time}", time: memory_value(@memory["last_sync_at"]))}</dt></div>
         <div :if={is_binary(@last_error) and @last_error != ""}><dt class="font-medium">{dgettext("admin", "Last error")}</dt><dd class="break-all text-on-surface-variant">{@last_error}</dd></div>
       </dl>
-      <dl class="mt-3 text-sm">
-        <div><dt class="font-medium">{dgettext("admin", "Last heartbeat: %{time}", time: report_timestamp(@entry.last_heartbeat_at))}</dt></div>
-      </dl>
       <dl :if={@entry.config} class="mt-3 space-y-2 text-sm">
         <div :if={config_stale?(@entry)} class="text-warning">{dgettext("admin", "Last-known local settings; stale.")}</div>
         <div><dt class="font-medium">{dgettext("admin", "Local settings applied")}</dt><dd>{get_in(@entry.config, ["local_settings_applied_at"]) || dgettext("admin", "Unavailable")}</dd></div>
@@ -938,17 +1233,16 @@ defmodule Backplane.Admin.HostAgentsLive do
 
   defp config_stale?(entry) do
     entry.status != :online or
-      (match?(%DateTime{}, entry.connected_at) and
-         (is_nil(Map.get(entry, :config_reported_at)) or
-            DateTime.compare(entry.config_reported_at, entry.connected_at) == :lt))
+      stale_report?(Map.get(entry, :config_reported_at), entry.connected_at)
   end
 
-  defp report_stale?(entry) do
-    entry.status != :online or
-      (match?(%DateTime{}, entry.connected_at) and
-         (is_nil(entry.last_heartbeat_at) or
-            DateTime.compare(entry.last_heartbeat_at, entry.connected_at) == :lt))
-  end
+  defp stale_report?(reported_at, %DateTime{} = connected_at),
+    do: is_nil(reported_at) or DateTime.compare(reported_at, connected_at) == :lt
+
+  defp stale_report?(_reported_at, _connected_at), do: false
+
+  defp report_stale?(entry),
+    do: entry.status != :online or stale_report?(entry.last_heartbeat_at, entry.connected_at)
 
   defp danger_tab(assigns) do
     ~H"""
@@ -1143,18 +1437,11 @@ defmodule Backplane.Admin.HostAgentsLive do
 
   defp targets_summary(_entry), do: "0"
 
-  defp plugin_rows(statuses) when is_list(statuses) do
-    status_by_key =
-      Map.new(statuses, fn status ->
-        {{status["plugin"], status["runtime"]}, status}
-      end)
-
-    Enum.map(@memory_plugin_rows, fn row ->
-      Map.merge(row, Map.get(status_by_key, {row["plugin"], row["runtime"]}, %{}))
-    end)
+  defp memory_runtime_options do
+    for %{"plugin" => "memory", "runtimes" => runtimes} <- AgentPlugins.packaged_plugins(),
+        runtime <- runtimes,
+        do: {runtime, runtime_label(runtime)}
   end
-
-  defp plugin_rows(_statuses), do: @memory_plugin_rows
 
   defp merge_plugin_status(statuses, status) when is_map(status) do
     statuses
@@ -1271,6 +1558,9 @@ defmodule Backplane.Admin.HostAgentsLive do
 
   defp status_label(:online), do: dgettext("admin", "Online")
   defp status_label(:offline), do: dgettext("admin", "Offline")
+  defp status_label(:received), do: dgettext("admin", "Received")
+  defp status_label(:delayed), do: dgettext("admin", "Delayed")
+  defp status_label(:awaiting_heartbeat), do: dgettext("admin", "Awaiting heartbeat")
   defp status_label("online"), do: dgettext("admin", "Online")
   defp status_label("offline"), do: dgettext("admin", "Offline")
 
@@ -1281,18 +1571,23 @@ defmodule Backplane.Admin.HostAgentsLive do
   defp status_label(_status), do: dgettext("admin", "Unknown")
 
   defp status_variant(:online), do: "success"
+  defp status_variant(:received), do: "success"
+  defp status_variant(:delayed), do: "warning"
   defp status_variant(:offline), do: "neutral"
   defp status_variant("online"), do: "success"
   defp status_variant("connected"), do: "success"
+  defp status_variant("ready"), do: "success"
+  defp status_variant("unavailable"), do: "warning"
   defp status_variant("installed"), do: "success"
   defp status_variant("failed"), do: "error"
   defp status_variant("error"), do: "error"
   defp status_variant(_status), do: "info"
 
-  defp relative_time(nil), do: dgettext("admin", "Never")
+  defp relative_time(datetime, now \\ DateTime.utc_now())
+  defp relative_time(nil, _now), do: dgettext("admin", "Never")
 
-  defp relative_time(datetime) do
-    diff = DateTime.diff(DateTime.utc_now(), datetime, :second)
+  defp relative_time(datetime, now) do
+    diff = max(DateTime.diff(now, datetime, :second), 0)
 
     cond do
       diff < 60 -> dgettext("admin", "%{count}s ago", count: diff)

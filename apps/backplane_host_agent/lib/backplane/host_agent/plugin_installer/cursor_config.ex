@@ -20,11 +20,11 @@ defmodule Backplane.HostAgent.PluginInstaller.CursorConfig do
           | {:dangling_symlink, Path.t()}
           | {:file_error, term(), Path.t()}
 
-  @doc "Path of Cursor's hooks file under `home`."
-  def hooks_path(home), do: Path.join([home, ".cursor", "hooks.json"])
+  @doc "Path of Cursor's hooks file in the selected configuration directory."
+  def hooks_path(directory), do: Path.join(directory, "hooks.json")
 
-  @doc "Path of Cursor's MCP file under `home`."
-  def mcp_path(home), do: Path.join([home, ".cursor", "mcp.json"])
+  @doc "Path of Cursor's MCP file in the selected configuration directory."
+  def mcp_path(directory), do: Path.join(directory, "mcp.json")
 
   @doc "True when `hooks.json` carries at least one Backplane hook."
   def installed?(home) do

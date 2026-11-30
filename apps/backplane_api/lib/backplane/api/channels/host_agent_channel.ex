@@ -25,12 +25,14 @@ defmodule Backplane.Api.HostAgentChannel do
     with true <- socket.assigns.host.id == host_id,
          true <- active_token?(socket),
          metadata = Map.get(socket.assigns, :connection_metadata, %{}),
+         supported = match?(%{"config_file" => %{"protocol" => "config_file.v1"}}, payload),
          :ok <-
            AgentManage.register_connection(
              socket.assigns.host,
              socket.assigns.auth_token,
              self(),
              Map.merge(metadata, %{
+               config_file_supported: supported,
                skill_actions_supported: match?(%{"skill_actions" => true}, payload),
                skill_controls_supported: match?(%{"skill_controls" => true}, payload)
              })
@@ -53,8 +55,9 @@ defmodule Backplane.Api.HostAgentChannel do
         do: Map.delete(payload, "diagnostics"),
         else: payload
 
-    case AgentManage.update_runtime(socket.assigns.host.id, payload) do
+    case AgentManage.update_runtime(socket.assigns.host.id, payload, self()) do
       :ok -> {:reply, {:ok, %{"ok" => true}}, socket}
+      {:error, :not_connected} -> {:reply, {:error, %{"reason" => "not_connected"}}, socket}
       {:error, _reason} -> invalid_payload(socket)
     end
   end
@@ -173,17 +176,23 @@ defmodule Backplane.Api.HostAgentChannel do
     invalid_payload(socket)
   end
 
-  def handle_in("skill_action_result", %{"call_id" => id} = payload, socket)
-      when is_binary(id) and byte_size(id) == 36 do
+  def handle_in(event, %{"call_id" => id} = payload, socket)
+      when event in ["config_file_result", "skill_action_result"] and is_binary(id) and
+             byte_size(id) == 36 do
+    complete =
+      if event == "skill_action_result",
+        do: &AgentManage.complete_skill_action/3,
+        else: &AgentManage.complete_config_file/3
+
     host_id = socket.assigns.host.id
 
     if active_token?(socket) do
-      case AgentManage.complete_skill_action(host_id, id, payload) do
+      case complete.(host_id, id, payload) do
         :ok -> {:reply, {:ok, %{"ok" => true}}, socket}
         {:error, _} -> invalid_payload(socket)
       end
     else
-      AgentManage.complete_skill_action(host_id, id, %{"ok" => false, "error" => "unauthorized"})
+      complete.(host_id, id, %{"ok" => false, "error" => "unauthorized"})
       {:reply, {:error, %{"reason" => "unauthorized"}}, socket}
     end
   end
@@ -277,14 +286,14 @@ defmodule Backplane.Api.HostAgentChannel do
   end
 
   defp handle_memory_in("mcp_tools_list", payload, socket) when is_map(payload) do
-    host = Hosts.get_host(socket.assigns.host.id)
+    sources = socket.assigns.host.id |> Hosts.get_host() |> HostAgentProxy.allowed_sources()
     auth = host_memory_auth(socket.assigns.host, host_agent_scopes())
 
     tools =
       ToolRegistry.list_all()
       |> Enum.reject(&Backplane.Services.Diagnostics.tool?(&1.name))
       |> Enum.filter(fn tool ->
-        Clients.scope_matches?(auth.scopes, tool.name) or HostAgentProxy.allowed?(host, tool)
+        Clients.scope_matches?(auth.scopes, tool.name) or HostAgentProxy.allowed?(sources, tool)
       end)
       |> Enum.map(&tool_to_json/1)
 
@@ -365,9 +374,9 @@ defmodule Backplane.Api.HostAgentChannel do
   end
 
   defp reply_proxied_tool(name, args, auth, socket) do
-    host = Hosts.get_host(socket.assigns.host.id)
+    sources = socket.assigns.host.id |> Hosts.get_host() |> HostAgentProxy.allowed_sources()
 
-    if HostAgentProxy.allowed?(host, ToolRegistry.lookup(name)) do
+    if HostAgentProxy.allowed?(sources, ToolRegistry.lookup(name)) do
       auth = %{auth | scopes: [name]}
       context = %{auth: auth, scopes: auth.scopes, protocol_version: "2025-11-25", client: nil}
 
@@ -410,14 +419,22 @@ defmodule Backplane.Api.HostAgentChannel do
     {:noreply, socket}
   end
 
-  def handle_info({:agent_push, "skill_action_request", payload}, socket) do
+  def handle_info({:agent_push, event, payload}, socket)
+      when event in ["config_file_request", "skill_action_request"] do
+    {pending?, complete} =
+      if event == "skill_action_request" do
+        {&AgentManage.skill_action_pending?/2, &AgentManage.complete_skill_action/3}
+      else
+        {&AgentManage.config_file_pending?/2, &AgentManage.complete_config_file/3}
+      end
+
     host_id = socket.assigns.host.id
     call_id = payload["call_id"]
 
-    if active_token?(socket) and AgentManage.skill_action_pending?(host_id, call_id) do
-      push(socket, "skill_action_request", payload)
+    if active_token?(socket) and pending?.(host_id, call_id) do
+      push(socket, event, payload)
     else
-      AgentManage.complete_skill_action(host_id, call_id, %{
+      complete.(host_id, call_id, %{
         "ok" => false,
         "error" => "unauthorized"
       })

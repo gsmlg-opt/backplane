@@ -33,8 +33,8 @@ defmodule Backplane.Skills.AgentManage.Manager do
     GenServer.call(pid, :snapshot)
   end
 
-  def update_runtime(pid, runtime) do
-    GenServer.call(pid, {:update_runtime, runtime})
+  def update_runtime(pid, runtime, channel_pid) do
+    GenServer.call(pid, {:update_runtime, runtime, channel_pid})
   end
 
   def report_config(pid, config) do
@@ -55,22 +55,22 @@ defmodule Backplane.Skills.AgentManage.Manager do
     :exit, {:timeout, _} -> {:error, :timeout}
   end
 
-  def skill_action_request(pid, request, timeout) do
+  def host_request(pid, kind, request, timeout) do
     deadline = System.monotonic_time(:millisecond) + timeout
-    GenServer.call(pid, {:skill_action_request, request, deadline}, timeout + 1_000)
+    GenServer.call(pid, {:host_request, kind, request, deadline}, timeout + 1_000)
   catch
     :exit, {:timeout, _} -> {:error, :timeout}
     :exit, _ -> {:error, :not_connected}
   end
 
-  def skill_action_pending?(pid, call_id) do
-    GenServer.call(pid, {:skill_action_pending?, call_id})
+  def pending?(pid, kind, call_id) do
+    GenServer.call(pid, {:pending?, kind, call_id})
   catch
     :exit, _ -> false
   end
 
-  def complete_skill_action(pid, call_id, result) do
-    GenServer.call(pid, {:complete_skill_action, call_id, result})
+  def complete(pid, kind, call_id, result) do
+    GenServer.call(pid, {:complete, kind, call_id, result})
   catch
     :exit, _ -> {:error, :not_connected}
   end
@@ -105,6 +105,8 @@ defmodule Backplane.Skills.AgentManage.Manager do
        config_reported_at: nil,
        last_sync: nil,
        last_error: nil,
+       config_file_supported: false,
+       pending_config_calls: %{},
        pending_plugin_calls: %{}
      }}
   end
@@ -137,10 +139,16 @@ defmodule Backplane.Skills.AgentManage.Manager do
     {:reply, public_entry(state), state}
   end
 
-  def handle_call({:update_runtime, runtime}, _from, state) do
+  def handle_call({report, _payload, channel_pid}, _from, state)
+      when report in [:update_runtime, :report_skill_inventory] and is_pid(channel_pid) and
+             channel_pid != state.channel_pid do
+    {:reply, {:error, :not_connected}, state}
+  end
+
+  def handle_call({:update_runtime, runtime, _channel_pid}, _from, state) do
     stored_runtime =
       state.runtime
-      |> discard_omitted_capture(runtime)
+      |> discard_omitted_reports(runtime)
       |> Map.merge(runtime)
 
     state = %{
@@ -157,11 +165,6 @@ defmodule Backplane.Skills.AgentManage.Manager do
     state = %{state | config: config, config_reported_at: DateTime.utc_now()}
     broadcast_changed()
     {:reply, :ok, state}
-  end
-
-  def handle_call({:report_skill_inventory, _inventory, channel_pid}, _from, state)
-      when is_pid(channel_pid) and channel_pid != state.channel_pid do
-    {:reply, {:error, :not_connected}, state}
   end
 
   def handle_call({:report_skill_inventory, inventory, channel_pid}, _from, state) do
@@ -184,39 +187,24 @@ defmodule Backplane.Skills.AgentManage.Manager do
 
   def handle_call({:call_local_tool, tool_name, arguments, timeout}, from, state) do
     if state.status == :online and is_pid(state.channel_pid) do
-      call_id = Ecto.UUID.generate()
-      payload = %{"call_id" => call_id, "name" => tool_name, "arguments" => arguments}
-
-      case push_module().push(state.channel_pid, "plugin_call", payload) do
-        :ok ->
-          timer = Process.send_after(self(), {:plugin_call_timeout, call_id}, timeout)
-          pending = Map.put(state.pending_plugin_calls, call_id, {from, timer})
-          {:noreply, %{state | pending_plugin_calls: pending}}
-
-        {:error, reason} ->
-          {:reply, {:error, reason}, state}
-
-        other ->
-          {:reply, {:error, {:unexpected_push_reply, other}}, state}
-      end
+      start_call(
+        state,
+        :pending_plugin_calls,
+        "plugin_call",
+        %{"name" => tool_name, "arguments" => arguments},
+        from,
+        timeout
+      )
     else
       {:reply, {:error, :not_connected}, state}
     end
   end
 
   def handle_call({:complete_plugin_call, call_id, payload}, _from, state) do
-    case Map.pop(state.pending_plugin_calls, call_id) do
-      {{from, timer}, pending} ->
-        Process.cancel_timer(timer)
-        GenServer.reply(from, normalize_plugin_reply(payload))
-        {:reply, :ok, %{state | pending_plugin_calls: pending}}
-
-      {nil, _pending} ->
-        {:reply, {:error, :not_found}, state}
-    end
+    finish_call(state, :pending_plugin_calls, call_id, normalize_plugin_reply(payload))
   end
 
-  def handle_call({:skill_action_request, request, deadline}, from, state) do
+  def handle_call({:host_request, kind, request, deadline}, from, state) do
     timeout = deadline - System.monotonic_time(:millisecond)
 
     cond do
@@ -226,37 +214,37 @@ defmodule Backplane.Skills.AgentManage.Manager do
       state.status != :online ->
         {:reply, {:error, :not_connected}, state}
 
-      !Map.get(state, capability(request), false) ->
+      !Map.get(state, capability(kind, request), false) ->
         {:reply, {:error, :unsupported}, state}
 
-      skill_control?(request) and skill_control_pending?(state) ->
+      kind == :skill_action and skill_control?(request) and skill_control_pending?(state) ->
         {:reply, {:error, :busy}, state}
 
-      not admitted_skill_action?(state, request) ->
+      kind == :skill_action and not admitted_skill_action?(state, request) ->
         {:reply, {:error, :not_reported}, state}
 
       true ->
-        start_skill_call(state, request, from, timeout)
+        start_call(state, pending_field(kind), event(kind), request, from, timeout)
     end
   end
 
-  def handle_call({:skill_action_pending?, call_id}, {channel, _}, state) do
+  def handle_call({:pending?, kind, call_id}, {channel, _}, state) do
     pending? =
       state.channel_pid == channel and
-        Map.has_key?(Map.get(state, :pending_skill_calls, %{}), call_id)
+        Map.has_key?(Map.get(state, pending_field(kind), %{}), call_id)
 
     {:reply, pending?, state}
   end
 
   def handle_call(
-        {:complete_skill_action, call_id, result},
+        {:complete, kind, call_id, result},
         {channel, _},
         %{channel_pid: channel} = state
       ) do
-    finish_skill_call(state, call_id, result)
+    finish_call(state, pending_field(kind), call_id, result)
   end
 
-  def handle_call({:complete_skill_action, _call_id, _result}, _from, state) do
+  def handle_call({:complete, _kind, _call_id, _result}, _from, state) do
     {:reply, {:error, :not_connected}, state}
   end
 
@@ -277,25 +265,24 @@ defmodule Backplane.Skills.AgentManage.Manager do
   end
 
   def handle_info({:plugin_call_timeout, call_id}, state) do
-    case Map.pop(state.pending_plugin_calls, call_id) do
-      {{from, _timer}, pending} ->
-        GenServer.reply(from, {:error, :timeout})
-        {:noreply, %{state | pending_plugin_calls: pending}}
-
-      {nil, _pending} ->
-        {:noreply, state}
-    end
+    handle_info({:host_call_timeout, :pending_plugin_calls, call_id}, state)
   end
 
-  def handle_info({:skill_call_timeout, call_id}, state) do
-    {:reply, _, state} = finish_skill_call(state, call_id, {:error, :timeout})
+  def handle_info({:host_call_timeout, field, call_id}, state) do
+    {:reply, _, state} = finish_call(state, field, call_id, {:error, :timeout})
     {:noreply, state}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
 
-  defp capability(request),
+  defp capability(:skill_action, request),
     do: if(skill_control?(request), do: :skill_controls_supported, else: :skill_actions_supported)
+
+  defp capability(:config_file, _request), do: :config_file_supported
+  defp pending_field(:skill_action), do: :pending_skill_calls
+  defp pending_field(:config_file), do: :pending_config_calls
+  defp event(:skill_action), do: "skill_action_request"
+  defp event(:config_file), do: "config_file_request"
 
   defp skill_control?(%{"operation" => op}), do: op in ["refresh", "sync"]
 
@@ -318,21 +305,15 @@ defmodule Backplane.Skills.AgentManage.Manager do
   defp admitted_skill_action?(_state, %{"operation" => op} = request),
     do: skill_control?(request) or op in ["export_chunk", "export_close"]
 
-  defp start_skill_call(state, request, from, timeout) do
+  defp start_call(state, field, event, request, from, timeout) do
     call_id = Ecto.UUID.generate()
 
-    case push_module().push(
-           state.channel_pid,
-           "skill_action_request",
-           Map.put(request, "call_id", call_id)
-         ) do
+    case push_module().push(state.channel_pid, event, Map.put(request, "call_id", call_id)) do
       :ok ->
-        timer = Process.send_after(self(), {:skill_call_timeout, call_id}, timeout)
-
-        pending =
-          Map.put(Map.get(state, :pending_skill_calls, %{}), call_id, {{from, request}, timer})
-
-        {:noreply, Map.put(state, :pending_skill_calls, pending)}
+        timer = Process.send_after(self(), {:host_call_timeout, field, call_id}, timeout)
+        recipient = if field == :pending_skill_calls, do: {from, request}, else: from
+        pending = Map.put(Map.get(state, field, %{}), call_id, {recipient, timer})
+        {:noreply, Map.put(state, field, pending)}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
@@ -342,12 +323,12 @@ defmodule Backplane.Skills.AgentManage.Manager do
     end
   end
 
-  defp finish_skill_call(state, call_id, reply) do
-    case Map.pop(Map.get(state, :pending_skill_calls, %{}), call_id) do
-      {{{from, request}, timer}, pending} ->
+  defp finish_call(state, field, call_id, reply) do
+    case Map.pop(Map.get(state, field, %{}), call_id) do
+      {{recipient, timer}, pending} ->
         Process.cancel_timer(timer)
-        state = Map.put(state, :pending_skill_calls, pending)
-        {reply, state} = skill_reply(request, reply, state)
+        state = Map.put(state, field, pending)
+        {from, reply, state} = prepare_reply(field, recipient, reply, state)
         GenServer.reply(from, reply)
         {:reply, :ok, state}
 
@@ -356,9 +337,18 @@ defmodule Backplane.Skills.AgentManage.Manager do
     end
   end
 
-  @skill_errors ~w(unauthorized not_reported stale_skill unsafe_path delete_failed export_failed transfer_busy invalid_transfer invalid_offset invalid_request too_large unavailable refresh_failed sync_failed busy)a
+  defp prepare_reply(:pending_skill_calls, {from, request}, payload, state)
+       when is_map(payload) do
+    {reply, state} = skill_reply(request, payload, state)
+    {from, reply, state}
+  end
 
-  defp skill_reply(_request, {:error, _} = error, state), do: {error, state}
+  defp prepare_reply(:pending_skill_calls, {from, _request}, error, state),
+    do: {from, error, state}
+
+  defp prepare_reply(_field, from, reply, state), do: {from, reply, state}
+
+  @skill_errors ~w(unauthorized not_reported stale_skill unsafe_path delete_failed export_failed transfer_busy invalid_transfer invalid_offset invalid_request too_large unavailable refresh_failed sync_failed busy)a
 
   defp skill_reply(_, %{"ok" => false, "error" => code}, state) do
     error = Enum.find(@skill_errors, :invalid_response, &(Atom.to_string(&1) == code))
@@ -459,6 +449,7 @@ defmodule Backplane.Skills.AgentManage.Manager do
 
     state =
       Map.merge(state, %{
+        config_file_supported: metadata[:config_file_supported] == true,
         skill_actions_supported: metadata[:skill_actions_supported] == true,
         skill_controls_supported: metadata[:skill_controls_supported] == true
       })
@@ -476,10 +467,9 @@ defmodule Backplane.Skills.AgentManage.Manager do
     }
   end
 
-  defp discard_omitted_capture(stored_runtime, incoming_runtime) do
-    Enum.reduce([:capture, :memory, :diagnostics], stored_runtime, fn key, runtime ->
-      if Map.has_key?(incoming_runtime, key), do: runtime, else: Map.delete(runtime, key)
-    end)
+  defp discard_omitted_reports(stored_runtime, incoming_runtime) do
+    reports = [:capture, :memory, :diagnostics, :channel_rtt_ms, :plugins, :mcp]
+    Map.drop(stored_runtime, reports -- Map.keys(incoming_runtime))
   end
 
   defp mark_capture_disconnected(%{capture: capture} = runtime) when is_map(capture) do
@@ -510,11 +500,13 @@ defmodule Backplane.Skills.AgentManage.Manager do
     end
 
     state
-    |> reply_pending_plugin_calls({:error, :not_connected})
-    |> reply_pending_skill_calls()
+    |> reply_pending_calls(:pending_plugin_calls)
+    |> reply_pending_calls(:pending_config_calls)
+    |> reply_pending_calls(:pending_skill_calls)
     |> Map.put(:skill_actions_supported, false)
     |> Map.put(:skill_controls_supported, false)
     |> Map.put(:skill_inventory_current, false)
+    |> Map.put(:config_file_supported, false)
     |> then(fn state ->
       %{
         state
@@ -522,7 +514,7 @@ defmodule Backplane.Skills.AgentManage.Manager do
           channel_pid: nil,
           monitor_ref: nil,
           status: :offline,
-          pending_plugin_calls: %{}
+          runtime: Map.delete(state.runtime, :channel_rtt_ms)
       }
     end)
   end
@@ -531,6 +523,7 @@ defmodule Backplane.Skills.AgentManage.Manager do
     %{
       host: state.host,
       status: state.status,
+      config_file_supported: Map.get(state, :config_file_supported, false),
       skill_actions_supported: Map.get(state, :skill_actions_supported, false),
       skill_controls_supported: Map.get(state, :skill_controls_supported, false),
       auth_token_id: state.auth_token_id,
@@ -593,18 +586,9 @@ defmodule Backplane.Skills.AgentManage.Manager do
   defp normalize_plugin_reply(%{ok: false, error: error}), do: {:error, error}
   defp normalize_plugin_reply(payload), do: {:error, {:unexpected_reply, payload}}
 
-  defp reply_pending_plugin_calls(state, reply) do
-    Enum.each(state.pending_plugin_calls, fn {_call_id, {from, timer}} ->
-      Process.cancel_timer(timer)
-      GenServer.reply(from, reply)
-    end)
-
-    state
-  end
-
-  defp reply_pending_skill_calls(state) do
-    Enum.reduce(Map.keys(Map.get(state, :pending_skill_calls, %{})), state, fn call_id, acc ->
-      {:reply, :ok, acc} = finish_skill_call(acc, call_id, {:error, :not_connected})
+  defp reply_pending_calls(state, field) do
+    Enum.reduce(Map.keys(Map.get(state, field, %{})), state, fn call_id, acc ->
+      {:reply, :ok, acc} = finish_call(acc, field, call_id, {:error, :not_connected})
       acc
     end)
   end

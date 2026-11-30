@@ -5,7 +5,7 @@ defmodule Backplane.HostAgent.Reporter do
 
   alias Backplane.HostAgent.Memory.{CaptureUploader, Local, Spool, Store}
   alias Backplane.HostAgent.Diagnostics.Health, as: DiagnosticsHealth
-  alias Backplane.HostAgent.Telemetry
+  alias Backplane.HostAgent.{ConfiguredMCP, PluginInstaller, Telemetry}
 
   @doc "Builds the host-agent heartbeat payload."
   def heartbeat(config) do
@@ -17,8 +17,11 @@ defmodule Backplane.HostAgent.Reporter do
       "capture" => capture_status(config),
       "memory" => memory_status(field(config, :memory)),
       "diagnostics" => DiagnosticsHealth.summary(field(config, :diagnostics)),
+      "plugins" => PluginInstaller.installation_report(),
+      "mcp" => ConfiguredMCP.status_report(),
       "targets" => Enum.map(Map.get(config, :targets, []), &stringify_keys/1)
     }
+    |> compact()
   end
 
   @doc "Builds the host-agent config report payload."

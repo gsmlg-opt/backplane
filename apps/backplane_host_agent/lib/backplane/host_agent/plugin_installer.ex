@@ -102,7 +102,7 @@ defmodule Backplane.HostAgent.PluginInstaller do
     }
   }
 
-  alias Backplane.HostAgent.PluginInstaller.CursorConfig
+  alias Backplane.HostAgent.PluginInstaller.{CursorConfig, Directories}
 
   @hook_client_name "backplane-memory-hook"
   @default_host_agent_url "http://127.0.0.1:4222"
@@ -117,6 +117,22 @@ defmodule Backplane.HostAgent.PluginInstaller do
     end
   end
 
+  @doc "Browses directories under the Host Agent user's home."
+  def browse_directories(directory), do: Directories.browse(directory, home_dir(%{}))
+
+  @doc "Installs the packaged plugin into the selected host directory."
+  def install_in_directory(plugin, runtime, directory, opts \\ %{}) do
+    with {:ok, plugin, plugin_meta} <- plugin_meta(plugin),
+         {:ok, runtime, runtime_meta} <- runtime_meta(plugin, plugin_meta, runtime),
+         {:ok, directory} <- Directories.resolve(directory, home_dir(opts)),
+         target = Path.join(directory, target_name(plugin_meta, runtime_meta)),
+         :ok <- check_custom_target(runtime_meta, target),
+         {:ok, status} <- install(plugin, runtime, Map.put(opts, :custom_target, target)),
+         :ok <- record_target(runtime_meta, target, opts) do
+      {:ok, status}
+    end
+  end
+
   @doc "Returns install status for every supported plugin/runtime pair."
   def list(opts \\ %{}) when is_map(opts) do
     for plugin <- plugins_for_list(opts),
@@ -124,6 +140,22 @@ defmodule Backplane.HostAgent.PluginInstaller do
       {:ok, status} = status(plugin, runtime, opts)
       status
     end
+  end
+
+  @doc "Returns only the packaged plugin identity and verified install flags for the heartbeat."
+  def installation_report(opts \\ %{}) do
+    for plugin <- plugins(), runtime <- runtimes(plugin) do
+      Map.merge(%{"plugin" => plugin, "runtime" => runtime}, install_flags(plugin, runtime, opts))
+    end
+  end
+
+  defp install_flags(plugin, runtime, opts) do
+    case status(plugin, runtime, opts) do
+      {:ok, row} -> Map.take(row, ["installed", "valid"])
+      {:error, _reason} -> %{}
+    end
+  rescue
+    _error -> %{}
   end
 
   @doc "Returns install status for one plugin/runtime pair."
@@ -144,6 +176,7 @@ defmodule Backplane.HostAgent.PluginInstaller do
          {:ok, source_path} <- source_dir(runtime, plugin_meta, opts),
          :ok <- validate_source(source_path, runtime_meta),
          {:ok, target_path} <- target_path(plugin_meta, runtime_meta, opts),
+         :ok <- check_recorded_contents(runtime_meta, target_path, opts),
          :ok <-
            install_files(
              plugin_meta,
@@ -165,8 +198,10 @@ defmodule Backplane.HostAgent.PluginInstaller do
     with {:ok, plugin, plugin_meta} <- plugin_meta(plugin),
          {:ok, runtime, runtime_meta} <- runtime_meta(plugin, plugin_meta, runtime),
          {:ok, target_path} <- target_path(plugin_meta, runtime_meta, opts),
+         :ok <- check_recorded_contents(runtime_meta, target_path, opts),
          :ok <- remove_runtime(runtime_meta, target_path, opts),
-         :ok <- cleanup_hook_client(plugin_meta, runtime, runtime_meta, opts),
+         :ok <- forget_target(runtime_meta, target_path, opts),
+         :ok <- cleanup_hook_client(plugin_meta, runtime_meta, opts),
          {:ok, source_path} <- source_dir(runtime, plugin_meta, opts) do
       {:ok,
        plugin
@@ -279,20 +314,107 @@ defmodule Backplane.HostAgent.PluginInstaller do
     home_dir = home_dir(opts)
 
     path =
-      case {runtime_meta, opt(opts, :target_path)} do
-        {%{mode: mode}, _path} when mode in [:marketplace, :cursor_config] ->
-          Path.join([default_base(runtime_meta, home_dir, opts) | runtime_meta.target_parts])
-
-        {_meta, path} when is_binary(path) and path != "" ->
-          Path.expand(path, home_dir)
-
-        _other ->
-          Path.join([default_base(runtime_meta, home_dir, opts) | runtime_meta.target_parts])
-      end
+      Map.get(opts, :custom_target) || explicit_target(runtime_meta, home_dir, opts) ||
+        recorded_target(runtime_meta, opts) ||
+        Path.join([default_base(runtime_meta, home_dir, opts) | runtime_meta.target_parts])
 
     with :ok <- validate_target_path(path, home_dir, target_name(plugin_meta, runtime_meta)) do
       {:ok, path}
     end
+  end
+
+  defp explicit_target(%{mode: mode}, _home, _opts) when mode in [:marketplace, :cursor_config],
+    do: nil
+
+  defp explicit_target(_meta, home, opts) do
+    case opt(opts, :target_path) do
+      path when is_binary(path) and path != "" -> Path.expand(path, home)
+      _other -> nil
+    end
+  end
+
+  defp check_custom_target(%{mode: :cursor_config}, target) do
+    Enum.reduce_while([target, Path.join(Path.dirname(target), "mcp.json")], :ok, fn path, :ok ->
+      case File.lstat(path) do
+        {:ok, %{type: :regular}} -> {:cont, :ok}
+        {:error, :enoent} -> {:cont, :ok}
+        _other -> {:halt, {:error, :invalid_install_directory}}
+      end
+    end)
+  end
+
+  defp check_custom_target(_meta, target) do
+    case File.lstat(target) do
+      {:ok, %{type: :directory}} -> :ok
+      {:error, :enoent} -> :ok
+      _other -> {:error, :invalid_install_directory}
+    end
+  end
+
+  defp check_recorded_contents(%{mode: _mode}, _target, _opts), do: :ok
+
+  defp check_recorded_contents(meta, target, opts) do
+    if custom_target?(meta, target, opts) and File.dir?(target) and
+         not managed_custom_target?(meta, target) and not installed_valid?(target, meta),
+       do: {:error, :unexpected_target_contents},
+       else: :ok
+  end
+
+  defp custom_target?(meta, target, opts),
+    do: Map.get(opts, :custom_target) == target or recorded_target(meta, opts) == target
+
+  defp managed_custom_target?(meta, target),
+    do: File.read(Path.join(target, ".backplane-install")) == {:ok, custom_marker(meta)}
+
+  defp custom_marker(meta), do: Enum.join(meta.target_parts, "/")
+
+  defp recorded_target(meta, opts), do: List.first(recorded_targets(meta, opts))
+
+  defp recorded_targets(meta, opts) do
+    case File.read(target_record(meta, opts)) do
+      {:ok, contents} ->
+        Enum.filter(String.split(contents, "\n", trim: true), fn target ->
+          match?({:ok, _}, Directories.resolve(Path.dirname(target), home_dir(opts))) and
+            check_custom_target(meta, target) == :ok
+        end)
+
+      {:error, _reason} ->
+        []
+    end
+  end
+
+  defp record_target(meta, target, opts) do
+    write_targets(meta, [target | List.delete(recorded_targets(meta, opts), target)], opts)
+  end
+
+  defp write_targets(meta, [], opts), do: File.rm(target_record(meta, opts))
+
+  defp write_targets(meta, targets, opts) do
+    record = target_record(meta, opts)
+    tmp = record <> ".#{System.unique_integer([:positive])}"
+
+    with :ok <- File.mkdir_p(Path.dirname(record)),
+         :ok <- File.write(tmp, Enum.join(targets, "\n"), [:exclusive]),
+         :ok <- File.rename(tmp, record) do
+      :ok
+    else
+      error ->
+        _ = File.rm(tmp)
+        error
+    end
+  end
+
+  defp forget_target(meta, target, opts) do
+    targets = recorded_targets(meta, opts)
+    if target in targets, do: write_targets(meta, List.delete(targets, target), opts), else: :ok
+  end
+
+  defp target_record(meta, opts) do
+    Path.join([
+      data_dir(opts, home_dir(opts)),
+      "plugins",
+      ".#{Enum.join(meta.target_parts, "-")}.target"
+    ])
   end
 
   defp default_base(%{mode: :marketplace}, home_dir, opts), do: data_dir(opts, home_dir)
@@ -361,7 +483,7 @@ defmodule Backplane.HostAgent.PluginInstaller do
     end
   end
 
-  defp install_files(_plugin_meta, %{mode: :cursor_config}, source, _target, _force?, opts) do
+  defp install_files(_plugin_meta, %{mode: :cursor_config}, source, target, _force?, opts) do
     home = home_dir(opts)
     data = data_dir(opts, home)
     client = Path.join([data, "bin", @hook_client_name])
@@ -374,20 +496,22 @@ defmodule Backplane.HostAgent.PluginInstaller do
          },
          {:ok, hooks} <- render_template(source, "hooks.json", substitutions),
          {:ok, mcp} <- render_template(source, "mcp.json", substitutions),
-         :ok <- CursorConfig.install(home, hooks, mcp) do
+         :ok <- CursorConfig.install(Path.dirname(target), hooks, mcp) do
       install_hook_client(source, client, url)
     end
   end
 
-  defp install_files(plugin_meta, runtime_meta, source, target, force?, _opts),
-    do:
-      replace_dir(
-        plugin_meta.name,
-        source,
-        target,
-        force?,
-        &copy_shared_files(&1, source, runtime_meta)
-      )
+  defp install_files(plugin_meta, runtime_meta, source, target, force?, opts) do
+    custom? = custom_target?(runtime_meta, target, opts)
+
+    replace_dir(plugin_meta.name, source, target, force?, fn staging ->
+      with :ok <- copy_shared_files(staging, source, runtime_meta) do
+        if custom?,
+          do: File.write(Path.join(staging, ".backplane-install"), custom_marker(runtime_meta)),
+          else: :ok
+      end
+    end)
+  end
 
   # Never replace or remove a directory that is not our marketplace.
   defp ensure_marketplace_target(%{marketplace_file: file}, target) do
@@ -403,8 +527,8 @@ defmodule Backplane.HostAgent.PluginInstaller do
     end
   end
 
-  defp remove_runtime(%{mode: :cursor_config}, _target, opts),
-    do: CursorConfig.remove(home_dir(opts))
+  defp remove_runtime(%{mode: :cursor_config}, target, _opts),
+    do: CursorConfig.remove(Path.dirname(target))
 
   defp remove_runtime(%{mode: :marketplace} = meta, target, _opts) do
     with :ok <- ensure_marketplace_target(meta, target), do: remove_existing(target)
@@ -476,18 +600,19 @@ defmodule Backplane.HostAgent.PluginInstaller do
   end
 
   # Removes the shared hook client once no other hook-client runtime is installed.
-  defp cleanup_hook_client(plugin_meta, runtime, %{uses_hook_client: true}, opts) do
+  defp cleanup_hook_client(plugin_meta, %{uses_hook_client: true}, opts) do
     home = home_dir(opts)
-    others = Map.delete(hook_client_runtimes(plugin_meta, opts), runtime)
 
-    if Enum.any?(others, fn {_name, meta} -> runtime_installed?(plugin_meta, meta, opts) end) do
+    if Enum.any?(hook_client_runtimes(plugin_meta, opts), fn {_name, meta} ->
+         runtime_installed?(plugin_meta, meta, opts)
+       end) do
       :ok
     else
       remove_existing(Path.join([data_dir(opts, home), "bin", @hook_client_name]))
     end
   end
 
-  defp cleanup_hook_client(_plugin_meta, _runtime, _runtime_meta, _opts), do: :ok
+  defp cleanup_hook_client(_plugin_meta, _runtime_meta, _opts), do: :ok
 
   defp hook_client_runtimes(plugin_meta, opts) do
     plugin_meta.runtimes
@@ -508,7 +633,7 @@ defmodule Backplane.HostAgent.PluginInstaller do
     opts = opts |> Map.delete(:target_path) |> Map.delete("target_path")
 
     case target_path(plugin_meta, runtime_meta, opts) do
-      {:ok, _path} when mode == :cursor_config -> CursorConfig.installed?(home_dir(opts))
+      {:ok, path} when mode == :cursor_config -> CursorConfig.installed?(Path.dirname(path))
       {:ok, path} -> File.dir?(path)
       _error -> false
     end
@@ -591,9 +716,9 @@ defmodule Backplane.HostAgent.PluginInstaller do
     }
   end
 
-  defp install_state(%{mode: :cursor_config}, _target_path, opts) do
-    home = home_dir(opts)
-    {CursorConfig.installed?(home), CursorConfig.valid?(home)}
+  defp install_state(%{mode: :cursor_config}, target_path, _opts) do
+    directory = Path.dirname(target_path)
+    {CursorConfig.installed?(directory), CursorConfig.valid?(directory)}
   end
 
   defp install_state(runtime_meta, target_path, _opts),
@@ -608,12 +733,16 @@ defmodule Backplane.HostAgent.PluginInstaller do
         Map.put(
           status,
           "next_steps",
-          Enum.map(steps, &String.replace(&1, "{target}", target_path))
+          Enum.map(steps, &String.replace(&1, "{target}", shell_path(target_path)))
         )
 
       :error ->
         status
     end
+  end
+
+  defp shell_path(path) do
+    if Regex.match?(~r/[^a-zA-Z0-9_\/.\-]/, path), do: shell_quote(path), else: path
   end
 
   defp installed_valid?(target_path, %{required_files: required_files} = runtime_meta) do

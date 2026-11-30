@@ -16,7 +16,7 @@ defmodule Backplane.Skills.Host do
   schema "skill_hosts" do
     field(:name, :string)
     field(:mcp_selection, {:array, :string})
-    field(:mcp_proxy_selection, {:array, :string}, default: [])
+    field(:mcp_proxy_disabled, {:array, :string}, default: [])
     field(:skill_selection, :map, default: %{})
 
     has_many(:agent_tokens, HostAgentToken)
@@ -35,8 +35,8 @@ defmodule Backplane.Skills.Host do
   @spec changeset(t() | Ecto.Changeset.t(), map()) :: Ecto.Changeset.t()
   def changeset(host, attrs) do
     host
-    |> cast(attrs, @required_fields ++ [:mcp_selection, :mcp_proxy_selection])
-    |> validate_required(@required_fields ++ [:mcp_proxy_selection])
+    |> cast(attrs, @required_fields ++ [:mcp_selection, :mcp_proxy_disabled])
+    |> validate_required(@required_fields ++ [:mcp_proxy_disabled])
     |> unique_constraint(:name)
   end
 end

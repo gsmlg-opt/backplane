@@ -12,10 +12,10 @@ defmodule Backplane.HostAgent.Services do
     Backplane.HostAgent.Services.CDP
   ]
 
-  def services do
+  def services(prefixes \\ ConfiguredMCP.native_prefixes()) do
     services = Application.get_env(:backplane_host_agent, :local_services, @default_services)
 
-    case ConfiguredMCP.native_prefixes() do
+    case prefixes do
       nil -> services
       prefixes -> Enum.filter(services, &(&1 not in @default_services or &1.prefix() in prefixes))
     end

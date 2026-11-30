@@ -20,6 +20,7 @@ defmodule Backplane.HostAgent.Channel do
     opts = [
       url: Map.fetch!(config, :socket_url),
       headers: headers,
+      config_file_source: config_file_source(config),
       # Worker owns reconnect and refreshes all consumers after a fresh join.
       reconnect?: false,
       reconnect_interval: min(Map.get(config, :interval_ms, 60_000), 60_000),
@@ -80,8 +81,21 @@ defmodule Backplane.HostAgent.Channel do
         "skill_controls" => true
       })
 
+    payload =
+      case config_file_source(config) do
+        %{host_id: ^host_id} -> Map.put(payload, "config_file", %{"protocol" => "config_file.v1"})
+        _ -> payload
+      end
+
     channel_join_module.join(socket, "host_agent:#{host_id}", payload)
   end
+
+  # This is socket-local state. Only the capability is advertised to the hub.
+  defp config_file_source(%{source_path: path, host_id: id, hub_url: url})
+       when is_binary(path) and is_binary(id) and is_binary(url),
+       do: %{path: path, host_id: id, hub_url: url}
+
+  defp config_file_source(_config), do: nil
 
   defp join_payload(%{memory: %{enabled: false}}), do: %{}
 

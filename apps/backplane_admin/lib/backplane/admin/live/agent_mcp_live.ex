@@ -1,17 +1,20 @@
 defmodule Backplane.Admin.AgentMcpLive do
   @moduledoc """
-  Manages hosted MCP servers and per-host access to proxied Backplane MCP servers.
+  Manages hosted MCP servers and global forwarding of Backplane MCP servers.
   """
   use Backplane.Admin, :live_view
 
   alias Backplane.MCP.HostAgentProxy
-  alias Backplane.Skills.{AgentManage, AgentMcpServer, AgentMcpServers, Host, Hosts}
+  alias Backplane.Settings
+  alias Backplane.Skills.{AgentMcpServer, AgentMcpServers, Hosts}
+
+  @proxy_setting HostAgentProxy.setting_key()
 
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket) do
-      AgentManage.subscribe()
       AgentMcpServers.subscribe()
+      Settings.subscribe()
     end
 
     {:ok,
@@ -19,10 +22,9 @@ defmodule Backplane.Admin.AgentMcpLive do
        current_path: "/mcp/agent",
        builtins: [],
        mcp_servers: [],
-       connections: [],
        hosts: [],
-       proxy_host: nil,
        proxied_servers: [],
+       proxied_selection: MapSet.new(),
        editing: nil,
        form: nil
      )}
@@ -47,17 +49,10 @@ defmodule Backplane.Admin.AgentMcpLive do
     |> load_all()
   end
 
-  defp apply_action(socket, :proxied, params) do
-    hosts = Hosts.list_hosts()
-    host = Enum.find(hosts, List.first(hosts), &(&1.id == params["host"]))
-
-    assign(socket,
-      editing: nil,
-      form: nil,
-      hosts: hosts,
-      proxy_host: host,
-      proxied_servers: HostAgentProxy.catalog()
-    )
+  defp apply_action(socket, :proxied, _params) do
+    socket
+    |> assign(editing: nil, form: nil, proxied_selection: MapSet.new())
+    |> load_proxied()
   end
 
   defp apply_action(socket, :edit, %{"id" => id}) do
@@ -79,14 +74,19 @@ defmodule Backplane.Admin.AgentMcpLive do
   # ── PubSub ──────────────────────────────────────────────────────────────────
 
   @impl true
-  def handle_info(:agents_changed, socket) do
-    {:noreply, assign(socket, connections: load_connections())}
-  end
-
   def handle_info(:agent_mcp_servers_changed, socket) do
     {:noreply,
      assign(socket, builtins: AgentMcpServers.builtins(), mcp_servers: load_mcp_servers())}
   end
+
+  def handle_info(
+        {:setting_changed, @proxy_setting, _},
+        %{assigns: %{live_action: :proxied}} = socket
+      ) do
+    {:noreply, load_proxied(socket)}
+  end
+
+  def handle_info({:setting_changed, _key, _value}, socket), do: {:noreply, socket}
 
   # ── Events ──────────────────────────────────────────────────────────────────
 
@@ -95,23 +95,49 @@ defmodule Backplane.Admin.AgentMcpLive do
     {:noreply, push_patch(socket, to: ~p"/mcp/agent")}
   end
 
-  def handle_event("select_proxy_host", %{"host" => %{"id" => id}}, socket) do
-    {:noreply, push_patch(socket, to: ~p"/mcp/agent/proxied?#{%{host: id}}")}
+  def handle_event("select_all_proxied", _params, %{assigns: %{live_action: :proxied}} = socket) do
+    ids = MapSet.new(socket.assigns.proxied_servers, & &1.id)
+    selected = if socket.assigns.proxied_selection == ids, do: MapSet.new(), else: ids
+    {:noreply, assign(socket, proxied_selection: selected)}
   end
 
   def handle_event(
-        "save_proxied_mcp",
-        %{"proxied" => params},
-        %{assigns: %{live_action: :proxied, proxy_host: %Host{} = host}} = socket
+        "select_proxied",
+        %{"id" => id},
+        %{assigns: %{live_action: :proxied, proxied_selection: selected}} = socket
       ) do
-    case HostAgentProxy.configure(host, Map.get(params, "selection", [])) do
-      {:ok, updated} ->
-        Backplane.Admin.Audit.record("host_agent.mcp_proxy.update", "host_agent", updated.id)
+    selected =
+      cond do
+        MapSet.member?(selected, id) -> MapSet.delete(selected, id)
+        Enum.any?(socket.assigns.proxied_servers, &(&1.id == id)) -> MapSet.put(selected, id)
+        true -> selected
+      end
+
+    {:noreply, assign(socket, proxied_selection: selected)}
+  end
+
+  def handle_event(
+        "update_proxied_mcp",
+        %{"proxied" => %{"operation" => operation} = params},
+        %{assigns: %{live_action: :proxied}} = socket
+      )
+      when operation in ["enable", "disable"] do
+    ids = Map.get(params, "selection", [])
+
+    case HostAgentProxy.set_enabled(ids, operation == "enable") do
+      :ok ->
+        Enum.each(ids, fn id ->
+          Backplane.Admin.Audit.record("host_agent.mcp_proxy.#{operation}", "mcp_source", id)
+        end)
 
         {:noreply,
          socket
-         |> assign(proxy_host: updated, proxied_servers: HostAgentProxy.catalog())
-         |> put_flash(:info, dgettext("admin", "Proxied MCP selection saved"))}
+         |> load_proxied()
+         |> put_flash(:info, dgettext("admin", "Proxied MCPs updated"))}
+
+      {:error, _reason} when ids == [] ->
+        {:noreply,
+         put_flash(socket, :error, dgettext("admin", "Select at least one MCP server."))}
 
       {:error, _reason} ->
         {:noreply,
@@ -225,7 +251,6 @@ defmodule Backplane.Admin.AgentMcpLive do
     assign(socket,
       builtins: AgentMcpServers.builtins(),
       mcp_servers: load_mcp_servers(),
-      connections: load_connections(),
       hosts: load_hosts()
     )
   end
@@ -234,12 +259,14 @@ defmodule Backplane.Admin.AgentMcpLive do
     safe_call(fn -> AgentMcpServers.list() end, [])
   end
 
-  defp load_connections do
-    safe_call(fn -> AgentManage.list_connected() end, [])
-  end
-
   defp load_hosts do
     safe_call(fn -> Hosts.list_hosts() end, [])
+  end
+
+  defp load_proxied(socket) do
+    servers = HostAgentProxy.catalog()
+    selected = MapSet.intersection(socket.assigns.proxied_selection, MapSet.new(servers, & &1.id))
+    assign(socket, proxied_servers: servers, proxied_selection: selected)
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────
@@ -342,49 +369,6 @@ defmodule Backplane.Admin.AgentMcpLive do
       Enum.map(hosts, fn h -> {h.id, h.name} end)
   end
 
-  defp agent_version(%{runtime: %{agent_version: version}}) when is_binary(version), do: version
-  defp agent_version(_), do: "—"
-
-  defp agent_status(%{runtime: %{status: status}}) when is_binary(status), do: status
-  defp agent_status(_), do: "connected"
-
-  defp status_variant("online"), do: "success"
-  defp status_variant("connected"), do: "success"
-  defp status_variant("installed"), do: "success"
-  defp status_variant("failed"), do: "error"
-  defp status_variant("error"), do: "error"
-  defp status_variant(_), do: "info"
-
-  defp targets_list(%{runtime: %{targets: targets}}) when is_list(targets), do: targets
-  defp targets_list(%{config: %{"targets" => targets}}) when is_list(targets), do: targets
-  defp targets_list(_), do: []
-
-  defp target_name(%{"name" => name}), do: name
-  defp target_name(%{name: name}), do: name
-  defp target_name(name) when is_binary(name), do: name
-  defp target_name(_), do: dgettext("admin", "unnamed")
-
-  defp target_runtime(%{"runtime" => runtime}), do: runtime
-  defp target_runtime(%{runtime: runtime}) when is_binary(runtime), do: runtime
-  defp target_runtime(_), do: nil
-
-  defp target_enabled?(%{"enabled" => enabled}), do: enabled != false
-  defp target_enabled?(%{enabled: enabled}), do: enabled != false
-  defp target_enabled?(_), do: true
-
-  defp relative_time(nil), do: "—"
-
-  defp relative_time(datetime) do
-    diff = DateTime.diff(DateTime.utc_now(), datetime, :second)
-
-    cond do
-      diff < 60 -> dgettext("common", "%{count}s ago", count: diff)
-      diff < 3600 -> dgettext("common", "%{count}m ago", count: div(diff, 60))
-      diff < 86_400 -> dgettext("common", "%{count}h ago", count: div(diff, 3600))
-      true -> dgettext("common", "%{count}d ago", count: div(diff, 86_400))
-    end
-  end
-
   defp form_error(assigns) do
     ~H"""
     <div
@@ -414,7 +398,7 @@ defmodule Backplane.Admin.AgentMcpLive do
           <p class="mt-1 text-sm text-on-surface-variant">
             {dgettext("admin", "Host agents provide selected tools at their /mcp endpoint.")}
             <.link navigate={~p"/system/host-agents"} class="text-primary underline">
-              {dgettext("admin", "Manage host agents")}
+              {dgettext("admin", "Configure host agents")}
             </.link>
           </p>
         </div>
@@ -447,49 +431,85 @@ defmodule Backplane.Admin.AgentMcpLive do
   end
 
   defp proxied_view(assigns) do
+    selection_state =
+      case MapSet.size(assigns.proxied_selection) do
+        0 -> "false"
+        count when count == length(assigns.proxied_servers) -> "true"
+        _ -> "mixed"
+      end
+
+    assigns = assign(assigns, :selection_state, selection_state)
+
     ~H"""
     <section class="space-y-4">
       <p class="text-sm text-on-surface-variant">
-        {dgettext("admin", "Choose which Backplane MCP servers each host agent forwards to Backplane.")}
+        {dgettext("admin", "Enabled servers are available through every host agent. Open a host’s MCP page to disable individual servers on that host.")}
       </p>
-      <p :if={@hosts == []} class="text-sm text-on-surface-variant">{dgettext("admin", "Create a host agent to configure proxied MCP servers.")}</p>
-      <.form :if={@proxy_host} for={%{}} as={:host} id="proxied-mcp-host" phx-change="select_proxy_host" class="max-w-md">
-        <.dm_select
-          id="proxied-mcp-host-id"
-          name="host[id]"
-          label={dgettext("admin", "Host Agent")}
-          value={@proxy_host.id}
-          options={Enum.map(@hosts, &{&1.id, &1.name})}
-        />
-      </.form>
-      <p :if={@proxy_host && @proxied_servers == []} class="text-sm text-on-surface-variant">
+      <p :if={@proxied_servers == []} class="text-sm text-on-surface-variant">
         {dgettext("admin", "No Backplane MCP servers are available.")}
       </p>
-      <.form :if={@proxy_host && @proxied_servers != []} for={%{}} as={:proxied} id="proxied-mcp-selection" phx-submit="save_proxied_mcp" class="space-y-4">
-        <input type="hidden" name="proxied[present]" value="true" />
-        <fieldset class="space-y-2">
-          <legend class="sr-only">{dgettext("admin", "Backplane MCP servers")}</legend>
-          <div :for={server <- @proxied_servers} class="flex flex-wrap items-center gap-2 text-sm">
-            <label class="flex min-w-0 flex-wrap items-center gap-2">
-              <input
-                type="checkbox"
-                class="checkbox checkbox-sm"
-                name="proxied[selection][]"
-                value={server.id}
-                checked={server.id in @proxy_host.mcp_proxy_selection}
-              />
-              {server.name}
-              <span :if={server.name != server.prefix} class="break-all font-mono text-xs text-on-surface-variant">{server.prefix}::</span>
-            </label>
-            <.dm_badge variant="info" size="sm">
-              {if server.kind == :managed, do: dgettext("admin", "Managed"), else: dgettext("admin", "Upstream")}
-            </.dm_badge>
-            <.dm_badge :if={!server.enabled} variant="warning" size="sm">{dgettext("common", "Disabled")}</.dm_badge>
-          </div>
-        </fieldset>
-        <.dm_btn type="submit" variant="primary" size="sm" phx-disable-with={dgettext("common", "Saving...")}>
-          {dgettext("admin", "Save MCP selection")}
-        </.dm_btn>
+      <.form :if={@proxied_servers != []} for={%{}} as={:proxied} id="proxied-mcp-selection" phx-submit="update_proxied_mcp" class="space-y-4">
+        <div class="flex flex-wrap gap-2">
+          <.dm_btn id="enable-proxied-selection" type="submit" name="proxied[operation]" value="enable" variant="primary" size="sm" phx-disable-with={dgettext("common", "Saving...")}>
+            {dgettext("admin", "Enable selected")}
+          </.dm_btn>
+          <.dm_btn id="disable-proxied-selection" type="submit" name="proxied[operation]" value="disable" variant="outline" size="sm" phx-disable-with={dgettext("common", "Saving...")}>
+            {dgettext("admin", "Disable selected")}
+          </.dm_btn>
+        </div>
+        <div class="overflow-x-auto">
+          <table id="proxied-mcp-catalog" class="min-w-full text-sm">
+            <thead class="bg-surface-container-high text-on-surface">
+              <tr>
+                <th scope="col" class="w-12 min-w-12 max-w-12 px-3 py-2 text-center">
+                  <input
+                    id="select-all-proxied-mcp"
+                    type="checkbox"
+                    class="checkbox checkbox-sm"
+                    aria-label={dgettext("admin", "Select all proxied MCP servers")}
+                    aria-checked={@selection_state}
+                    checked={@selection_state == "true"}
+                    phx-hook="SkillConfigSelection"
+                    phx-click="select_all_proxied"
+                  />
+                </th>
+                <th scope="col" class="px-3 py-2 text-left">{dgettext("common", "Name")}</th>
+                <th scope="col" class="px-3 py-2 text-left">{dgettext("admin", "Prefix")}</th>
+                <th scope="col" class="px-3 py-2 text-left">{dgettext("admin", "Source")}</th>
+                <th scope="col" class="px-3 py-2 text-left">{dgettext("common", "Status")}</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-outline-variant">
+              <tr :for={server <- @proxied_servers} id={"proxied-#{server.id}"}>
+                <td class="px-3 py-1.5 text-center">
+                  <input
+                    type="checkbox"
+                    class="checkbox checkbox-sm"
+                    name="proxied[selection][]"
+                    value={server.id}
+                    checked={MapSet.member?(@proxied_selection, server.id)}
+                    aria-label={dgettext("admin", "Select %{name}", name: server.name)}
+                    phx-click="select_proxied"
+                    phx-value-id={server.id}
+                  />
+                </td>
+                <td class="px-3 py-1.5 font-medium">{server.name}</td>
+                <td class="px-3 py-1.5 font-mono text-xs">{server.prefix}::</td>
+                <td class="px-3 py-1.5">
+                  <.dm_badge variant="info" size="sm">
+                    {if server.kind == :managed, do: dgettext("admin", "Managed"), else: dgettext("admin", "Upstream")}
+                  </.dm_badge>
+                  <.dm_badge :if={!server.enabled} variant="warning" size="sm">{dgettext("admin", "Source unavailable")}</.dm_badge>
+                </td>
+                <td class="px-3 py-1.5" data-proxied={to_string(server.proxied)}>
+                  <.dm_badge variant={if server.proxied, do: "success", else: "ghost"} size="sm">
+                    {if server.proxied, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
+                  </.dm_badge>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </.form>
     </section>
     """
@@ -617,119 +637,6 @@ defmodule Backplane.Admin.AgentMcpLive do
                   </div>
                 </td>
               </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <%!-- Section 2: Connected Agents --%>
-      <section class="mb-8">
-        <h2 class="text-lg font-semibold mb-3">{dgettext("admin", "Connected Agents")}</h2>
-
-        <div :if={@connections == []} class="text-sm text-on-surface-variant">
-          {dgettext("admin", "No host agents currently connected.")}
-          <.link navigate={~p"/system/host-agents"} class="text-primary underline">
-            {dgettext("admin", "Manage host agents →")}
-          </.link>
-        </div>
-
-        <div :if={@connections != []} class="overflow-x-auto">
-          <table class="min-w-full text-sm">
-            <thead class="bg-surface-container-high text-on-surface">
-              <tr>
-                <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Name")}</th>
-                <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
-                <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Version")}</th>
-                <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Connected")}</th>
-                <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Targets")}</th>
-                <th scope="col" class="px-3 py-2 text-right font-semibold">{dgettext("common", "Actions")}</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-outline-variant">
-              <%= for conn <- @connections do %>
-                <tr class="hover:bg-surface-container-high">
-                  <td class="px-3 py-1.5 align-middle">
-                    <div class="flex items-center gap-2">
-                      <.dm_mdi name="robot" class="admin-sidebar-icon" />
-                      <span class="font-medium">{conn.host.name}</span>
-                    </div>
-                  </td>
-                  <td class="px-3 py-1.5 align-middle">
-                    <.dm_badge variant={status_variant(agent_status(conn))} size="sm">
-                      {agent_status(conn)}
-                    </.dm_badge>
-                  </td>
-                  <td class="px-3 py-1.5 align-middle">
-                    <span class="text-xs text-on-surface-variant">v{agent_version(conn)}</span>
-                  </td>
-                  <td class="px-3 py-1.5 align-middle">
-                    <span class="text-xs text-on-surface-variant">
-                      {relative_time(conn.connected_at)}
-                    </span>
-                  </td>
-                  <td class="px-3 py-1.5 align-middle">
-                    <span class="text-xs text-on-surface-variant">
-                      {dngettext(
-                        "admin",
-                        "%{count} target",
-                        "%{count} targets",
-                        length(targets_list(conn))
-                      )}
-                    </span>
-                  </td>
-                  <td class="px-3 py-1.5 align-middle text-right">
-                    <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Configure MCP")} position="bottom">
-                      <.dm_btn
-                        {tooltip_attrs}
-                        id={"configure-mcp-#{conn.host.id}"}
-                        navigate={~p"/system/host-agents/#{conn.host.id}/config"}
-                        size="xs"
-                        shape="circle"
-                        variant="outline"
-                        aria-label={dgettext("admin", "Configure MCP for %{name}", name: conn.host.name)}
-                      >
-                        <.dm_mdi name="cog" class="w-4 h-4" />
-                      </.dm_btn>
-                    </.dm_tooltip>
-                  </td>
-                </tr>
-                <tr :if={targets_list(conn) != []} class="bg-surface-container">
-                  <td colspan="6" class="px-3 py-2">
-                    <h4 class="text-xs font-medium text-on-surface-variant mb-2">{dgettext("admin", "MCP Targets")}</h4>
-                    <div class="overflow-x-auto">
-                      <table class="min-w-full text-sm">
-                        <thead class="bg-surface-container-high text-on-surface">
-                          <tr>
-                            <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Name")}</th>
-                            <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Runtime")}</th>
-                            <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
-                          </tr>
-                        </thead>
-                        <tbody class="divide-y divide-outline-variant">
-                          <tr :for={target <- targets_list(conn)} class="hover:bg-surface-container-high">
-                            <td class="px-3 py-1.5 align-middle">
-                              <span class="font-medium">{target_name(target)}</span>
-                            </td>
-                            <td class="px-3 py-1.5 align-middle text-on-surface-variant">
-                              {target_runtime(target) || "—"}
-                            </td>
-                            <td class="px-3 py-1.5 align-middle">
-                              <.dm_badge
-                                variant={if target_enabled?(target), do: "success", else: "error"}
-                                size="sm"
-                              >
-                                {if target_enabled?(target),
-                                  do: dgettext("common", "Enabled"),
-                                  else: dgettext("common", "Disabled")}
-                              </.dm_badge>
-                            </td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                  </td>
-                </tr>
-              <% end %>
             </tbody>
           </table>
         </div>

@@ -587,6 +587,7 @@ msgstr ""
 msgid "State"
 msgstr ""
 
+#: lib/backplane/admin/components/host_agent_details.ex:66
 #: lib/backplane/admin/live/agent_mcp_live.ex:426
 #: lib/backplane/admin/live/agent_mcp_live.ex:536
 #: lib/backplane/admin/live/agent_mcp_live.ex:590

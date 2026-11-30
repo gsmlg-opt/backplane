@@ -36,6 +36,13 @@ looks in `$XDG_CONFIG_HOME/backplane` (normally `~/.config/backplane`) for
 `host_agent.toml` first, then `host_agent.yaml`. Starting with a missing
 explicit path writes a sample in the format indicated by its extension.
 
+On **System → Host Agents → [host] → Config**, an online agent that supports
+remote editing opens its local file in the editor. **Save file** validates and
+writes your changes on that host. Restart Host Agent to apply them. The editor
+keeps the token on the host. Change the host ID, hub URL or token locally.
+If another editor changes the file, copy any edits you want to keep and use
+**Reload file** before saving again.
+
 A minimal `host_agent.toml` looks like this.
 
 ```toml
@@ -145,13 +152,15 @@ are preserved, and the gateway release keeps its existing distribution defaults.
 
 Clients connect to the Host Agent's `/mcp` endpoint. In **MCP → Host Agent
 MCP**, **Hosted** manages the catalog of MCP servers that run on hosts. Use
-**System → Host Agent → Config** to choose which hosted servers a specific
+**System → Host Agents → [host] → MCP** to choose which hosted servers a specific
 host provides. The host applies hosted changes on its next sync.
 
-In **Proxied**, choose a host and select the managed or upstream MCP servers
-that Backplane should handle for it. The gateway applies this selection to
-both tool discovery and calls. Host Memory continues to use its existing
-permissions.
+In **Proxied**, select rows to batch-enable or disable managed and upstream
+MCP servers globally. Each host inherits the enabled servers. To disable
+specific servers on one machine, check them under **System → Host Agents →
+[host] → MCP → Proxied MCP**. Host exceptions survive global disable and re-enable
+cycles. The gateway applies both settings to tool discovery and calls. Host
+Memory continues to use its existing permissions.
 
 Hosted HTTP and stdio entries require an explicit host selection and use MCP
 protocol version 2025-11-25. A stdio command runs with the Host Agent's

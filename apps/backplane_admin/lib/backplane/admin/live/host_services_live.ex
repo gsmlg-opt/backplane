@@ -1,23 +1,33 @@
 defmodule Backplane.Admin.HostServicesLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.HostAgentDetails
+
   alias Backplane.LLM.{HostService, HostServices}
   alias Backplane.Skills.{AgentManage, Hosts}
 
   @impl true
   def mount(_params, _session, socket) do
+    if connected?(socket), do: AgentManage.subscribe()
+
     {:ok,
      assign(socket,
        current_path: "/system/host-agents",
        host: nil,
        services: [],
-       form: to_form(defaults(), as: :service),
+       form: nil,
        editing: nil,
        errors: %{},
        online: false,
        protocols: HostService.protocols()
      )}
   end
+
+  @impl true
+  def handle_info(:agents_changed, %{assigns: %{host: %{id: id}}} = socket),
+    do: {:noreply, assign(socket, :online, online?(id))}
+
+  def handle_info(:agents_changed, socket), do: {:noreply, socket}
 
   @impl true
   def handle_params(%{"id" => id}, _uri, socket) do
@@ -29,16 +39,24 @@ defmodule Backplane.Admin.HostServicesLive do
          |> push_navigate(to: ~p"/system/host-agents")}
 
       host ->
-        {:noreply, socket |> assign(host: host) |> reload()}
+        {:noreply, socket |> assign(host: host) |> close_form() |> reload()}
     end
   end
 
   @impl true
-  def handle_event("save_service", %{"service" => params}, socket) do
+  def handle_event("add_service", _params, socket) do
+    {:noreply,
+     assign(socket, editing: nil, form: to_form(%{"name" => ""}, as: :service), errors: %{})}
+  end
+
+  def handle_event(
+        "save_service",
+        %{"service" => params},
+        %{assigns: %{form: %Phoenix.HTML.Form{}}} = socket
+      ) do
     attrs = %{
       "host_id" => socket.assigns.host.id,
       "name" => params["name"],
-      "enabled" => params["enabled"] in [true, "true", "on"],
       "endpoints" =>
         Map.new(socket.assigns.protocols, &{&1, String.trim(params[&1] || "")})
         |> Map.reject(fn {_api, url} -> url == "" end)
@@ -56,7 +74,7 @@ defmodule Backplane.Admin.HostServicesLive do
 
         {:noreply,
          socket
-         |> assign(editing: nil, form: to_form(defaults(), as: :service), errors: %{})
+         |> close_form()
          |> put_flash(:info, dgettext("admin", "API service saved"))
          |> reload()}
 
@@ -65,25 +83,44 @@ defmodule Backplane.Admin.HostServicesLive do
     end
   end
 
+  def handle_event("save_service", _params, socket), do: {:noreply, socket}
+
   def handle_event("edit_service", %{"id" => id}, socket) do
     case owned_service(socket, id) do
       nil ->
         {:noreply, put_flash(socket, :error, dgettext("errors", "API service not found"))}
 
       service ->
-        params =
-          Map.merge(service.endpoints, %{
-            "name" => service.name,
-            "enabled" => to_string(service.enabled)
-          })
+        params = Map.put(service.endpoints, "name", service.name)
 
         {:noreply,
          assign(socket, editing: service, form: to_form(params, as: :service), errors: %{})}
     end
   end
 
-  def handle_event("cancel_edit", _params, socket) do
-    {:noreply, assign(socket, editing: nil, form: to_form(defaults(), as: :service), errors: %{})}
+  def handle_event("cancel", _params, socket), do: {:noreply, close_form(socket)}
+
+  def handle_event("set_enabled", %{"id" => id, "enabled" => value}, socket)
+      when value in ["true", "false"] do
+    case owned_service(socket, id) do
+      nil ->
+        {:noreply, put_flash(socket, :error, dgettext("errors", "API service not found"))}
+
+      service ->
+        case HostServices.update(service, %{enabled: value == "true"}) do
+          {:ok, saved} ->
+            Backplane.Admin.Audit.record("host_api_service.save", "host_api_service", saved.id)
+
+            {:noreply,
+             socket |> put_flash(:info, dgettext("admin", "API service saved")) |> reload()}
+
+          {:error, _changeset} ->
+            {:noreply,
+             socket
+             |> put_flash(:error, dgettext("errors", "Could not change API service status"))
+             |> reload()}
+        end
+    end
   end
 
   def handle_event("delete_service", %{"id" => id}, socket) do
@@ -122,16 +159,13 @@ defmodule Backplane.Admin.HostServicesLive do
   end
 
   defp reload(socket) do
-    online =
-      case AgentManage.get_agent(socket.assigns.host.id) do
-        {:ok, %{status: :online}} -> true
-        _ -> false
-      end
-
-    assign(socket, services: HostServices.list_for_host(socket.assigns.host.id), online: online)
+    id = socket.assigns.host.id
+    assign(socket, services: HostServices.list_for_host(id), online: online?(id))
   end
 
-  defp defaults, do: %{"name" => "", "enabled" => "true"}
+  defp online?(id), do: match?({:ok, %{status: :online}}, AgentManage.get_agent(id))
+
+  defp close_form(socket), do: assign(socket, editing: nil, form: nil, errors: %{})
 
   defp errors(changeset) do
     Ecto.Changeset.traverse_errors(changeset, fn {message, _opts} -> message end)
@@ -147,57 +181,94 @@ defmodule Backplane.Admin.HostServicesLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div :if={@host} class="space-y-6">
-      <.link navigate={~p"/system/host-agents/#{@host.id}"} class="text-sm text-primary">{dgettext("admin", "← Host agent")}</.link>
-      <div>
-        <h1 class="text-2xl font-bold">{dgettext("admin", "%{name}: API Services", name: @host.name)}</h1>
-        <p class="mt-2 text-sm text-on-surface-variant">
-          {dgettext("admin", "Configure exact endpoints reachable from this host. Select the service in an LLM or Embedding provider.")}
-          {if @online, do: dgettext("admin", "Host connection: online."), else: dgettext("admin", "Host connection: offline.")}
-        </p>
-      </div>
-
-      <.dm_card variant="bordered">
-        <:title>{if @editing, do: dgettext("admin", "Edit API Service"), else: dgettext("admin", "Add API Service")}</:title>
-        <.form for={@form} id="host-api-service-form" phx-submit="save_service" class="space-y-4">
-          <.dm_input id="host-api-service-name" name="service[name]" label={dgettext("common", "Name")} value={@form[:name].value} />
-          <p :if={@errors[:name]} class="text-sm text-error">{Enum.join(@errors[:name], ", ")}</p>
-          <p :if={@errors[:host_id]} class="text-sm text-error">{Enum.join(@errors[:host_id], ", ")}</p>
-          <p :if={@errors[:revision]} class="text-sm text-error">{Enum.join(@errors[:revision], ", ")}</p>
-          <div :for={api <- @protocols}>
-            <.dm_input id={"host-api-service-#{api}"} name={"service[#{api}]"} label={endpoint_label(api)}
-              value={@form[api].value} placeholder="http://127.0.0.1:8000/v1/..." />
+    <.host_agent_details :if={@host} host={@host} online={@online} active="services">
+      <section aria-labelledby="host-api-services-heading" class="space-y-4">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h2 id="host-api-services-heading" class="text-xl font-semibold">{dgettext("admin", "API Services")}</h2>
+            <p class="mt-2 text-sm text-on-surface-variant">
+              {dgettext("admin", "Configure exact endpoints reachable from this host. Select the service in an LLM or Embedding provider.")}
+            </p>
           </div>
-          <p :if={@errors[:endpoints]} class="text-sm text-error">{Enum.join(@errors[:endpoints], ", ")}</p>
-          <p class="text-sm text-on-surface-variant">{dgettext("admin", "Leave unsupported APIs empty. URLs are used exactly as configured.")}</p>
-          <input type="hidden" name="service[enabled]" value="false" />
-          <.dm_checkbox id="host-api-service-enabled" name="service[enabled]" label={dgettext("admin", "Enable service")} value="true"
-            checked={@form[:enabled].value in [true, "true", "on"]} />
-          <div class="flex gap-2">
-            <.dm_btn id="save-host-api-service" type="submit" variant="primary">{dgettext("admin", "Save Service")}</.dm_btn>
-            <.dm_btn :if={@editing} type="button" phx-click="cancel_edit">{dgettext("common", "Cancel")}</.dm_btn>
-          </div>
-        </.form>
-      </.dm_card>
-
-      <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "Registered API Services")}</:title>
-        <p :if={@services == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No API services configured.")}</p>
-        <div :for={service <- @services} id={"host-api-service-#{service.id}"} class="border-b border-outline-variant py-4">
-          <div class="flex items-center justify-between gap-4">
-            <div><strong>{service.name}</strong> · {if service.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}</div>
-            <div class="flex gap-2">
-              <.dm_btn id={"edit-host-api-service-#{service.id}"} size="sm" phx-click="edit_service" phx-value-id={service.id}>{dgettext("common", "Edit")}</.dm_btn>
-              <.dm_btn id={"delete-host-api-service-#{service.id}"} size="sm" phx-click="delete_service" phx-value-id={service.id}
-                data-confirm={dgettext("admin", "Delete this API service?")}>{dgettext("common", "Delete")}</.dm_btn>
-            </div>
-          </div>
-          <div :for={{api, url} <- Enum.sort(service.endpoints)} class="mt-2 text-sm">
-            {label(api)}: <span class="break-all font-mono">{url}</span>
-          </div>
+          <.dm_btn id="add-host-api-service" type="button" variant="primary" class="shrink-0 self-start"
+            aria-haspopup="dialog" phx-click={JS.push("add_service") |> JS.push_focus()}>
+            {dgettext("admin", "Add API Service")}
+          </.dm_btn>
         </div>
-      </.dm_card>
-    </div>
+
+        <p :if={@services == []} id="host-api-services-empty" class="rounded-[var(--radius-sm)] border border-outline-variant p-4 text-sm text-on-surface-variant">
+          {dgettext("admin", "No API services configured. Use Add API Service to configure one.")}
+        </p>
+        <div :if={@services != []} class="overflow-x-auto" role="region" aria-labelledby="host-api-services-heading" tabindex="0">
+          <.dm_table id="host-api-services-table" data={@services} class="w-full" compact hover>
+            <:col :let={service} label={dgettext("common", "Name")} class="min-w-28 wrap-anywhere">
+              <span id={"host-api-service-#{service.id}"} class="font-medium">{service.name}</span>
+            </:col>
+            <:col :let={service} label={dgettext("common", "Status")}>
+              <.dm_badge variant={if service.enabled, do: "success", else: "neutral"} size="sm">
+                {if service.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
+              </.dm_badge>
+            </:col>
+            <:col :let={service} label={dgettext("admin", "Endpoints")} class="min-w-44">
+              <dl class="space-y-1 text-xs">
+                <div :for={{api, url} <- Enum.sort(service.endpoints)}>
+                  <dt class="font-medium">{label(api)}</dt>
+                  <dd class="font-mono wrap-anywhere">{url}</dd>
+                </div>
+              </dl>
+            </:col>
+            <:col :let={service} label={dgettext("common", "Actions")}>
+              <div class="flex items-center gap-1">
+                <.dm_tooltip :let={attrs} content={dgettext("common", "Edit")} position="bottom">
+                  <.dm_btn {attrs} id={"edit-host-api-service-#{service.id}"} type="button" size="xs" shape="circle" variant="outline"
+                    aria-label={dgettext("admin", "Edit %{name}", name: service.name)} aria-haspopup="dialog"
+                    phx-click={JS.push("edit_service", value: %{id: service.id}) |> JS.push_focus()}>
+                    <.dm_mdi name="pencil" class="size-4" aria-hidden="true" />
+                  </.dm_btn>
+                </.dm_tooltip>
+                <.dm_tooltip :let={attrs} content={if service.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
+                  <.dm_btn {attrs} id={"toggle-host-api-service-#{service.id}"} type="button" size="xs" shape="circle" variant="outline"
+                    aria-label={if service.enabled, do: dgettext("admin", "Disable %{name}", name: service.name), else: dgettext("admin", "Enable %{name}", name: service.name)}
+                    phx-click="set_enabled" phx-value-id={service.id} phx-value-enabled={to_string(!service.enabled)}>
+                    <.dm_mdi name={if service.enabled, do: "pause", else: "play"} class="size-4" aria-hidden="true" />
+                  </.dm_btn>
+                </.dm_tooltip>
+                <.dm_tooltip :let={attrs} content={dgettext("common", "Delete")} position="bottom">
+                  <.dm_btn {attrs} id={"delete-host-api-service-#{service.id}"} type="button" size="xs" shape="circle" variant="error"
+                    aria-label={dgettext("admin", "Delete %{name}", name: service.name)}
+                    phx-click="delete_service" phx-value-id={service.id} data-confirm={dgettext("admin", "Delete this API service?")}>
+                    <.dm_mdi name="delete" class="size-4" aria-hidden="true" />
+                  </.dm_btn>
+                </.dm_tooltip>
+              </div>
+            </:col>
+          </.dm_table>
+        </div>
+      </section>
+
+      <.dm_modal :if={@form} id="host-api-service-modal" size="lg" phx-hook="OpenAIServiceModal"
+        phx-remove={JS.dispatch("click", to: "#host-api-service-modal .dialog-close") |> JS.pop_focus()}
+        close_label={dgettext("common", "Close")}>
+        <:title>{if @editing, do: dgettext("admin", "Edit API Service"), else: dgettext("admin", "Add API Service")}</:title>
+        <:body class="min-h-0 overscroll-contain">
+          <.form for={@form} id="host-api-service-form" phx-submit="save_service" class="space-y-4">
+            <.dm_input id="host-api-service-name" name="service[name]" label={dgettext("common", "Name")}
+              value={@form[:name].value} errors={Map.get(@errors, :name, [])} autofocus required />
+            <div :for={api <- @protocols}>
+              <.dm_input id={"host-api-service-#{api}"} name={"service[#{api}]"} label={endpoint_label(api)}
+                value={@form[api].value} placeholder="http://127.0.0.1:8000/v1/..." />
+            </div>
+            <p :for={error <- Map.values(Map.drop(@errors, [:name])) |> List.flatten()} role="alert" class="text-sm text-error">{error}</p>
+            <p class="text-sm text-on-surface-variant">{dgettext("admin", "Leave unsupported APIs empty. URLs are used exactly as configured.")}</p>
+          </.form>
+        </:body>
+        <:footer>
+          <.dm_btn type="button" variant="ghost" phx-click="cancel">{dgettext("common", "Cancel")}</.dm_btn>
+          <.dm_btn id="save-host-api-service" type="submit" form="host-api-service-form" variant="primary"
+            phx-disable-with={dgettext("common", "Saving...")}>{dgettext("common", "Save")}</.dm_btn>
+        </:footer>
+      </.dm_modal>
+    </.host_agent_details>
     """
   end
 end

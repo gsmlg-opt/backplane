@@ -15,6 +15,7 @@ defmodule Backplane.HostAgent.Config do
   @derive {Inspect, except: [:token]}
   defstruct [
     :host_id,
+    :source_path,
     :machine_name,
     :hub_url,
     :socket_url,
@@ -177,12 +178,14 @@ defmodule Backplane.HostAgent.Config do
   `{:error, reason}`.
   """
   def load(path) do
-    format = if toml_path?(path), do: :toml, else: :yaml
+    with {:ok, raw} <- read_config(path, format(path)), do: from_document(raw, path)
+  end
 
-    with {:ok, raw} <- read_config(path, format),
-         {:ok, cdp} <- parse_cdp(Map.fetch(raw, "cdp"), path),
-         {:ok, config} <- parse_config(raw, format) do
-      {:ok, %{config | cdp: cdp}}
+  @doc false
+  def from_document(raw, path) when is_map(raw) do
+    with {:ok, cdp} <- parse_cdp(Map.fetch(raw, "cdp"), path),
+         {:ok, config} <- parse_config(raw, format(path)) do
+      {:ok, %{config | cdp: cdp, source_path: Path.expand(path)}}
     end
   end
 
@@ -225,13 +228,14 @@ defmodule Backplane.HostAgent.Config do
       {:ok, :exists}
     else
       File.mkdir_p!(Path.dirname(path))
-      sample = if toml_path?(path), do: sample_toml(opts), else: sample_yaml(opts)
+      sample = if format(path) == :toml, do: sample_toml(opts), else: sample_yaml(opts)
       File.write!(path, sample)
       :ok
     end
   end
 
-  defp toml_path?(path), do: path |> Path.extname() |> String.downcase() == ".toml"
+  @doc false
+  def format(path), do: if(String.downcase(Path.extname(path)) == ".toml", do: :toml, else: :yaml)
 
   defp read_config(path, format) do
     with {:ok, bytes} <- File.read(path),

@@ -10,6 +10,7 @@ defmodule Backplane.HostAgent.WorkerTest do
 
       case Process.get({__MODULE__, event}) do
         nil -> {:ok, %{"ok" => true}}
+        reply when is_function(reply, 0) -> reply.()
         reply -> reply
       end
     end
@@ -952,6 +953,11 @@ defmodule Backplane.HostAgent.WorkerTest do
 
     state = state(config, desired: desired)
 
+    Process.put({FakeChannel, "config_report"}, fn ->
+      Process.sleep(10)
+      {:ok, %{"ok" => true}}
+    end)
+
     assert {:ok, updated} = Worker.run_once(state)
     assert %{last_sync: %DateTime{}, last_error: nil} = updated
 
@@ -968,7 +974,8 @@ defmodule Backplane.HostAgent.WorkerTest do
                     }}
 
     assert telemetry_dir == Path.join(tmp_dir, "telemetry")
-    assert_receive {:push, "heartbeat", %{"machine_name" => "t430"}}
+    assert_receive {:push, "heartbeat", %{"machine_name" => "t430", "channel_rtt_ms" => rtt_ms}}
+    assert is_integer(rtt_ms) and rtt_ms >= 10
     refute_received {:push, "get_desired", %{}}
 
     assert_receive {:install, desired_skill, install_config}

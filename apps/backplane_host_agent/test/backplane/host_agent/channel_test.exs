@@ -189,6 +189,38 @@ defmodule Backplane.HostAgent.ChannelTest do
            }
   end
 
+  test "only the capability crosses the wire for file-backed host configurations" do
+    Application.put_env(:backplane_host_agent, :socket_channel_join_module, FakeSocketChannelJoin)
+
+    config = %{
+      source_path: "/private/settings.toml",
+      host_id: "host-file",
+      hub_url: "https://hub.example",
+      socket_url: "wss://hub.example/host-agent/socket/websocket",
+      token: "test-token",
+      memory: %{enabled: false}
+    }
+
+    assert {:ok, socket} = Channel.start_socket(config)
+    assert_receive {:start_link, opts}
+
+    assert opts[:config_file_source] == %{
+             path: config.source_path,
+             host_id: config.host_id,
+             hub_url: config.hub_url
+           }
+
+    assert {:ok, %{}, _} = Channel.join(socket, config.host_id, config)
+    assert_receive {:join, _, "host_agent:host-file", offer}
+
+    assert offer == %{
+             "config_file" => %{"protocol" => "config_file.v1"},
+             "skill_actions" => true,
+             "skill_controls" => true,
+             "host_api" => %{"protocol" => "host_api.v1"}
+           }
+  end
+
   test "explicit join config takes precedence over previous memory settings" do
     Application.put_env(:backplane_host_agent, :socket_channel_join_module, FakeSocketChannelJoin)
     Application.put_env(:backplane_host_agent, :memory_config, %{enabled: true})

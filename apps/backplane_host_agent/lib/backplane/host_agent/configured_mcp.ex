@@ -3,6 +3,7 @@ defmodule Backplane.HostAgent.ConfiguredMCP do
 
   use GenServer
 
+  alias Backplane.HostAgent.Services
   alias Backplane.McpProtocol.Client
   alias Backplane.McpProtocol.MCP.Response
 
@@ -10,6 +11,8 @@ defmodule Backplane.HostAgent.ConfiguredMCP do
   @builtin_prefixes ~w(cdp day math host_agent)
   @reserved_prefixes ["memory" | @builtin_prefixes]
   @list_timeout 2_000
+  @status_limit 100
+  @status_timeout 150
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -21,6 +24,70 @@ defmodule Backplane.HostAgent.ConfiguredMCP do
   def apply_desired(_desired), do: :ok
 
   def native_prefixes, do: snapshot().native
+
+  @doc "Reports registered local services and the current negotiation state of host MCP clients."
+  def status_report(server \\ __MODULE__) do
+    %{native: native, clients: clients} = GenServer.call(server, :snapshot, @status_timeout)
+    native = native |> Services.services() |> Enum.map(& &1.prefix())
+
+    registered =
+      native |> Enum.filter(&reportable_prefix?/1) |> Enum.sort() |> Enum.take(@status_limit)
+
+    selected =
+      clients
+      |> Enum.filter(fn {prefix, _client} -> reportable_prefix?(prefix) end)
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.take(@status_limit)
+
+    servers =
+      selected
+      |> Task.async_stream(fn {_prefix, client} -> client_status(client) end,
+        max_concurrency: @status_limit,
+        timeout: @status_timeout * 2,
+        on_timeout: :kill_task
+      )
+      |> Enum.zip_with(selected, fn result, {prefix, _client} ->
+        status =
+          case result do
+            {:ok, status} -> status
+            {:exit, _reason} -> "unavailable"
+          end
+
+        %{"prefix" => prefix, "status" => status}
+      end)
+
+    %{
+      "native" => registered,
+      "servers" => servers,
+      "truncated" => map_size(clients) > length(selected) or length(native) > length(registered)
+    }
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp reportable_prefix?(prefix),
+    do:
+      is_binary(prefix) and byte_size(prefix) in 1..255 and
+        String.match?(prefix, ~r/\A[a-zA-Z0-9_.-]+\z/)
+
+  defp client_status(nil), do: "unavailable"
+
+  defp client_status(client) do
+    case Client.get_protocol_info(client, timeout: @status_timeout) do
+      %{negotiation_status: status}
+      when status in [:connecting, :discovering, :initializing, :ready, :failed] ->
+        Atom.to_string(status)
+
+      _ ->
+        "unavailable"
+    end
+  rescue
+    ArgumentError -> "unavailable"
+  catch
+    :exit, _reason -> "unavailable"
+  end
 
   def native_enabled?(prefix) when prefix in @builtin_prefixes do
     prefixes = native_prefixes()

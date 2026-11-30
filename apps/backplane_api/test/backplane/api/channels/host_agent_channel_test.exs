@@ -227,6 +227,7 @@ defmodule Backplane.Api.HostAgentChannelTest do
       push(socket, "heartbeat", %{
         "status" => "syncing",
         "agent_version" => "0.3.0",
+        "channel_rtt_ms" => 12,
         "targets" => [%{"name" => "agents"}]
       })
 
@@ -234,9 +235,17 @@ defmodule Backplane.Api.HostAgentChannelTest do
 
     assert {:ok, %{runtime: runtime}} = AgentManage.get_agent(host.id)
     assert runtime.status == "syncing"
+    assert runtime.channel_rtt_ms == 12
     assert runtime.agent_version == "0.3.0"
     assert runtime.targets == [%{"name" => "agents"}]
     assert Hosts.get_host(host.id).name == "channel-host"
+
+    for payload <- [%{}, %{"channel_rtt_ms" => -1}] do
+      ref = push(socket, "heartbeat", payload)
+      assert_reply(ref, :ok, %{"ok" => true})
+      assert {:ok, %{runtime: runtime}} = AgentManage.get_agent(host.id)
+      refute Map.has_key?(runtime, :channel_rtt_ms)
+    end
   end
 
   test "heartbeat replies with an error for invalid targets", %{host: host, socket: socket} do
@@ -464,6 +473,88 @@ defmodule Backplane.Api.HostAgentChannelTest do
     assert_reply(ref, :error, %{"reason" => "invalid_payload"})
   end
 
+  test "round trips a config edit through the real authenticated host channel", %{
+    host: host,
+    token: token,
+    tmp_dir: dir
+  } do
+    alias Backplane.HostAgent.{Channel, Config, Connector}
+
+    endpoint =
+      start_supervised!(
+        {Gaoxy.HTTP, plug: {Backplane.Api.Endpoint, []}, ip: {127, 0, 0, 1}, port: 0}
+      )
+
+    %{local: {:ok, {_, port}}} = Gaoxy.info(endpoint, :http)
+    path = Path.join(dir, "host_agent.toml")
+
+    File.write!(path, """
+    [agent]
+    host_id = "#{host.id}"
+    hub_url = "http://127.0.0.1:#{port}"
+    token = "#{token}"
+    machine_name = "original-machine"
+    work_dir = "#{dir}"
+    manifest_path = "#{dir}/manifest.json"
+    """)
+
+    unless Process.whereis(Backplane.HostAgent.ApiForwarderSupervisor) do
+      start_supervised!(
+        {DynamicSupervisor,
+         name: Backplane.HostAgent.ApiForwarderSupervisor, strategy: :one_for_one}
+      )
+    end
+
+    {:ok, config} = Config.load(path)
+    assert {:ok, %{socket: client}} = Connector.connect(config)
+    Process.unlink(client)
+    on_exit(fn -> Channel.retire_socket(client) end)
+
+    assert {:ok, %{"path" => ^path, "format" => "toml"} = initial} =
+             AgentManage.read_config_file(host.id)
+
+    refute initial["content"] =~ token
+    assert initial["content"] =~ "original-machine"
+    edit = String.replace(initial["content"], "original-machine", "updated-machine")
+    assert {:ok, saved} = AgentManage.write_config_file(host.id, initial["revision"], edit)
+    assert {:ok, ^saved} = AgentManage.read_config_file(host.id)
+    assert {:ok, reloaded} = Config.load(path)
+    assert reloaded.machine_name == "updated-machine"
+    assert reloaded.token == token
+    assert {:error, :conflict} = AgentManage.write_config_file(host.id, initial["revision"], edit)
+  end
+
+  test "config file requests and replies recheck token assignment", %{
+    host: host,
+    auth_token: token,
+    socket: socket
+  } do
+    {:ok, _, socket} =
+      subscribe_and_join(socket, "host_agent:#{host.id}", %{
+        "config_file" => %{"protocol" => "config_file.v1"}
+      })
+
+    read = Task.async(fn -> AgentManage.read_config_file(host.id) end)
+    assert_push("config_file_request", %{"operation" => "read", "call_id" => call_id})
+
+    Repo.delete_all(
+      from t in Backplane.Skills.HostAgentToken,
+        where: t.host_id == ^host.id and t.auth_token_id == ^token.id
+    )
+
+    ref =
+      push(socket, "config_file_result", %{
+        "call_id" => call_id,
+        "ok" => false,
+        "error" => "conflict"
+      })
+
+    assert_reply(ref, :error, %{"reason" => "unauthorized"})
+    assert {:error, :unauthorized} = Task.await(read)
+    assert {:error, :unauthorized} = AgentManage.read_config_file(host.id)
+    refute_push("config_file_request", _)
+  end
+
   test "a connected agent can return the outcome of a cloud sync before any inventory", %{
     host: host,
     socket: socket
@@ -617,12 +708,32 @@ defmodule Backplane.Api.HostAgentChannelTest do
       refute Enum.any?(tools, &(&1["name"] == "test::host_agent_channel_echo"))
     end
 
-    test "a proxied selection enables discovery and calls on the joined channel until removed", %{
+    test "global proxy access applies to every host except those with a saved opt-out", %{
       host: host,
       socket: socket
     } do
-      assert {:error, :invalid_mcp_selection} = HostAgentProxy.configure(host, ["managed:memory"])
-      assert {:ok, selected} = HostAgentProxy.configure(host, ["managed:test"])
+      key = HostAgentProxy.setting_key()
+      cached = :ets.lookup(:backplane_settings, key)
+
+      on_exit(fn ->
+        :ets.delete(:backplane_settings, key)
+        :ets.insert(:backplane_settings, cached)
+      end)
+
+      assert {:error, :invalid_mcp_selection} =
+               HostAgentProxy.set_enabled(["managed:memory"], true)
+
+      assert :ok = HostAgentProxy.set_enabled(["managed:test"], true)
+
+      {other, _auth, other_token} = create_agent_with_token!("second-proxied-host")
+
+      assert {:ok, other_socket} =
+               connect(HostAgentSocket, %{"host_id" => other.id},
+                 connect_info: %{x_headers: [{"x-backplane-host-token", other_token}]}
+               )
+
+      assert {:ok, _, other_socket} =
+               subscribe_and_join(other_socket, "host_agent:#{other.id}", %{})
 
       ref = push(socket, "mcp_tools_list", %{})
       assert_reply(ref, :ok, %{"ok" => true, "result" => %{"tools" => tools}})
@@ -642,11 +753,22 @@ defmodule Backplane.Api.HostAgentChannelTest do
       ref = push(socket, "mcp_tool_call", %{request | "arguments" => %{"value" => 42}})
       assert_reply(ref, :ok, %{"ok" => false})
 
-      assert {:ok, _} = HostAgentProxy.configure(selected, [])
+      assert {:ok, _} = HostAgentProxy.set_disabled_for_host(host, ["managed:test"])
       ref = push(socket, "mcp_tools_list", %{})
       assert_reply(ref, :ok, %{"ok" => true, "result" => %{"tools" => remaining}})
       refute Enum.any?(remaining, &(&1["name"] == request["name"]))
 
+      ref = push(socket, "mcp_tool_call", request)
+      assert_reply(ref, :ok, %{"ok" => false, "error" => "unauthorized"})
+
+      ref = push(other_socket, "mcp_tool_call", request)
+      assert_reply(ref, :ok, %{"ok" => true, "mcp_result" => true})
+
+      assert :ok = HostAgentProxy.set_enabled(["managed:test"], false)
+      ref = push(other_socket, "mcp_tool_call", request)
+      assert_reply(ref, :ok, %{"ok" => false, "error" => "unauthorized"})
+
+      assert :ok = HostAgentProxy.set_enabled(["managed:test"], true)
       ref = push(socket, "mcp_tool_call", request)
       assert_reply(ref, :ok, %{"ok" => false, "error" => "unauthorized"})
     end
