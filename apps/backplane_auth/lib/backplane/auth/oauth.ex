@@ -131,7 +131,11 @@ defmodule Backplane.Auth.OAuth do
          :ok <- Resources.validate_origin(resources) do
       with_locked_client(client, fn current ->
         metadata =
-          Map.put(current.metadata || %{}, "backplane_resources", Enum.map(resources, &to_string/1))
+          Map.put(
+            current.metadata || %{},
+            "backplane_resources",
+            Enum.map(resources, &to_string/1)
+          )
 
         update_client_metadata(current, metadata)
       end)
@@ -309,7 +313,7 @@ defmodule Backplane.Auth.OAuth do
 
     cond do
       Map.get(attrs, :client_id, protocol_id) != protocol_id or
-          Map.get(attrs, :id, client.id) != client.id or
+        Map.get(attrs, :id, client.id) != client.id or
           Map.get(attrs, :public_identifier, client.public_identifier) != client.public_identifier ->
         {:error, client_error(:client_id, "cannot be changed")}
 
@@ -497,7 +501,11 @@ defmodule Backplane.Auth.OAuth do
   end
 
   defp normalize_configured_client_error({:error, %Ecto.Changeset{} = changeset}, attrs) do
-    if (attrs[:client_id] || attrs["client_id"]) not in [nil, ""] do
+    client_id = attrs[:client_id] || attrs["client_id"]
+
+    if client_id in [nil, ""] do
+      {:error, changeset}
+    else
       errors =
         Enum.map(changeset.errors, fn
           {field, error} when field in [:id, :public_identifier] -> {:client_id, error}
@@ -505,8 +513,6 @@ defmodule Backplane.Auth.OAuth do
         end)
 
       {:error, %{changeset | errors: errors}}
-    else
-      {:error, changeset}
     end
   end
 
