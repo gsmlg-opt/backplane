@@ -351,7 +351,6 @@ defmodule Backplane.Admin.LogsComponents do
 
   defp record_has_bytes?(_), do: false
 
-  defp parse_datetime(nil), do: nil
   defp parse_datetime(""), do: nil
 
   defp parse_datetime(value) when is_binary(value) do
