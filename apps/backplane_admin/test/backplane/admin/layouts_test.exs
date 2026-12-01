@@ -4,12 +4,14 @@ defmodule Backplane.Admin.LayoutsTest do
   alias Backplane.Admin.Layouts
 
   test "desktop grouping keeps standalone links before the separate System groups" do
-    assert [links, monitor, logs] = Layouts.left_nav_groups("/system/monitor/plans")
+    assert [links, monitor, diagnostics, logs] = Layouts.left_nav_groups("/system/monitor/plans")
 
-    assert [links.id, monitor.id, logs.id] == ["links-system-config", "monitor", "log"]
+    assert [links.id, monitor.id, diagnostics.id, logs.id] ==
+             ["links-system-config", "monitor", "diagnostics", "log"]
 
     assert Enum.map(links.items, & &1.to) == [
              "/system/config",
+             "/system/proxies",
              "/system/appearance",
              "/system/clients",
              "/system/endpoints",
@@ -74,6 +76,7 @@ defmodule Backplane.Admin.LayoutsTest do
           {"/plugins/upstreams", "plugins-upstreams"},
           {"/plugins/craft", "plugins-craft"},
           {"/auth/oauth/clients/example/edit", "auth-oauth-clients"},
+          {"/system/proxies/example/edit", "system-proxies"},
           {"/system/credentials/new", "system-credentials"}
         ] do
       assert Layouts.active_left_nav_id(path) == expected_id
