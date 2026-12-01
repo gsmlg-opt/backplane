@@ -119,7 +119,7 @@ defmodule Backplane.Auth.Grants do
     })
   end
 
-  def inherit(id, snapshot),
+  def inherit(id, %Snapshot{} = snapshot),
     do: Repo.insert(%Snapshot{snapshot | token_id: id, __meta__: %Snapshot{}.__meta__})
 
   def validate(id, client_id, sub, scope)
