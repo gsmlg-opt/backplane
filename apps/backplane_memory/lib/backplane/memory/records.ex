@@ -118,6 +118,8 @@ defmodule Backplane.Memory.Records do
   @spec search(String.t(), map()) :: [Record.t()]
   defdelegate search(query, filters \\ %{}), to: Search
 
+  defdelegate page(query, filters, page, size, sorting), to: Search
+
   @spec recent(map()) :: [Record.t()]
   def recent(filters \\ %{}) do
     limit = Search.clamp(filters["limit"], @default_recent_limit, @max_recent_limit)

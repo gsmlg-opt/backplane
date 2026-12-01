@@ -1,10 +1,13 @@
 defmodule Backplane.Admin.MemoryRecordsLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.Pagination, only: [pagination: 1]
   import Backplane.Admin.MemoryComponents, only: [memory_blank_state: 1, memory_page_header: 1]
 
+  alias Backplane.Admin.Components.{GridQuery, Pagination}
   alias Backplane.Memory.Records
 
+  @sort_fields ~w(kind observed_at)
   @kinds ~w(fact procedure worklog note)
   @empty_form Map.new(~w(q host_id agent_id kind since), &{&1, ""})
 
@@ -14,7 +17,15 @@ defmodule Backplane.Admin.MemoryRecordsLive do
      socket
      |> assign(current_path: "/memory/records", kinds: @kinds)
      |> assign(form: @empty_form)
-     |> assign(include_inactive: false, selected: nil, records: [])}
+     |> assign(
+       include_inactive: false,
+       selected: nil,
+       records: [],
+       page: 1,
+       page_size: 25,
+       total: 0,
+       sorting: []
+     )}
   end
 
   @impl true
@@ -31,9 +42,25 @@ defmodule Backplane.Admin.MemoryRecordsLive do
 
     {:noreply,
      socket
-     |> assign(form: Map.merge(@empty_form, form))
+     |> assign(
+       form: Map.merge(@empty_form, form),
+       sorting: GridQuery.sorting(params["sorting"], @sort_fields),
+       page: 1
+     )
      |> assign(include_inactive: params["include_inactive"] in ["true", "on"], selected: nil)
      |> load()}
+  end
+
+  def handle_event("page", params, socket) do
+    %{page: page, page_size: size, total: total} = socket.assigns
+    requested_size = Pagination.page_size(params["page_size"], size)
+
+    page =
+      if requested_size == size,
+        do: Pagination.page(params["current"], total, size, page),
+        else: 1
+
+    {:noreply, socket |> assign(page: page, page_size: requested_size) |> load()}
   end
 
   def handle_event("select", %{"id" => id}, socket) do
@@ -78,14 +105,9 @@ defmodule Backplane.Admin.MemoryRecordsLive do
       |> Enum.reject(fn {_k, v} -> v == "" end)
       |> Map.new()
       |> Map.put("include_inactive", socket.assigns.include_inactive)
-      |> Map.put("limit", 50)
 
-    records =
-      if String.trim(q) == "",
-        do: Records.list(filters),
-        else: Records.search(String.trim(q), filters)
-
-    assign(socket, records: records)
+    %{page: page, page_size: size, sorting: sorting} = socket.assigns
+    assign(socket, Records.page(String.trim(q), filters, page, size, sorting))
   rescue
     e in ArgumentError ->
       socket
@@ -93,7 +115,7 @@ defmodule Backplane.Admin.MemoryRecordsLive do
         :error,
         dgettext("errors", "Invalid filter: %{message}", message: Exception.message(e))
       )
-      |> assign(records: [])
+      |> assign(records: [], page: 1, total: 0)
   end
 
   defp excerpt(%{title: t}) when is_binary(t) and t != "", do: t
@@ -115,16 +137,16 @@ defmodule Backplane.Admin.MemoryRecordsLive do
       />
 
       <div class="min-w-0 w-full overflow-x-auto mt-4">
-        <.admin_data_grid id="memory-records-table" data={@records} hover zebra keyword_field="q" filter_event="search"
-          filter_values={Map.put(@form, "include_inactive", if(@include_inactive, do: "true"))}>
+        <.admin_data_grid id="memory-records-table" data={@records} hover zebra server_page keyword_field="q" filter_event="search"
+          filter_values={@form |> Map.put("include_inactive", if(@include_inactive, do: "true")) |> Map.put("sorting", @sorting)}>
           <:col label={dgettext("admin", "Since (ISO 8601)")} hidden label_class="hidden" class="hidden" filter_field="since">{@form["since"]}</:col>
           <:col label={dgettext("admin", "Include inactive")} hidden label_class="hidden" class="hidden" filter_field="include_inactive"
             filter_options={[%{value: "true", label: dgettext("common", "Yes")}]}>
             {if @include_inactive, do: dgettext("common", "Yes"), else: dgettext("common", "No")}
           </:col>
-          <:col :let={r} label={dgettext("admin", "Kind")} filter_field="kind" filter_options={for kind <- @kinds, do: %{value: kind, label: kind}}>{r.kind}</:col>
+          <:col :let={r} label={dgettext("admin", "Kind")} filter_field="kind" sort={%{}} filter_options={for kind <- @kinds, do: %{value: kind, label: kind}}>{r.kind}</:col>
           <:col :let={r} label={dgettext("admin", "Record")}>
-            <button type="button" id={"record-#{r.id}"} phx-click="select" phx-value-id={r.id} class="text-left text-primary underline">
+            <button type="button" id={"record-#{r.id}"} data-grid-row-id={r.id} phx-click="select" phx-value-id={r.id} class="text-left text-primary underline">
               {excerpt(r)}
             </button>
           </:col>
@@ -133,9 +155,10 @@ defmodule Backplane.Admin.MemoryRecordsLive do
           <:col :let={r} label={dgettext("admin", "Writer")}>{r.writer}</:col>
           <:col :let={r} label={dgettext("admin", "Host")} filter_field="host_id">{r.host_id}</:col>
           <:col :let={r} label={dgettext("admin", "Agent")} filter_field="agent_id">{r.agent_id}</:col>
-          <:col :let={r} label={dgettext("admin", "Observed")}><.local_time datetime={r.observed_at} format="short" /></:col>
+          <:col :let={r} id="observed_at" label={dgettext("admin", "Observed")} value_type="timestamp" sort={%{}}><.local_time datetime={r.observed_at} format="short" /></:col>
         </.admin_data_grid>
       </div>
+      <.pagination id="memory-records-pagination" page={@page} page_size={@page_size} total={@total} />
 
       <.dm_card :if={@selected} id="memory-record-detail" variant="bordered" padding="lg" class="mt-6">
         <div class="flex items-start justify-between gap-4">

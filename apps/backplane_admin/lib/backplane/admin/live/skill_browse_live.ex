@@ -9,12 +9,16 @@ defmodule Backplane.Admin.SkillBrowseLive do
   import Backplane.Admin.Components.Pagination
   import Backplane.Admin.SkillComponents
 
+  alias Backplane.Admin.Components.GridQuery
   alias Backplane.Admin.Components.Pagination
   alias Backplane.Admin.SkillPreview
   alias Backplane.Skills
   alias Backplane.Skills.SkillSources
 
   @per_page 25
+  @sort_fields ~w(name size_bytes)
+  @enum_filters ~w(source_kind category tag)
+  @size_operators ~w(range eq gt gte lt lte)
   @max_size_bytes 9_007_199_254_740_991
 
   @impl true
@@ -28,7 +32,8 @@ defmodule Backplane.Admin.SkillBrowseLive do
        total: 0,
        page: 1,
        page_size: @per_page,
-       size_filter: nil,
+       size_filter: [],
+       sorting: [],
        q: "",
        source_kind: "",
        category: "",
@@ -50,14 +55,23 @@ defmodule Backplane.Admin.SkillBrowseLive do
     page = parse_int(params["page"], 1)
     page_size = Pagination.page_size(params["page_size"], @per_page)
     size_filter = parse_size_filter(params["size"])
+    sorting = parse_sorting(params["sort"])
     q = params["q"] || ""
     source_kind = params["source_kind"] || ""
     category = params["category"] || ""
     tag = params["tag"] || ""
 
     socket =
-      assign(socket, page: page, page_size: page_size, size_filter: size_filter,
-        q: q, source_kind: source_kind, category: category, tag: tag)
+      assign(socket,
+        page: page,
+        page_size: page_size,
+        size_filter: size_filter,
+        sorting: sorting,
+        q: q,
+        source_kind: source_kind,
+        category: category,
+        tag: tag
+      )
 
     case socket.assigns.live_action do
       :show ->
@@ -99,19 +113,24 @@ defmodule Backplane.Admin.SkillBrowseLive do
 
   @impl true
   def handle_event("filter", params, socket) do
-    {:noreply,
-     push_patch(socket,
-       to:
-         browse_path(%{
-           q: params["q"] || "",
-           source_kind: params["source_kind"] || "",
-           category: params["category"] || "",
-           tag: params["tag"] || "",
-           size_filter: validate_size_filter(params["size_bytes"]),
-           page_size: socket.assigns.page_size,
-           page: 1
-         })
-     )}
+    case grid_filters(params) do
+      {:ok, filters} ->
+        {:noreply,
+         push_patch(socket,
+           to:
+             browse_path(
+               Map.merge(filters, %{
+                 q: params["q"] || "",
+                 sorting: GridQuery.sorting(params["sorting"], @sort_fields),
+                 page_size: socket.assigns.page_size,
+                 page: 1
+               })
+             )
+         )}
+
+      :error ->
+        {:noreply, put_flash(socket, :error, dgettext("errors", "Invalid skill filter."))}
+    end
   end
 
   def handle_event("page", %{"current" => page}, socket) do
@@ -297,7 +316,8 @@ defmodule Backplane.Admin.SkillBrowseLive do
       [
         page: socket.assigns.page,
         per_page: socket.assigns.page_size,
-        size_filter: socket.assigns.size_filter,
+        size_filters: socket.assigns.size_filter,
+        sorting: socket.assigns.sorting,
         include_invocation_policy: true,
         q: socket.assigns.q,
         category: socket.assigns.category,
@@ -348,14 +368,19 @@ defmodule Backplane.Admin.SkillBrowseLive do
 
     selection ++
       [
-        %{id: "name"},
+        %{id: "name", sort: %{}},
         %{id: "description"},
         %{id: "slug"},
         %{filter_field: "source_kind", filter_options: sources ++ upstreams},
         %{filter_field: "category", filter_options: categories},
         %{filter_field: "tag", filter_options: tags},
-        %{filter_field: "size_bytes", value_type: "number", filter_operators: ~w(range eq gt gte lt lte),
-          label: dgettext("admin", "Size (bytes)")},
+        %{
+          filter_field: "size_bytes",
+          value_type: "number",
+          filter_operators: @size_operators,
+          sort: %{},
+          label: dgettext("admin", "Size (bytes)")
+        },
         %{id: "actions"}
       ]
   end
@@ -374,7 +399,11 @@ defmodule Backplane.Admin.SkillBrowseLive do
     |> maybe_put("source_kind", assigns[:source_kind] || assigns["source_kind"])
     |> maybe_put("category", assigns[:category] || assigns["category"])
     |> maybe_put("tag", assigns[:tag] || assigns["tag"])
-    |> maybe_put("size", encode_size_filter(assigns[:size_filter]))
+    |> maybe_put("size", encode_size_filters(assigns[:size_filter]))
+    |> maybe_put(
+      "sort",
+      if(assigns[:sorting] not in [nil, []], do: JSON.encode!(assigns[:sorting]))
+    )
     |> maybe_put("page_size", if(assigns[:page_size] != @per_page, do: assigns[:page_size]))
     |> maybe_put_int("page", assigns[:page] || assigns["page"])
   end
@@ -399,52 +428,125 @@ defmodule Backplane.Admin.SkillBrowseLive do
   defp parse_int(value, _default) when is_integer(value) and value > 0, do: value
   defp parse_int(_, default), do: default
 
-  defp parse_size_filter(value) when is_binary(value) do
-    case String.split(value, ":", parts: 2) do
-      [op, bytes] -> validate_size_filter(%{"operator" => op, "value" => parse_size_bound(bytes)})
-      [range] -> parse_size_range(range)
+  defp grid_filters(%{"rules" => rules}) when is_list(rules) and length(rules) <= 9 do
+    Enum.reduce_while(rules, {:ok, %{size_filter: []}}, fn rule, {:ok, acc} ->
+      case validate_rule(rule, acc) do
+        :error -> {:halt, :error}
+        updated -> {:cont, {:ok, updated}}
+      end
+    end)
+  end
+
+  defp grid_filters(%{"rules" => _}), do: :error
+
+  defp grid_filters(params) do
+    size = params["size_bytes"]
+
+    {op, value} =
+      case size do
+        %{"operator" => op, "value" => value} -> {op, value}
+        [_, _] -> {"range", size}
+        _ -> {"eq", size}
+      end
+
+    rules =
+      for field <- @enum_filters,
+          value = params[field],
+          value != "",
+          do: %{"columnId" => field, "operator" => "eq", "value" => value}
+
+    rules = if size == nil, do: rules, else: rules ++ [size_rule(op, value)]
+    grid_filters(%{"rules" => rules})
+  end
+
+  defp validate_rule(%{"columnId" => "size_bytes", "operator" => op, "value" => value}, acc) do
+    if valid_size?(op, value) and not Enum.any?(acc.size_filter, &(&1["operator"] == op)),
+      do: %{acc | size_filter: acc.size_filter ++ [size_rule(op, value)]},
+      else: :error
+  end
+
+  defp validate_rule(%{"columnId" => field, "operator" => "eq", "value" => value}, acc)
+       when field in @enum_filters and is_binary(value) and value != "" do
+    key = String.to_existing_atom(field)
+    if Map.has_key?(acc, key), do: :error, else: Map.put(acc, key, value)
+  end
+
+  defp validate_rule(_, _), do: :error
+
+  defp valid_size?("range", [from, to]) do
+    (from != nil or to != nil) and
+      (from == nil or valid_size?("eq", from)) and
+      (to == nil or valid_size?("eq", to)) and
+      (from == nil or to == nil or from <= to)
+  end
+
+  defp valid_size?(op, value) when op in ~w(eq gt gte lt lte),
+    do: is_integer(value) and value in 0..@max_size_bytes
+
+  defp valid_size?(_, _), do: false
+
+  defp size_rule(op, value), do: %{"columnId" => "size_bytes", "operator" => op, "value" => value}
+
+  defp parse_size_filter(value) when is_binary(value) and byte_size(value) <= 256 do
+    rules =
+      for token <- String.split(value, ",") do
+        case String.split(token, ":", parts: 2) do
+          [op, bytes] ->
+            size_rule(op, parse_size_bound(bytes))
+
+          [range] ->
+            case String.split(range, "..", parts: 2) do
+              [from, to] -> size_rule("range", [parse_size_bound(from), parse_size_bound(to)])
+              [bytes] -> size_rule("eq", parse_size_bound(bytes))
+            end
+        end
+      end
+
+    case grid_filters(%{"rules" => rules}) do
+      {:ok, filters} -> filters.size_filter
+      :error -> []
     end
   end
 
-  defp parse_size_filter(_), do: nil
+  defp parse_size_filter(_), do: []
 
-  defp parse_size_range(value) do
-    case String.split(value, "..", parts: 2) do
-      [from, to] ->
-        validate_size_filter([parse_size_bound(from), parse_size_bound(to)])
-
-      [value] ->
-        parse_size_bound(value)
-    end
-  end
+  defp parse_size_bound(""), do: nil
 
   defp parse_size_bound(value) do
     case Integer.parse(value) do
-      {size, ""} -> validate_size_filter(size)
-      _ -> nil
+      {size, ""} -> size
+      _ -> :invalid
     end
   end
 
-  defp validate_size_filter(value) when is_integer(value) and value in 0..@max_size_bytes,
-    do: value
+  defp encode_size_filters(filters) when filters in [nil, []], do: nil
 
-  defp validate_size_filter([from, to]) do
-    from = validate_size_filter(from)
-    to = validate_size_filter(to)
-
-    if (from != nil or to != nil) and (from == nil or to == nil or from <= to), do: [from, to]
+  defp encode_size_filters(filters) do
+    Enum.map_join(filters, ",", fn
+      %{"operator" => "range", "value" => [from, to]} -> "#{from}..#{to}"
+      %{"operator" => "eq", "value" => bytes} -> to_string(bytes)
+      %{"operator" => op, "value" => bytes} -> "#{op}:#{bytes}"
+    end)
   end
 
-  defp validate_size_filter(%{"operator" => op, "value" => value})
-       when op in ~w(gt gte lt lte) do
-    if bytes = validate_size_filter(value), do: %{"operator" => op, "value" => bytes}
+  defp parse_sorting(value) when is_binary(value) and byte_size(value) <= 256 do
+    case JSON.decode(value) do
+      {:ok, rules} -> GridQuery.sorting(rules, @sort_fields)
+      _ -> []
+    end
   end
 
-  defp validate_size_filter(_), do: nil
+  defp parse_sorting(_), do: []
 
-  defp encode_size_filter([from, to]), do: "#{from}..#{to}"
-  defp encode_size_filter(%{"operator" => op, "value" => bytes}), do: "#{op}:#{bytes}"
-  defp encode_size_filter(value), do: value
+  defp grid_values(assigns) do
+    rules =
+      for field <- @enum_filters,
+          value = assigns[String.to_existing_atom(field)],
+          value != "",
+          do: %{"columnId" => field, "operator" => "eq", "value" => value}
+
+    %{q: assigns.q, rules: rules ++ assigns.size_filter, sorting: assigns.sorting}
+  end
 
   defp all_selected?(skills, selected) do
     ids = selectable_ids(skills)
@@ -629,10 +731,10 @@ defmodule Backplane.Admin.SkillBrowseLive do
         </div>
         <.enhance_data_grid
           id="skills-browse-table-grid"
-          pagination={false}
+          server_page
           keyword_field="q"
           filter_event="filter"
-          filter_values={browse_params(assigns) |> Map.take(~w(q source_kind category tag)) |> Map.put("size_bytes", @size_filter)}
+          filter_values={grid_values(assigns)}
           columns={browse_columns(assigns)}
         >
           <table id="skills-browse-table" class="table table-hover table-zebra table-sticky">
@@ -659,7 +761,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
               </tr>
             </thead>
             <tbody>
-              <tr :for={skill <- @skills} role="row">
+              <tr :for={skill <- @skills} id={"browse-" <> skill.id} data-grid-row-id={skill.id} role="row">
                 <td :if={@selectable?} role="cell" class="w-px">
                   <input
                     :if={skill.source_kind != "github"}

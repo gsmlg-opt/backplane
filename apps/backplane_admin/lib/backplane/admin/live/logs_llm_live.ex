@@ -37,7 +37,14 @@ defmodule Backplane.Admin.LogsLlmLive do
   end
 
   def handle_params(params, _uri, socket) do
-    load_index(socket, params)
+    case parse_llm_filters(params) do
+      %{} = filters ->
+        load_index(socket, params, filters)
+
+      :error ->
+        {:noreply,
+         socket |> assign(loading: false, records: [], page: 1, total: 0) |> invalid_log_range()}
+    end
   end
 
   @impl true
@@ -177,8 +184,8 @@ defmodule Backplane.Admin.LogsLlmLive do
 
   defp log_section(:llm), do: {~p"/system/logs/llm", dgettext("navigation", "LLM Logs")}
 
-  defp load_index(socket, params) do
-    filters = params |> parse_llm_filters() |> Map.put(:category, socket.assigns.category)
+  defp load_index(socket, params, filters) do
+    filters = Map.put(filters, :category, socket.assigns.category)
     total = LogQuery.count(filters)
     {page, page_size, offset} = log_page(params, total)
     records = LogQuery.list(filters, %{limit: page_size, offset: offset})

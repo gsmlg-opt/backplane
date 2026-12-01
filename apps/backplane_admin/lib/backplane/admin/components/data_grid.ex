@@ -12,6 +12,7 @@ defmodule Backplane.Admin.Components.DataGrid do
   attr(:zebra, :boolean, default: false)
   attr(:hover, :boolean, default: false)
   attr(:compact, :boolean, default: false)
+  attr(:server_page, :boolean, default: false)
   attr(:pagination, :boolean, default: true)
   attr(:show_empty, :boolean, default: false)
   attr(:filter_values, :map, default: %{})
@@ -26,6 +27,8 @@ defmodule Backplane.Admin.Components.DataGrid do
   end
 
   slot :col, required: true do
+    attr(:id, :string)
+    attr(:sort, :map)
     attr(:label, :string)
     attr(:header, :any)
     attr(:label_class, :any)
@@ -42,6 +45,7 @@ defmodule Backplane.Admin.Components.DataGrid do
     table =
       assigns
       |> Map.drop([
+        :server_page,
         :pagination,
         :show_empty,
         :filter_values,
@@ -55,6 +59,8 @@ defmodule Backplane.Admin.Components.DataGrid do
       Enum.map(
         assigns.col,
         &Map.take(&1, [
+          :id,
+          :sort,
           :filter_field,
           :filter_options,
           :filter_operators,
@@ -68,7 +74,7 @@ defmodule Backplane.Admin.Components.DataGrid do
     assigns = assign(assigns, table: table, columns: columns)
 
     ~H"""
-    <.enhance_data_grid id={@id <> "-grid"} pagination={@pagination} show_empty={@show_empty} columns={@columns} filter_values={@filter_values} filter_event={@filter_event} filter_target={@filter_target} keyword_field={@keyword_field}>
+    <.enhance_data_grid id={@id <> "-grid"} pagination={@pagination} server_page={@server_page} show_empty={@show_empty} columns={@columns} filter_values={@filter_values} filter_event={@filter_event} filter_target={@filter_target} keyword_field={@keyword_field}>
       {Table.dm_table(@table)}
     </.enhance_data_grid>
     """
@@ -76,6 +82,7 @@ defmodule Backplane.Admin.Components.DataGrid do
 
   attr(:id, :string, required: true)
   attr(:class, :any, default: nil)
+  attr(:server_page, :boolean, default: false)
   attr(:pagination, :boolean, default: true)
   attr(:show_empty, :boolean, default: false)
   attr(:columns, :list, default: [])
@@ -87,7 +94,7 @@ defmodule Backplane.Admin.Components.DataGrid do
 
   def enhance_data_grid(assigns) do
     ~H"""
-    <div id={@id} class={["min-w-0 w-full", @class]} phx-hook="AdminDataGrid" phx-target={@filter_target} data-search-label={if @keyword_field, do: dgettext("common", "Search"), else: dgettext("admin", "Search loaded rows")} data-pagination={to_string(@pagination)} data-show-empty={if @show_empty, do: "true"} data-columns={JSON.encode!(@columns)} data-filter-values={JSON.encode!(@filter_values)} data-filter-event={@filter_event} data-keyword-field={@keyword_field}>
+    <div id={@id} class={["min-w-0 w-full", @class]} phx-hook="AdminDataGrid" phx-target={@filter_target} data-search-label={if @keyword_field, do: dgettext("common", "Search"), else: dgettext("admin", "Search loaded rows")} data-server-page={to_string(@server_page)} data-pagination={to_string(@pagination and not @server_page)} data-show-empty={if @show_empty, do: "true"} data-columns={JSON.encode!(@columns)} data-filter-values={JSON.encode!(@filter_values)} data-filter-event={@filter_event} data-keyword-field={@keyword_field}>
       <div data-grid-source>{render_slot(@inner_block)}</div>
       <div id={@id <> "-display"} data-grid-display phx-update="ignore" hidden></div>
     </div>

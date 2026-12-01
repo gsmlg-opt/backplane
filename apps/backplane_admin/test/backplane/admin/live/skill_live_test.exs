@@ -163,7 +163,10 @@ defmodule Backplane.Admin.SkillLiveTest do
       refute has_element?(view, "[id='view-skill-#{other_skill.id}']")
 
       view |> element(~s(#skill-browse-pagination [aria-label="Page 2"])) |> render_click()
-      assert_patch(view, "/skills/browse?#{URI.encode_query(%{page: 2, source_kind: selection})}")
+
+      assert URI.decode_query(URI.parse(assert_patch(view)).query) ==
+               %{"page" => "2", "source_kind" => selection}
+
       assert has_element?(view, grid <> ~s([data-filter-values*="#{selection}"]))
       assert has_element?(view, "#skills-browse-table tbody tr", "browser-25")
       refute has_element?(view, "[id='view-skill-#{other_skill.id}']")
@@ -215,7 +218,61 @@ defmodule Backplane.Admin.SkillLiveTest do
           "size_bytes" => %{"operator" => operator, "value" => 2048}
         })
 
-        assert has_element?(view, "#skill-browse-pagination-range", "1–#{min(count, 10)}/#{count}")
+        assert has_element?(
+                 view,
+                 "#skill-browse-pagination-range",
+                 "1–#{min(count, 10)}/#{count}"
+               )
+      end
+    end
+
+    test "size rules round-trip and apply together before sorting and pagination", %{conn: conn} do
+      now = DateTime.utc_now()
+
+      entries =
+        for size <- [50, 100, 101, 500, 999, 1000, 1001] do
+          name = "grid-size-#{size}"
+
+          %{
+            id: "skill/#{name}",
+            slug: name,
+            name: name,
+            content: "Body",
+            source_kind: "database",
+            size_bytes: size,
+            inserted_at: now,
+            updated_at: now
+          }
+        end
+
+      Repo.insert_all(Skill, entries)
+      {:ok, view, _} = live(conn, "/skills/browse")
+      rule = &%{"columnId" => "size_bytes", "operator" => &1, "value" => &2}
+      sort = &%{"columnId" => &1, "direction" => &2}
+      sorting = [sort.("size_bytes", "desc"), sort.("name", "asc")]
+
+      for {rules, expected} <- [
+            {[rule.("gt", 100), rule.("lt", 1000)], [999, 500, 101]},
+            {[rule.("gte", 100), rule.("lte", 1000)], [1000, 999, 500, 101, 100]},
+            {[rule.("eq", 100), rule.("range", [100, 999])], [100]},
+            {[rule.("eq", 100), rule.("range", [101, 999])], []}
+          ] do
+        render_hook(view, "filter", %{"q" => "grid-size-", "rules" => rules, "sorting" => sorting})
+
+        path = assert_patch(view)
+
+        {:ok, _reloaded, html} = live(Phoenix.ConnTest.build_conn(), path)
+        doc = Floki.parse_document!(html)
+        [values] = Floki.attribute(doc, "#skills-browse-table-grid", "data-filter-values")
+        assert JSON.decode!(values)["rules"] == rules
+        assert JSON.decode!(values)["sorting"] == sorting
+
+        assert Floki.attribute(
+                 doc,
+                 "#skills-browse-table tbody [data-grid-value]",
+                 "data-grid-value"
+               ) ==
+                 Enum.map(expected, &to_string/1)
       end
     end
 

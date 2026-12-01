@@ -21,8 +21,16 @@ defmodule Backplane.Admin.LogsAuditLive do
 
   @impl true
   def handle_params(params, _uri, socket) do
-    time = parse_time_range(params)
+    case parse_time_range(params) do
+      {:ok, time} ->
+        load_index(socket, params, time)
 
+      :error ->
+        {:noreply, socket |> assign(records: [], page: 1, total: 0) |> invalid_log_range()}
+    end
+  end
+
+  defp load_index(socket, params, time) do
     filters =
       Map.merge(time, Map.new([:action, :target_type, :target_id], &{&1, params[to_string(&1)]}))
 

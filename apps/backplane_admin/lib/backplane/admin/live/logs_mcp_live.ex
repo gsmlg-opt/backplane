@@ -177,7 +177,17 @@ defmodule Backplane.Admin.LogsMcpLive do
   end
 
   defp load_index(socket, params) do
-    filters = parse_mcp_filters(params)
+    case parse_mcp_filters(params) do
+      %{} = filters ->
+        load_index(socket, params, filters)
+
+      :error ->
+        {:noreply,
+         socket |> assign(loading: false, records: [], page: 1, total: 0) |> invalid_log_range()}
+    end
+  end
+
+  defp load_index(socket, params, filters) do
     total = LogQuery.count(filters)
     {page, page_size, offset} = log_page(params, total)
     records = LogQuery.list(filters, %{limit: page_size, offset: offset})

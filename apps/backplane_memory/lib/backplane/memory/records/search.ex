@@ -34,6 +34,51 @@ defmodule Backplane.Memory.Records.Search do
     |> within_budget(budget)
   end
 
+  @doc "Pages all records matching the admin text query and its filters."
+  def page(query, filters, page, size, sorting) do
+    base = filtered(filters)
+
+    {matches, ranked} =
+      if query == "" do
+        {base, base}
+      else
+        {match(base, query, patterns(query)), text_query(query, filters)}
+      end
+
+    total = repo().aggregate(matches, :count, :id)
+    page = min(page, max(1, div(total + size - 1, size)))
+
+    rows =
+      ranked
+      |> page_order(sorting)
+      |> offset(^((page - 1) * size))
+      |> limit(^size)
+      |> repo().all()
+
+    %{records: rows, page: page, total: total}
+  end
+
+  defp page_order(query, []) do
+    order_by(query, [r], desc: r.observed_at, desc: r.inserted_at, asc: r.id)
+  end
+
+  defp page_order(query, sorting) do
+    Enum.reduce(sorting, exclude(query, :order_by), fn
+      %{"columnId" => "observed_at", "direction" => direction}, query ->
+        order_by(query, [r], [{^sort_direction(direction), r.observed_at}])
+
+      %{"columnId" => "kind", "direction" => direction}, query ->
+        order_by(query, [r], [{^sort_direction(direction), r.kind}])
+
+      _, query ->
+        query
+    end)
+    |> order_by([r], asc: r.id)
+  end
+
+  defp sort_direction("desc"), do: :desc_nulls_first
+  defp sort_direction(_), do: :asc_nulls_last
+
   defp hybrid_or_text(query, filters, limit) do
     case vector_ids(query, filters) do
       {:ok, vector_ids} ->

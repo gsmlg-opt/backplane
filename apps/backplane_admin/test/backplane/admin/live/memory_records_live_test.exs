@@ -27,6 +27,37 @@ defmodule Backplane.Admin.MemoryRecordsLiveTest do
     refute html =~ "Beta thing"
   end
 
+  test "pages all text matches and sorts before fetching a page", %{conn: conn} do
+    records =
+      for index <- 1..127 do
+        remember(%{
+          "title" => "Grid record #{index}",
+          "content" => if(index <= 52, do: "matched", else: "unrelated"),
+          "observed_at" =>
+            DateTime.to_iso8601(DateTime.add(~U[2020-01-01 00:00:00Z], index, :second))
+        })
+      end
+
+    {:ok, view, _} = live_with_sandbox(conn, "/memory/records")
+    assert has_element?(view, "#memory-records-pagination-range", "1–25/127")
+    sorting = [%{"columnId" => "observed_at", "direction" => "asc"}]
+    render_hook(view, "search", %{"q" => "matched", "sorting" => sorting})
+    assert has_element?(view, "#memory-records-pagination-range", "1–25/52")
+    assert has_element?(view, "#record-#{hd(records).id}")
+
+    render_click(view, "page", %{"current" => "2"})
+    assert has_element?(view, "#memory-records-pagination-range", "26–50/52")
+    refute has_element?(view, "#record-#{hd(records).id}")
+
+    render_click(view, "page", %{"current" => "3"})
+    assert has_element?(view, "#memory-records-pagination-range", "51–52/52")
+    assert has_element?(view, "#record-#{Enum.at(records, 51).id}")
+    refute has_element?(view, "#record-#{Enum.at(records, 52).id}")
+
+    render_hook(view, "search", %{"q" => "unrelated"})
+    assert has_element?(view, "#memory-records-pagination-range", "1–25/75")
+  end
+
   test "forget with a reason removes the record from the default list", %{conn: conn} do
     r = remember(%{"title" => "Stale fact"})
     {:ok, view, _} = live_with_sandbox(conn, "/memory/records")

@@ -2,7 +2,7 @@ import {createElement, useLayoutEffect, useRef, useState} from "react"
 import {flushSync} from "react-dom"
 import {createRoot} from "react-dom/client"
 import {DataGrid} from "@duskmoon-dev/components/data-grid"
-import {matchesFilter, normalizeText} from "@duskmoon-dev/data-grid-core"
+import {compareValues, matchesFilter, normalizeText} from "@duskmoon-dev/data-grid-core"
 
 export {ClientUsageGrid} from "./client_usage_grid.js"
 
@@ -47,15 +47,15 @@ function cellValue(cell, type) {
   return value ?? null
 }
 
-function ServerSearchGrid({rows, pagination, serverRules, serverKeyword, onQueryChange, ...props}) {
+function ServerSearchGrid({rows, pagination, serverRules, serverKeyword, serverSorting, serverPage, onQueryChange, ...props}) {
   // LiveView returns the accepted search and its rows. Preserve grid focus and view
   // state when a bookmark or browser navigation changes the accepted conditions.
-  const confirmedQuery = JSON.stringify([serverKeyword, serverRules])
+  const confirmedQuery = JSON.stringify([serverKeyword, serverRules, serverPage ? serverSorting : null])
   const [confirmed, setConfirmed] = useState(confirmedQuery)
   const [query, setQuery] = useState(() => ({
     keyword: serverKeyword ?? "",
     filters: serverRules,
-    sorting: [],
+    sorting: serverSorting,
     pageIndex: 0,
     pageSize: 10
   }))
@@ -64,11 +64,11 @@ function ServerSearchGrid({rows, pagination, serverRules, serverKeyword, onQuery
   if (confirmed !== confirmedQuery) {
     const keyword = serverKeyword ?? query.keyword
     const active = filters.concat(serverRules)
+    const sorting = serverPage ? serverSorting : query.sorting
     setConfirmed(confirmedQuery)
-    if (keyword !== query.keyword || !serverRules.every(rule => query.filters.some(current =>
-      current.columnId === rule.columnId && current.operator === rule.operator && JSON.stringify(current.value) === JSON.stringify(rule.value))) ||
-      active.length !== query.filters.length) {
-      setQuery({...query, keyword, filters: active, pageIndex: 0})
+    if (JSON.stringify([keyword, active, sorting]) !==
+        JSON.stringify([query.keyword, query.filters, query.sorting])) {
+      setQuery({...query, keyword, filters: active, sorting, pageIndex: 0})
     }
   }
 
@@ -81,18 +81,28 @@ function ServerSearchGrid({rows, pagination, serverRules, serverKeyword, onQuery
       const column = columns.get(rule.columnId)
       return column && matchesFilter(row[column.field], rule, column.valueType)
     })) : rows
+  const sorted = !serverPage && query.sorting.length ? filtered.toSorted((left, right) => {
+    for (const {columnId, direction} of query.sorting) {
+      const column = columns.get(columnId)
+      if (!column) continue
+      const result = compareValues(left[column.field], right[column.field], column.valueType)
+      if (result) return direction === "desc" ? -result : result
+    }
+    return 0
+  }) : filtered
   const {pageIndex, pageSize} = query
 
   return createElement(DataGrid, {
     ...props,
     mode: "server",
     query,
-    rows: pagination ? filtered.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize) : filtered,
+    rows: pagination ? sorted.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize) : sorted,
     rowCount: filtered.length,
     pagination,
     onQueryChange: next => {
       setQuery(next)
-      if (next.keyword !== query.keyword || next.filters !== query.filters) onQueryChange(next)
+      if (JSON.stringify([next.keyword, next.filters, next.sorting]) !==
+          JSON.stringify([query.keyword, query.filters, query.sorting])) onQueryChange(next)
     }
   })
 }
@@ -123,6 +133,7 @@ export function mountAdminDataGrid(element, updateFilters) {
       const metadata = JSON.parse(element.dataset.columns)
       const values = JSON.parse(element.dataset.filterValues)
       const keywordField = element.dataset.keywordField
+      const serverPage = element.dataset.serverPage === "true"
       const serverFields = new Set(metadata.map(column => column.filter_field).filter(Boolean))
       const showGrid = sourceRows.length > 0 || serverFields.size > 0 || keywordField || element.dataset.showEmpty === "true"
       const valid = headers.length > 0 && showGrid &&
@@ -139,7 +150,7 @@ export function mountAdminDataGrid(element, updateFilters) {
       const columns = headers.map((header, index) => {
         const {id: columnId, filter_field: filterField, filter_options: filterOptions,
           filter_operators: operators, value_type: valueType = filterOptions ? "enum" : "text",
-          filter_label: filterLabel, hidden, label: columnLabel} = metadata[index] || {}
+          filter_label: filterLabel, hidden, label: columnLabel, sort} = metadata[index] || {}
         const id = columnId || filterField || String(index)
         const label = columnLabel || searchText(header) ||
           header.querySelector("[aria-label]")?.getAttribute("aria-label") || id
@@ -148,7 +159,7 @@ export function mountAdminDataGrid(element, updateFilters) {
         const narrow = header.classList.contains("w-px") || sourceRows[0]?.cells[index].classList.contains("w-px")
         const width = buttons > 0 ? Math.max(96, buttons * 42 + 28) : narrow ? 64 : undefined
 
-        const localFilter = buttons === 0 && !header.querySelector("input, select") &&
+        const localFilter = !serverPage && buttons === 0 && !header.querySelector("input, select") &&
           !sourceRows.some(row => row.cells[index].querySelector('input[type="checkbox"]'))
         const filter = operators ? {control: valueType, operators,
           ...(valueType === "timestamp" && {presentation: "date-time-picker"})}
@@ -158,7 +169,7 @@ export function mountAdminDataGrid(element, updateFilters) {
 
         return {
           id, field: id, label: filterLabel || label, valueType, searchable: true,
-          filter, serverFilter: Boolean(filterField),
+          filter, sort, serverFilter: Boolean(filterField),
           width, wrap: true, hidden, hideable: buttons === 0 && !header.querySelector("input, button, select"),
           renderHeader: () => createElement(NativeCell, {cell: header, grid: this}),
           renderCell: (_value, row) =>
@@ -167,7 +178,8 @@ export function mountAdminDataGrid(element, updateFilters) {
       })
       const rows = sourceRows.map(row => {
         if (!rowIds.has(row)) rowIds.set(row, String(++nextRowId))
-        const record = {id: rowIds.get(row), cells: Array.from(row.cells)}
+        const id = row.dataset.gridRowId || row.querySelector("[data-grid-row-id]")?.dataset.gridRowId
+        const record = {id: id ?? rowIds.get(row), cells: Array.from(row.cells)}
         record.cells.forEach((cell, index) => {
           const {id, valueType} = columns[index]
           record[id] = cellValue(cell, valueType)
@@ -175,12 +187,17 @@ export function mountAdminDataGrid(element, updateFilters) {
         return record
       })
 
-      const serverRules = [...serverFields].flatMap(columnId => {
+      const rules = filters => filters.filter(rule => serverFields.has(rule.columnId))
+        .map(({columnId, operator, value}) => ({columnId, operator, value}))
+      const fullRules = Array.isArray(values.rules)
+      const serverRules = fullRules ? rules(values.rules) : [...serverFields].flatMap(columnId => {
         const value = values[columnId]
         return value == null || value === "" ? [] :
           [typeof value === "object" && !Array.isArray(value) ? {columnId, ...value} :
             {columnId, operator: Array.isArray(value) ? "range" : "eq", value}]
       })
+      const sorting = list => (list || []).map(({columnId, direction}) => ({columnId, direction}))
+      const serverSorting = sorting(values.sorting)
       const serverSearch = serverFields.size > 0 || keywordField
 
       display.hidden = false
@@ -195,15 +212,22 @@ export function mountAdminDataGrid(element, updateFilters) {
         onViewChange: view => { this.view = view },
         ...(serverSearch && {
           serverRules,
+          serverPage,
           serverKeyword: keywordField ? values[keywordField] || "" : undefined,
+          serverSorting,
           onQueryChange: query => {
-            const filters = Object.fromEntries(
-              query.filters.filter(rule => serverFields.has(rule.columnId)).map(({columnId, operator, value}) =>
+            const active = rules(query.filters)
+            const filters = fullRules ? {rules: active} : Object.fromEntries(
+              active.map(({columnId, operator, value}) =>
                 [columnId, ["eq", "range"].includes(operator) ? value : {operator, value}])
             )
             if (keywordField) filters[keywordField] = query.keyword
-            if (Object.keys({...values, ...filters}).some(field =>
-              JSON.stringify(filters[field] ?? "") !== JSON.stringify(values[field] ?? ""))) updateFilters(filters)
+            if (serverPage && columns.some(column => column.sort)) filters.sorting = sorting(query.sorting)
+            const accepted = {...values}
+            if (fullRules) accepted.rules = serverRules
+            if (filters.sorting) accepted.sorting = serverSorting
+            if (Object.keys({...accepted, ...filters}).some(field =>
+              JSON.stringify(filters[field] ?? "") !== JSON.stringify(accepted[field] ?? ""))) updateFilters(filters)
           }
         }),
         search: {label: element.dataset.searchLabel},

@@ -154,10 +154,33 @@ defmodule Backplane.Admin.LogsComponents do
   end
 
   def parse_time_range(params) when is_map(params) do
-    %{
-      since: parse_datetime(params["since"]) || default_since(),
-      until: parse_datetime(params["until"]) || default_until()
-    }
+    with {:ok, since} <- url_bound(params["since"], &default_since/0),
+         {:ok, until} <- url_bound(params["until"], &default_until/0) do
+      time_range(since, until)
+    end
+  end
+
+  defp url_bound(nil, default), do: {:ok, default.()}
+  defp url_bound("open", _default), do: {:ok, nil}
+
+  defp url_bound(value, _default) when is_binary(value) and byte_size(value) <= 64 do
+    case parse_datetime(value) do
+      %DateTime{} = datetime -> {:ok, datetime}
+      nil -> :error
+    end
+  end
+
+  defp url_bound(_, _), do: :error
+
+  def invalid_log_range(socket) do
+    Phoenix.LiveView.put_flash(
+      socket,
+      :error,
+      dgettext(
+        "errors",
+        "Enter a valid time range with at least one endpoint and a start no later than the end."
+      )
+    )
   end
 
   def grid_timestamp(%DateTime{} = datetime) do
@@ -170,37 +193,66 @@ defmodule Backplane.Admin.LogsComponents do
     filters
     |> filter_query_params()
     |> Map.take(fields)
-    |> Map.put("time_range", [grid_timestamp(filters[:since]), grid_timestamp(filters[:until])])
+    |> then(fn values ->
+      if filters[:since] || filters[:until],
+        do:
+          Map.put(values, "time_range", [
+            grid_timestamp(filters[:since]),
+            grid_timestamp(filters[:until])
+          ]),
+        else: values
+    end)
   end
 
   def patch_grid_filters(socket, params, fields) do
-    filters =
-      params
-      |> Map.take(fields)
-      |> Map.filter(fn {_name, value} -> is_binary(value) and value != "" end)
-      |> Map.merge(grid_range(params["time_range"], socket.assigns.filters))
+    with {:ok, range} <- grid_range(Map.fetch(params, "time_range"), socket.assigns.filters) do
+      filters =
+        params
+        |> Map.take(fields)
+        |> Map.filter(fn {_name, value} -> is_binary(value) and value != "" end)
+        |> Map.merge(filter_query_params(range))
 
-    size = socket.assigns.page_size
-    query = if size == @page_size, do: filters, else: Map.put(filters, "page_size", size)
-    patch_log_query(socket, query)
+      size = socket.assigns.page_size
+      query = if size == @page_size, do: filters, else: Map.put(filters, "page_size", size)
+      patch_log_query(socket, query)
+    else
+      :error -> invalid_log_range(socket)
+    end
   end
 
-  defp grid_range([since, until], current) do
-    filter_query_params(%{
-      since: grid_bound(since, current[:since]),
-      until: grid_bound(until, current[:until])
-    })
+  defp grid_range(:error, _current), do: {:ok, %{}}
+
+  defp grid_range({:ok, [since, until]}, current) do
+    with {:ok, since} <- grid_bound(since, current[:since]),
+         {:ok, until} <- grid_bound(until, current[:until]) do
+      time_range(since, until)
+    end
   end
 
-  defp grid_range(_, _), do: %{}
+  defp grid_range(_, _), do: :error
 
-  # The browser's timestamp validator supports milliseconds. Keep the original
-  # bound when the operator adjusts another condition without changing this one.
-  defp grid_bound(value, previous) when is_binary(value) and byte_size(value) <= 64 do
-    if value == grid_timestamp(previous), do: previous, else: parse_datetime(value)
+  defp time_range(nil, nil), do: :error
+
+  defp time_range(since, until) do
+    if since && until && DateTime.after?(since, until),
+      do: :error,
+      else: {:ok, %{since: since, until: until}}
   end
 
-  defp grid_bound(_, _), do: nil
+  # The browser supports milliseconds. Preserve an unchanged URL bound's original precision.
+  @grid_timestamp ~r/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/
+  defp grid_bound(nil, _previous), do: {:ok, nil}
+
+  defp grid_bound(value, previous) when is_binary(value) and byte_size(value) <= 29 do
+    with true <- Regex.match?(@grid_timestamp, value),
+         {:ok, datetime, _offset} <- DateTime.from_iso8601(value) do
+      {:ok, if(value == grid_timestamp(previous), do: previous, else: datetime)}
+    else
+      _ -> :error
+    end
+  end
+
+  defp grid_bound(_, _), do: :error
 
   defp patch_log_query(socket, params, path \\ nil) do
     query = URI.encode_query(params)
@@ -209,50 +261,47 @@ defmodule Backplane.Admin.LogsComponents do
   end
 
   def parse_llm_filters(params) do
-    time = parse_time_range(params)
-
-    %{
-      since: time.since,
-      until: time.until,
-      model: blank_to_nil(params["model"]),
-      outcome: blank_to_nil(params["outcome"]),
-      trace_id: blank_to_nil(params["trace_id"]),
-      request_id: blank_to_nil(params["request_id"]),
-      provider_id: blank_to_nil(params["provider_id"])
-    }
-    |> drop_nil_values()
+    with {:ok, time} <- parse_time_range(params) do
+      %{
+        model: blank_to_nil(params["model"]),
+        outcome: blank_to_nil(params["outcome"]),
+        trace_id: blank_to_nil(params["trace_id"]),
+        request_id: blank_to_nil(params["request_id"]),
+        provider_id: blank_to_nil(params["provider_id"])
+      }
+      |> drop_nil_values()
+      |> Map.merge(time)
+    end
   end
 
   def parse_mcp_filters(params) do
-    time = parse_time_range(params)
-
-    %{
-      since: time.since,
-      until: time.until,
-      rpc_method: blank_to_nil(params["rpc_method"]),
-      operation: blank_to_nil(params["operation"]),
-      outcome: blank_to_nil(params["outcome"]),
-      trace_id: blank_to_nil(params["trace_id"]),
-      request_id: blank_to_nil(params["request_id"]),
-      auth_kind: blank_to_nil(params["auth_kind"]),
-      tool_name: blank_to_nil(params["tool_name"]),
-      upstream_name: blank_to_nil(params["upstream_name"])
-    }
-    |> drop_nil_values()
+    with {:ok, time} <- parse_time_range(params) do
+      %{
+        rpc_method: blank_to_nil(params["rpc_method"]),
+        operation: blank_to_nil(params["operation"]),
+        outcome: blank_to_nil(params["outcome"]),
+        trace_id: blank_to_nil(params["trace_id"]),
+        request_id: blank_to_nil(params["request_id"]),
+        auth_kind: blank_to_nil(params["auth_kind"]),
+        tool_name: blank_to_nil(params["tool_name"]),
+        upstream_name: blank_to_nil(params["upstream_name"])
+      }
+      |> drop_nil_values()
+      |> Map.merge(time)
+    end
   end
 
   def parse_audit_filters(params) do
-    time = parse_time_range(params)
-
-    %{
-      since: time.since,
-      until: time.until,
-      tool_name: blank_to_nil(params["tool_name"]),
-      skill_name: blank_to_nil(params["skill_name"]),
-      status: blank_to_nil(params["status"]),
-      client_id: blank_to_nil(params["client_id"])
-    }
-    |> drop_nil_values()
+    with {:ok, time} <- parse_time_range(params) do
+      %{
+        tool_name: blank_to_nil(params["tool_name"]),
+        skill_name: blank_to_nil(params["skill_name"]),
+        status: blank_to_nil(params["status"]),
+        client_id: blank_to_nil(params["client_id"])
+      }
+      |> drop_nil_values()
+      |> Map.merge(time)
+    end
   end
 
   def parse_cursor(nil), do: nil
@@ -278,8 +327,11 @@ defmodule Backplane.Admin.LogsComponents do
   def filter_query_params(filters, extra \\ %{}) do
     filters
     |> Map.merge(extra)
-    |> Enum.reject(fn {_key, value} -> is_nil(value) or value == "" end)
+    |> Enum.reject(fn {key, value} ->
+      (is_nil(value) and key not in [:since, :until]) or value == ""
+    end)
     |> Map.new(fn
+      {key, nil} when key in [:since, :until] -> {to_string(key), "open"}
       {:since, %DateTime{} = dt} -> {"since", DateTime.to_iso8601(dt)}
       {:until, %DateTime{} = dt} -> {"until", DateTime.to_iso8601(dt)}
       {key, value} -> {to_string(key), to_string(value)}

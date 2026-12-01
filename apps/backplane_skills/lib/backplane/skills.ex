@@ -315,19 +315,45 @@ defmodule Backplane.Skills do
       |> maybe_tag_filter(tag)
       |> maybe_text_filter(q)
       |> maybe_size_filter(Keyword.get(opts, :size_filter))
+      |> then(fn query ->
+        Enum.reduce(Keyword.get(opts, :size_filters, []), query, &maybe_size_filter(&2, &1))
+      end)
 
     total = Repo.aggregate(base, :count, :id)
 
     skills =
       base
       |> maybe_select_invocation_policy(opts)
-      |> order_by([s], asc: s.name)
+      |> browse_order(Keyword.get(opts, :sorting, []))
       |> offset(^((page - 1) * per_page))
       |> limit(^per_page)
       |> Repo.all()
 
     %{skills: skills, total: total}
   end
+
+  defp browse_order(query, []), do: order_by(query, [s], asc: s.name, asc: s.id)
+
+  defp browse_order(query, rules) do
+    rules
+    |> Enum.reduce(query, fn
+      %{"columnId" => "name", "direction" => direction}, query ->
+        order_by(query, [s], [
+          {^browse_direction(direction),
+           fragment("normalize(lower(normalize(?, NFKC)), NFKC) COLLATE \"C\"", s.name)}
+        ])
+
+      %{"columnId" => "size_bytes", "direction" => direction}, query ->
+        order_by(query, [s], [{^browse_direction(direction), s.size_bytes}])
+
+      _, query ->
+        query
+    end)
+    |> order_by([s], asc: s.id)
+  end
+
+  defp browse_direction("desc"), do: :desc_nulls_first
+  defp browse_direction(_), do: :asc_nulls_last
 
   defp maybe_size_filter(query, bytes) when is_integer(bytes),
     do: where(query, [s], s.size_bytes == ^bytes)
@@ -341,6 +367,7 @@ defmodule Backplane.Skills do
 
   defp maybe_size_filter(query, %{"operator" => op, "value" => bytes}) when is_integer(bytes) do
     case op do
+      "eq" -> where(query, [s], s.size_bytes == ^bytes)
       "gt" -> where(query, [s], s.size_bytes > ^bytes)
       "gte" -> where(query, [s], s.size_bytes >= ^bytes)
       "lt" -> where(query, [s], s.size_bytes < ^bytes)
@@ -348,6 +375,9 @@ defmodule Backplane.Skills do
       _ -> query
     end
   end
+
+  defp maybe_size_filter(query, %{"operator" => "range", "value" => [_, _] = range}),
+    do: maybe_size_filter(query, range)
 
   defp maybe_size_filter(query, _), do: query
 

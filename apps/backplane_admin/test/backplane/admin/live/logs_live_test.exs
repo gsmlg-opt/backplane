@@ -135,6 +135,63 @@ defmodule Backplane.Admin.LogsLiveTest do
     assert has_element?(view, "#llm-logs-table a[href='#{path}/#{other.id}']")
   end
 
+  test "open log bounds survive URL round-trips and invalid grid ranges leave the query intact",
+       %{conn: conn} do
+    endpoint = ~U[2020-01-01 00:00:00.000000Z]
+    past = insert_llm_log(%{inserted_at: DateTime.add(endpoint, -1, :millisecond)})
+    boundary = insert_llm_log(%{inserted_at: endpoint})
+    future = insert_llm_log(%{inserted_at: DateTime.add(endpoint, 1, :millisecond)})
+    path = "/system/logs/llm"
+    {:ok, view, _} = live_with_sandbox(conn, path)
+    assert_patch(view, path)
+    link = &"#llm-logs-table a[href='#{path}/#{&1.id}']"
+
+    render_hook(view, "grid_filter_logs", %{"time_range" => [nil, "2020-01-01T08:00:00+08:00"]})
+    upper_url = assert_patch(view)
+
+    assert URI.decode_query(URI.parse(upper_url).query) ==
+             %{"since" => "open", "until" => "2020-01-01T00:00:00Z"}
+
+    assert has_element?(view, link.(past))
+    assert has_element?(view, link.(boundary))
+    refute has_element?(view, link.(future))
+
+    for range <- [
+          [nil, nil],
+          [nil, "2020-01-01T00:00:00"],
+          [nil, "2020-02-30T00:00:00Z"],
+          [nil, "2020-01-01T00:00:00.0000Z"],
+          ["2020-01-01T00:00:01Z", "2020-01-01T00:00:00Z"]
+        ] do
+      assert render_hook(view, "grid_filter_logs", %{"time_range" => range}) =~
+               "Enter a valid time range"
+
+      assert has_element?(view, link.(past))
+      refute has_element?(view, link.(future))
+    end
+
+    render_hook(view, "grid_filter_logs", %{"time_range" => ["2020-01-01T00:00:00Z", nil]})
+
+    assert URI.decode_query(URI.parse(assert_patch(view)).query) ==
+             %{"since" => "2020-01-01T00:00:00Z", "until" => "open"}
+
+    refute has_element?(view, link.(past))
+    assert has_element?(view, link.(boundary))
+    assert has_element?(view, link.(future))
+
+    render_patch(view, upper_url)
+    assert has_element?(view, link.(past))
+    refute has_element?(view, link.(future))
+
+    html = render_patch(view, path <> "?since=open&until=open")
+    assert html =~ "Enter a valid time range"
+    refute has_element?(view, "#llm-logs-table tbody tr")
+
+    render_hook(view, "grid_filter_logs", %{})
+    assert_patch(view, path)
+    refute has_element?(view, link.(boundary))
+  end
+
   test "audit pagination jumps to the last matching page and resets on page size changes", %{
     conn: conn
   } do
