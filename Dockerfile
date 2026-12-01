@@ -14,7 +14,14 @@ ENV MIX_ENV=prod DUSKMOON_NATIVE_MODE=precompiled LANG=C.UTF-8
 WORKDIR /app
 
 COPY --from=beam-tools /usr/local /usr/local
-RUN apt-get update \
+# Prefer the Azure runner's Ubuntu mirror with the distribution servers as fallbacks.
+RUN printf 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://archive.ubuntu.com/ubuntu/\tpriority:2\n' > /etc/apt/archive-mirrors.txt \
+  && printf 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://security.ubuntu.com/ubuntu/\tpriority:2\n' > /etc/apt/security-mirrors.txt \
+  && sed -i \
+    -e 's|^URIs: http://archive.ubuntu.com/ubuntu/$|URIs: mirror+file:/etc/apt/archive-mirrors.txt|' \
+    -e 's|^URIs: http://security.ubuntu.com/ubuntu/$|URIs: mirror+file:/etc/apt/security-mirrors.txt|' \
+    /etc/apt/sources.list.d/ubuntu.sources \
+  && apt-get update \
   && apt-get install -y --no-install-recommends \
     build-essential ca-certificates curl git unzip \
     libncurses6 libodbc2 libsctp1 libssl3t64 libstdc++6 netbase \
