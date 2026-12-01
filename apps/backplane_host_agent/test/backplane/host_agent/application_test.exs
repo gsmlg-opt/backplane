@@ -18,21 +18,28 @@ defmodule Backplane.HostAgent.ApplicationTest do
   test "does not supervise the worker when application autostart is disabled" do
     Application.put_env(:backplane_host_agent, :start_on_application, false)
 
-    assert HostAgentApplication.child_specs() == api_children()
+    assert HostAgentApplication.child_specs() == base_children()
   end
 
   test "supervises the worker when application autostart is enabled" do
     Application.put_env(:backplane_host_agent, :start_on_application, true)
 
     assert HostAgentApplication.child_specs() ==
-             api_children() ++
+             base_children() ++
                [Backplane.HostAgent.Worker]
   end
 
-  defp api_children do
+  defp base_children do
     [
+      {Registry, keys: :unique, name: Backplane.HostAgent.ConfiguredMCP.Registry},
+      Backplane.HostAgent.ConfiguredMCP,
       {DynamicSupervisor,
-       strategy: :one_for_one, name: Backplane.HostAgent.ApiForwarderSupervisor}
+       strategy: :one_for_one, name: Backplane.HostAgent.ApiForwarderSupervisor},
+      Supervisor.child_spec(
+        {DynamicSupervisor,
+         strategy: :one_for_one, name: Backplane.HostAgent.Diagnostics.RuntimeSupervisor},
+        id: Backplane.HostAgent.Diagnostics.RuntimeSupervisor
+      )
     ]
   end
 end
