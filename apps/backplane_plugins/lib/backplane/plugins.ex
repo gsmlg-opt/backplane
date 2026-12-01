@@ -16,10 +16,13 @@ defmodule Backplane.Plugins do
     with {:ok, ids} <- Ecto.Type.cast({:array, Ecto.UUID}, ids) do
       ids = Enum.uniq(ids)
 
+      query = from p in Plugin, where: p.id in ^ids
+
       Repo.transact(fn ->
-        query = from p in Plugin, where: p.id in ^ids
-        {count, _} = update_enabled(query, enabled)
-        if count == length(ids), do: {:ok, count}, else: {:error, :not_found}
+        with :ok <- check_sources(query, enabled) do
+          {count, _} = update_enabled(query, enabled)
+          if count == length(ids), do: {:ok, count}, else: {:error, :not_found}
+        end
       end)
     else
       _ -> {:error, :not_found}
@@ -27,13 +30,37 @@ defmodule Backplane.Plugins do
   end
 
   def set_enabled(id, enabled) when is_boolean(enabled) do
-    with {:ok, id} <- Ecto.UUID.cast(id),
-         query = from(p in Plugin, where: p.id == ^id, select: p),
-         {1, [plugin]} <- update_enabled(query, enabled) do
-      {:ok, plugin}
+    with {:ok, id} <- Ecto.UUID.cast(id) do
+      query = from p in Plugin, where: p.id == ^id
+
+      Repo.transact(fn ->
+        with :ok <- check_sources(query, enabled) do
+          case update_enabled(select(query, [p], p), enabled) do
+            {1, [plugin]} -> {:ok, plugin}
+            _ -> {:error, :not_found}
+          end
+        end
+      end)
     else
       _ -> {:error, :not_found}
     end
+  end
+
+  defp check_sources(_plugins, false), do: :ok
+
+  defp check_sources(plugins, true) do
+    source_ids = select(plugins, [p], p.source_id)
+
+    states =
+      Repo.all(
+        from s in Source,
+          where: s.id in subquery(source_ids),
+          order_by: s.id,
+          lock: "FOR SHARE",
+          select: s.enabled
+      )
+
+    if Enum.all?(states), do: :ok, else: {:error, :source_disabled}
   end
 
   defp update_enabled(query, enabled),
@@ -65,14 +92,22 @@ defmodule Backplane.Plugins do
 
   def update_source(%Source{id: id}, attrs) do
     Repo.transact(fn ->
-      case Repo.one(from s in Source, where: s.id == ^id, lock: "FOR UPDATE") do
+      with %Source{} = source <-
+             Repo.one(from s in Source, where: s.id == ^id, lock: "FOR UPDATE"),
+           {:ok, saved} <- source |> Source.changeset(attrs) |> Repo.update() do
+        if source.enabled and not saved.enabled do
+          update_enabled(from(p in Plugin, where: p.source_id == ^id and p.enabled), false)
+        end
+
+        {:ok, saved}
+      else
         nil -> {:error, :not_found}
-        source -> source |> Source.changeset(attrs) |> Repo.update()
+        error -> error
       end
     end)
   end
 
-  def delete_source(%Source{} = source), do: Repo.delete(source)
+  def delete_source(%Source{} = source), do: Repo.delete(source, allow_stale: true)
   def sync_source(id, opts \\ []), do: Backplane.Plugins.Sync.run(id, opts)
 
   def import_archive(bytes, attrs \\ %{}) when is_binary(bytes) do
@@ -81,9 +116,10 @@ defmodule Backplane.Plugins do
   end
 
   def import_files(files, attrs \\ %{}) do
-    with {:ok, files} <- Backplane.Plugins.Package.normalize(files),
+    with {:ok, files, modes} <-
+           Backplane.Plugins.Package.normalize(files, value(attrs, :file_modes, %{})),
          {:ok, package} <- PluginProtocol.load(files),
-         {:ok, artifact} <- Archive.pack(files, modes: value(attrs, :file_modes, %{})) do
+         {:ok, artifact} <- Archive.pack(files, modes: modes) do
       manifest = package.manifest
       publisher = value(attrs, :publisher, "local")
       identity = value(attrs, :identity, publisher <> "/" <> manifest["name"])
@@ -91,9 +127,14 @@ defmodule Backplane.Plugins do
       commit = value(attrs, :source_commit)
 
       Repo.transact(fn ->
+        source_id = import_source_id(identity, value(attrs, :source_id))
+        lock_import_source(source_id)
         lock("plugin:" <> identity)
 
         existing_plugin = Repo.get_by(Plugin, identity: identity)
+
+        if existing_plugin && existing_plugin.source_id != source_id,
+          do: Repo.rollback(:source_mismatch)
 
         if existing_plugin && value(attrs, :create_only, false), do: Repo.rollback(:plugin_exists)
 
@@ -105,7 +146,7 @@ defmodule Backplane.Plugins do
                   identity: identity,
                   publisher: publisher,
                   name: manifest["name"],
-                  source_id: value(attrs, :source_id)
+                  source_id: source_id
                 })
               )
             )
@@ -145,6 +186,35 @@ defmodule Backplane.Plugins do
 
         {:ok, release}
       end)
+    end
+  end
+
+  defp import_source_id(identity, supplied_id) do
+    identity_id = identity_source_id(identity)
+
+    if identity_id && supplied_id && identity_id != supplied_id,
+      do: Repo.rollback(:source_mismatch)
+
+    supplied_id || identity_id ||
+      Repo.one(from p in Plugin, where: p.identity == ^identity, select: p.source_id)
+  end
+
+  defp identity_source_id("source:" <> identity) do
+    case String.split(identity, "/", parts: 2) do
+      [id, _key] -> if Ecto.UUID.cast(id) == {:ok, id}, do: id
+      _ -> nil
+    end
+  end
+
+  defp identity_source_id(_identity), do: nil
+
+  defp lock_import_source(nil), do: :ok
+
+  defp lock_import_source(id) do
+    case Repo.one(from s in Source, where: s.id == ^id, lock: "FOR SHARE", select: s.enabled) do
+      true -> :ok
+      false -> Repo.rollback(:source_disabled)
+      nil -> Repo.rollback(:not_found)
     end
   end
 
@@ -505,7 +575,7 @@ defmodule Backplane.Plugins do
       plugin_id: plugin.id,
       identity: plugin.identity,
       publisher: plugin.publisher,
-      name: plugin.name,
+      name: release.manifest["name"],
       release_id: release.id,
       manifest: release.manifest,
       upstream_version: release.upstream_version,

@@ -193,13 +193,14 @@ defmodule Backplane.Plugins.RegistryTest do
     assert Bitwise.band(stat.mode, 0o777) == 0o755
   end
 
-  test "Codex exports require original unique names and allow explicit independent identity scope" do
+  test "Codex exports resolve equal priorities by identity within the selected scope" do
     {:ok, first} = Plugins.import_files(files(), %{publisher: "first"})
     {:ok, second} = Plugins.import_files(files("other"), %{publisher: "second"})
     {:ok, _} = Plugins.publish_release(first.id)
     {:ok, _} = Plugins.publish_release(second.id)
     assert first.plugin_id != second.plugin_id
-    assert {:error, :duplicate_codex_plugin_name} = Plugins.Codex.snapshot()
+    assert {:ok, _, [%{plugin_id: preferred}]} = Plugins.Codex.snapshot()
+    assert preferred == first.plugin_id
     assert {:ok, snapshot, [mapping]} = Plugins.Codex.snapshot(plugin_ids: [first.plugin_id])
     assert mapping.plugin_id == first.plugin_id
 
@@ -242,6 +243,7 @@ defmodule Backplane.Plugins.RegistryTest do
 
     {:ok, duplicate} = Plugins.import_files(renamed_files, %{publisher: "another"})
     {:ok, _} = Plugins.publish_release(duplicate.id)
-    assert {:error, :duplicate_codex_plugin_name} = Plugins.Codex.snapshot()
+    assert {:ok, _, [%{plugin_id: preferred}]} = Plugins.Codex.snapshot()
+    assert preferred == duplicate.plugin_id
   end
 end

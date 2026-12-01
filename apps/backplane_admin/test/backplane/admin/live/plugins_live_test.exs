@@ -47,7 +47,7 @@ defmodule Backplane.Admin.PluginsLiveTest do
     refute html =~ "#{release.artifact}"
   end
 
-  test "upstream plugin labels follow the source name and retain the original publisher after deletion",
+  test "upstream plugin labels follow the source name and disappear when their source is deleted",
        %{conn: conn} do
     {:ok, source} =
       Plugins.create_source(%{name: "OpenAI Plugins", url: "https://github.com/openai/plugins"})
@@ -77,9 +77,7 @@ defmodule Backplane.Admin.PluginsLiveTest do
 
     {:ok, _} = Plugins.delete_source(renamed)
     {:ok, catalog, _} = live(conn, "/plugins")
-    assert has_element?(catalog, link, "ui-plugin")
-    assert has_element?(catalog, "#plugin-catalog tbody td", "OpenAI Plugins")
-    refute has_element?(catalog, link, identity)
+    refute has_element?(catalog, link)
   end
 
   test "Craft lists local plugins and excludes imports even after their upstream is deleted",
@@ -248,6 +246,7 @@ defmodule Backplane.Admin.PluginsLiveTest do
         "ref" => "main",
         "kind" => "plugin",
         "interval_seconds" => "600",
+        "priority" => "17",
         "auto_publish" => "false"
       }
     })
@@ -255,21 +254,25 @@ defmodule Backplane.Admin.PluginsLiveTest do
 
     [source] = Plugins.list_sources()
     assert source.interval_seconds == 600
+    assert source.priority == 17
     assert source.enabled
     refute has_element?(view, "#plugin-modal")
     view |> element("#toggle-source-#{source.id}") |> render_click()
     refute Plugins.get_source(source.id).enabled
+    assert has_element?(view, "#sync-source-#{source.id}[disabled]")
+    view |> element("#toggle-source-#{source.id}") |> render_click()
     view |> element("#plugin-source-#{source.id} [phx-click=sync-source]") |> render_click()
     assert render_async(view) =~ "invalid_github_url"
     assert Plugins.get_source(source.id).status == "failed"
     view |> element("#edit-source-#{source.id}") |> render_click()
 
     view
-    |> form("#plugin-source-form", %{"source" => %{"name" => "Renamed source"}})
+    |> form("#plugin-source-form", %{"source" => %{"name" => "Renamed source", "priority" => "0"}})
     |> render_submit()
 
     assert Plugins.get_source(source.id).name == "Renamed source"
-    refute Plugins.get_source(source.id).enabled
+    assert Plugins.get_source(source.id).enabled
+    assert Plugins.get_source(source.id).priority == 0
     view |> element("#delete-source-#{source.id}-confirm") |> render_click()
     assert Plugins.list_sources() == []
   end
@@ -512,13 +515,16 @@ defmodule Backplane.Admin.PluginsLiveTest do
     assert Plugins.catalog().data == []
   end
 
-  test "the Marketplace Plugin header selects every versioned row and retains earlier pins", %{
+  test "the Marketplace Plugin header selects eligible visible rows and retains earlier pins", %{
     conn: conn
   } do
     first = release()
     {:ok, _latest} = Plugins.import_files(package("new version"))
-    {:ok, other} = Plugins.import_files(package(), %{publisher: "partner"})
-    {:ok, _} = Plugins.set_enabled(other.plugin_id, false)
+
+    files =
+      Map.update!(package(), "plugin.json", &String.replace(&1, "ui-plugin", "partner-tool"))
+
+    {:ok, other} = Plugins.import_files(files)
 
     empty =
       Backplane.Repo.insert!(%Backplane.Plugins.Plugin{
@@ -551,11 +557,6 @@ defmodule Backplane.Admin.PluginsLiveTest do
            )
 
     refute has_element?(view, "input[name='marketplace[slug]']")
-    assert Backplane.Plugins.Marketplaces.backplane!().release_ids == []
-
-    view |> marketplace_form(%{}) |> render_submit()
-    assert has_element?(view, "#plugin-form-error", "ui-plugin")
-    assert has_element?(view, header <> "[checked]")
     assert Backplane.Plugins.Marketplaces.backplane!().release_ids == []
 
     render_change(view, "change-marketplace", %{
@@ -602,11 +603,13 @@ defmodule Backplane.Admin.PluginsLiveTest do
       }
     })
 
-    assert has_element?(view, "#plugin-marketplace-form [role=status]", "27 selected")
+    assert has_element?(view, "#plugin-marketplace-form [role=status]", "25 selected. 0 outside")
     view |> marketplace_form(%{"versions" => %{first.plugin_id => first.id}}) |> render_change()
     view |> element("#marketplace-pagination button.pagination-next") |> render_click()
     refute has_element?(view, "#marketplace-enable-#{first.plugin_id}")
-    assert has_element?(view, "#marketplace-enable-#{last.plugin_id}[checked]")
+    refute has_element?(view, "#marketplace-enable-#{last.plugin_id}[checked]")
+    assert has_element?(view, "#marketplace-select-all[aria-checked=false]")
+    assert has_element?(view, "#plugin-marketplace-form [role=status]", "25 selected. 25 outside")
     # LiveView includes an unused-input marker for the untouched version selector.
     render_change(view, "change-marketplace", %{
       "_target" => ["marketplace", "enabled_plugins"],
@@ -651,6 +654,58 @@ defmodule Backplane.Admin.PluginsLiveTest do
     [market] = Backplane.Plugins.Marketplaces.list()
     expected = Enum.take(releases, 25) ++ [last]
     assert Enum.sort(market.release_ids) == Enum.sort(Enum.map(expected, & &1.id))
+  end
+
+  test "marketplace search finds off-page choices and selects only its visible results", %{
+    conn: conn
+  } do
+    releases =
+      for number <- 101..127 do
+        name = "tool-#{number}"
+        files = Map.update!(package(), "plugin.json", &String.replace(&1, "ui-plugin", name))
+        {:ok, release} = Plugins.import_files(files)
+        release
+      end
+
+    first = hd(releases)
+    last = List.last(releases)
+    {:ok, view, _} = live(conn, "/plugins/marketplace/backplane/edit")
+    assert has_element?(view, "#marketplace-pagination-range", "1–25/27")
+    refute has_element?(view, "#marketplace-enable-#{last.plugin_id}")
+    view |> marketplace_form(%{"enabled_plugins" => [first.plugin_id]}) |> render_change()
+    view |> element("#marketplace-pagination button.pagination-next") |> render_click()
+
+    render_hook(view, "marketplace-search", %{"q" => " Tool-127 "})
+    assert has_element?(view, "#marketplace-pagination-range", "1–1/1")
+    assert has_element?(view, "#marketplace-enable-#{last.plugin_id}")
+    refute has_element?(view, "#marketplace-enable-#{first.plugin_id}")
+    assert has_element?(view, "#marketplace-select-all[aria-checked=false]")
+
+    action = %{"_target" => ["marketplace", "select_all"]}
+    checked = %{"enabled_plugins" => [""], "select_all" => "true", "visible" => last.plugin_id}
+    render_change(view, "change-marketplace", Map.put(action, "marketplace", checked))
+    assert has_element?(view, "#marketplace-select-all[aria-checked=true]")
+    assert has_element?(view, "#plugin-marketplace-form [role=status]", "2 selected. 1 outside")
+
+    unchecked = Map.delete(checked, "select_all")
+    render_change(view, "change-marketplace", Map.put(action, "marketplace", unchecked))
+    assert has_element?(view, "#plugin-marketplace-form [role=status]", "1 selected. 1 outside")
+    refute has_element?(view, "#marketplace-enable-#{last.plugin_id}[checked]")
+
+    render_hook(view, "marketplace-search", %{"q" => "missing plugin"})
+    assert has_element?(view, "#marketplace-pagination-range", "0–0/0")
+    assert has_element?(view, "#marketplace-select-all[disabled]")
+    render_change(view, "change-marketplace", Map.put(action, "marketplace", checked))
+    assert has_element?(view, "#plugin-form-error")
+    assert has_element?(view, "#plugin-marketplace-form [role=status]", "1 selected. 1 outside")
+
+    assert {:ok, _, _} =
+             view
+             |> marketplace_form(%{})
+             |> render_submit()
+             |> follow_redirect(conn, "/plugins/marketplace")
+
+    assert Backplane.Plugins.Marketplaces.backplane!().release_ids == [first.id]
   end
 
   test "marketplace selection pins releases and exposes four public agent URLs", %{conn: conn} do
@@ -831,26 +886,29 @@ defmodule Backplane.Admin.PluginsLiveTest do
     assert {:ok, _} = Plugins.artifact(first.plugin_id, first.id)
   end
 
-  test "opening a saved configuration retains a disabled Catalog plugin and its pin", %{
-    conn: conn
-  } do
+  test "a disabled Catalog plugin stays hidden while publishing other choices preserves its pin",
+       %{
+         conn: conn
+       } do
     candidate = release()
 
-    {:ok, market} =
+    {:ok, _market} =
       Backplane.Plugins.Marketplaces.update(Backplane.Plugins.Marketplaces.backplane!(), %{
         release_ids: [candidate.id]
       })
 
     {:ok, _} = Plugins.set_enabled(candidate.plugin_id, false)
 
-    {:ok, view, _} = live(conn, "/plugins/marketplace/new")
-    assert has_element?(view, "table#marketplace-plugins tr", "Disabled in Catalog")
-    assert has_element?(view, "#marketplace-enable-#{candidate.plugin_id}[checked]")
+    files =
+      Map.update!(package(), "plugin.json", &String.replace(&1, "ui-plugin", "other-plugin"))
 
-    assert has_element?(
-             view,
-             "#marketplace-release-#{candidate.plugin_id} option[value='#{candidate.id}'][selected]"
-           )
+    {:ok, other} = Plugins.import_files(files)
+    {:ok, view, _} = live(conn, "/plugins/marketplace/new")
+    refute has_element?(view, "#marketplace-enable-#{candidate.plugin_id}")
+    assert has_element?(view, "#marketplace-pagination-range", "1–1/1")
+    assert Backplane.Plugins.Marketplaces.backplane!().release_ids == [candidate.id]
+
+    view |> marketplace_form(%{"enabled_plugins" => [other.plugin_id]}) |> render_change()
 
     assert {:ok, _, _} =
              view
@@ -858,9 +916,46 @@ defmodule Backplane.Admin.PluginsLiveTest do
              |> render_submit()
              |> follow_redirect(conn, "/plugins/marketplace")
 
-    assert [%{id: id, release_ids: [pin]}] = Backplane.Plugins.Marketplaces.list()
-    assert id == market.id and pin == candidate.id
-    assert {:ok, []} = Backplane.Plugins.Marketplaces.catalog("backplane")
+    both = Enum.sort([candidate.id, other.id])
+    assert Enum.sort(Backplane.Plugins.Marketplaces.backplane!().release_ids) == both
+    assert {:ok, [%{release_id: available}]} = Backplane.Plugins.Marketplaces.catalog("backplane")
+    assert available == other.id
+    {:ok, _} = Plugins.set_enabled(candidate.plugin_id, true)
+    assert {:ok, restored} = Backplane.Plugins.Marketplaces.catalog("backplane")
+    assert Enum.sort(Enum.map(restored, & &1.release_id)) == both
+  end
+
+  test "the marketplace overview shows only the winning source and catalog availability", %{
+    conn: conn
+  } do
+    local = release()
+
+    {:ok, source} =
+      Plugins.create_source(%{
+        name: "Original",
+        url: "https://github.com/example/tools",
+        priority: 2
+      })
+
+    {:ok, remote} =
+      Plugins.import_files(package("preferred"), %{source_id: source.id, publisher: "Original"})
+
+    {:ok, _} = Plugins.update_source(source, %{name: "Renamed upstream"})
+    market = Plugins.Marketplaces.backplane!()
+    {:ok, _} = Plugins.Marketplaces.update(market, %{release_ids: [local.id, remote.id]})
+    {:ok, view, _} = live(conn, "/plugins/marketplace")
+    assert has_element?(view, "li", "Renamed upstream")
+    refute has_element?(view, "li", String.slice(local.artifact_digest, 0, 12))
+
+    {:ok, editor, _} = live(conn, "/plugins/marketplace/backplane/edit")
+    render_hook(editor, "marketplace-search", %{"q" => "renamed upstream"})
+    assert has_element?(editor, "#marketplace-pagination-range", "1–1/1")
+    assert has_element?(editor, "#marketplace-enable-#{remote.plugin_id}[checked]")
+
+    {:ok, _} = Plugins.set_enabled(remote.plugin_id, false)
+    {:ok, view, _} = live(conn, "/plugins/marketplace")
+    refute has_element?(view, "li", "Renamed upstream")
+    assert has_element?(view, "li", String.slice(local.artifact_digest, 0, 12))
   end
 
   test "a submitted name cannot create or modify a different marketplace", %{conn: conn} do

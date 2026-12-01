@@ -146,7 +146,7 @@ defmodule Backplane.Plugins.CraftTest do
     refute Craft.local?(Plugins.get_plugin(external.plugin_id))
     assert {:error, :not_found} = Craft.draft(external.plugin_id)
     assert {:ok, _} = Plugins.delete_source(source)
-    refute Craft.local?(Plugins.get_plugin(external.plugin_id))
+    refute Plugins.get_plugin(external.plugin_id)
 
     assert {:error, :not_found} =
              Craft.revise(external.plugin_id, external.id, @manifest, [], [], %{})

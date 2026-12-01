@@ -29,6 +29,7 @@ defmodule Backplane.Admin.PluginsLive do
        form_error: nil,
        marketplace: nil,
        catalog_selection: MapSet.new(),
+       catalog_filters: %{"q" => ""},
        list_page: PluginTablePage.page([]),
        report_pages: %{},
        support_page: %{},
@@ -62,6 +63,7 @@ defmodule Backplane.Admin.PluginsLive do
        current_path: path,
        selected: selected,
        catalog_selection: MapSet.new(),
+       catalog_filters: %{"q" => ""},
        list_page: PluginTablePage.page([]),
        report_pages: %{},
        support_page: %{}
@@ -73,6 +75,19 @@ defmodule Backplane.Admin.PluginsLive do
   def handle_event("table-page", params, socket) do
     request = PluginTablePage.request(socket.assigns.list_page, params)
     {:noreply, paginate(socket, request)}
+  end
+
+  def handle_event("catalog-filter", params, %{assigns: %{live_action: :index}} = socket) do
+    filters =
+      params
+      |> Map.take(~w(q source status))
+      |> Map.filter(fn {_field, value} -> is_binary(value) and value != "" end)
+      |> Map.put_new("q", "")
+
+    {:noreply,
+     socket
+     |> assign(catalog_filters: filters)
+     |> paginate(%{socket.assigns.list_page | page: 1})}
   end
 
   def handle_event("report-page-" <> id, params, socket) do
@@ -92,7 +107,7 @@ defmodule Backplane.Admin.PluginsLive do
 
   def handle_event(
         "catalog-selection",
-        %{"id" => id},
+        %{"id" => id} = params,
         %{assigns: %{live_action: :index}} = socket
       ) do
     ids = socket.assigns.catalog_selection
@@ -100,11 +115,23 @@ defmodule Backplane.Admin.PluginsLive do
 
     selection =
       cond do
-        id == "page" and MapSet.subset?(page_ids, ids) -> MapSet.difference(ids, page_ids)
-        id == "page" -> MapSet.union(ids, page_ids)
-        not MapSet.member?(page_ids, id) -> ids
-        MapSet.member?(ids, id) -> MapSet.delete(ids, id)
-        true -> MapSet.put(ids, id)
+        id == "page" and params["visible"] != catalog_page_key(socket.assigns.list_page.rows) ->
+          ids
+
+        id == "page" and MapSet.subset?(page_ids, ids) ->
+          MapSet.difference(ids, page_ids)
+
+        id == "page" ->
+          MapSet.union(ids, page_ids)
+
+        not MapSet.member?(page_ids, id) ->
+          ids
+
+        MapSet.member?(ids, id) ->
+          MapSet.delete(ids, id)
+
+        true ->
+          MapSet.put(ids, id)
       end
 
     {:noreply, assign(socket, catalog_selection: selection)}
@@ -125,6 +152,14 @@ defmodule Backplane.Admin.PluginsLive do
          |> assign(catalog_selection: MapSet.new())
          |> reload()
          |> put_flash(:info, dgettext("admin", "%{count} plugins updated", count: count))}
+
+      {:error, :source_disabled} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           dgettext("errors", "Enable the upstream before enabling its plugins.")
+         )}
 
       _ ->
         {:noreply,
@@ -191,7 +226,7 @@ defmodule Backplane.Admin.PluginsLive do
 
       source ->
         fields =
-          ~w(name url ref path kind credential_name outbound_proxy_id auto_publish interval_seconds)a
+          ~w(name url ref path kind credential_name outbound_proxy_id auto_publish interval_seconds priority)a
 
         params = Map.new(fields, fn field -> {to_string(field), Map.get(source, field)} end)
 
@@ -209,7 +244,7 @@ defmodule Backplane.Admin.PluginsLive do
     attrs =
       Map.take(
         attrs,
-        ~w(name url ref path kind credential_name outbound_proxy_id auto_publish interval_seconds)
+        ~w(name url ref path kind credential_name outbound_proxy_id auto_publish interval_seconds priority)
       )
 
     attrs =
@@ -259,7 +294,10 @@ defmodule Backplane.Admin.PluginsLive do
         finish(
           socket,
           Plugins.update_source(source, %{enabled: not source.enabled}),
-          dgettext("admin", "Source schedule updated")
+          if(source.enabled,
+            do: dgettext("admin", "Source and its plugins disabled"),
+            else: dgettext("admin", "Source enabled. Enable its plugins in Catalog.")
+          )
         )
     end
   end
@@ -274,7 +312,7 @@ defmodule Backplane.Admin.PluginsLive do
     finish(
       socket,
       result,
-      dgettext("admin", "Source removed; published releases remain available")
+      dgettext("admin", "Source and its plugins removed")
     )
   end
 
@@ -309,7 +347,7 @@ defmodule Backplane.Admin.PluginsLive do
      |> assign(busy: List.delete(socket.assigns.busy, id))
      |> put_flash(
        :error,
-       dgettext("errors", "Source sync failed; prior published releases remain available")
+       dgettext("errors", "Source sync failed. Check the upstream status and diagnostics.")
      )
      |> reload()}
   end
@@ -360,11 +398,21 @@ defmodule Backplane.Admin.PluginsLive do
     plugin_labels = Map.new(plugins, &{&1.id, plugin_label(&1, source_names)})
     selected = socket.assigns.selected
 
-    releases =
-      cond do
-        selected -> Plugins.list_release_summaries(selected.id)
-        socket.assigns.live_action == :marketplace -> Plugins.list_release_summaries()
-        true -> []
+    releases = if selected, do: Plugins.list_release_summaries(selected.id), else: []
+
+    marketplace = if socket.assigns.live_action == :marketplace, do: Marketplaces.backplane!()
+
+    published =
+      if marketplace do
+        {:ok, entries} = Marketplaces.catalog(marketplace.slug)
+        by_plugin = Map.new(plugins, &{&1.id, catalog_source(&1, source_names)})
+
+        Enum.map(
+          entries,
+          &Map.put(&1, :source_name, Map.get(by_plugin, &1.plugin_id, &1.publisher))
+        )
+      else
+        []
       end
 
     assign(socket,
@@ -384,7 +432,8 @@ defmodule Backplane.Admin.PluginsLive do
           do: Enum.filter(Plugins.list_installations(), &(&1.plugin_id == selected.id)),
           else: []
         ),
-      marketplace: if(socket.assigns.live_action == :marketplace, do: Marketplaces.backplane!()),
+      marketplace: marketplace,
+      published: published,
       credentials:
         if(socket.assigns.live_action == :upstreams,
           do: Enum.map(Credentials.list(), &{&1.name, &1.name}),
@@ -397,7 +446,7 @@ defmodule Backplane.Admin.PluginsLive do
   defp paginate(socket, request) do
     rows =
       case socket.assigns.live_action do
-        :index -> socket.assigns.plugins
+        :index -> catalog_rows(socket.assigns)
         :craft -> Enum.filter(socket.assigns.plugins, &Craft.local?/1)
         :upstreams -> socket.assigns.sources
         :show -> socket.assigns.releases
@@ -405,6 +454,38 @@ defmodule Backplane.Admin.PluginsLive do
       end
 
     assign(socket, list_page: PluginTablePage.page(rows, request))
+  end
+
+  defp catalog_rows(assigns) do
+    %{"q" => q} = filters = assigns.catalog_filters
+    keyword = catalog_text(String.trim(q))
+
+    Enum.filter(assigns.plugins, fn plugin ->
+      source = catalog_source(plugin, assigns.source_names)
+      status = to_string(plugin.enabled)
+
+      (filters["source"] == nil or catalog_text(filters["source"]) == catalog_text(source)) and
+        (filters["status"] == nil or filters["status"] == status) and
+        (keyword == "" or
+           Enum.any?([plugin.name, source, catalog_status(plugin.enabled)], fn value ->
+             String.contains?(catalog_text(value), keyword)
+           end))
+    end)
+  end
+
+  defp catalog_text(value),
+    do: value |> String.normalize(:nfkc) |> String.downcase() |> String.normalize(:nfkc)
+
+  defp catalog_source(plugin, names), do: Map.get(names, plugin.source_id, plugin.publisher)
+
+  defp catalog_status(true), do: dgettext("common", "Enabled")
+  defp catalog_status(false), do: dgettext("common", "Disabled")
+
+  defp catalog_page_key(rows), do: Enum.map_join(rows, ",", & &1.id)
+
+  defp catalog_hidden_count(assigns) do
+    page_ids = MapSet.new(assigns.list_page.rows, & &1.id)
+    assigns.catalog_selection |> MapSet.difference(page_ids) |> MapSet.size()
   end
 
   defp component_details(nil), do: %{status: dgettext("errors", "Release is unavailable")}
@@ -433,7 +514,6 @@ defmodule Backplane.Admin.PluginsLive do
         " · " <> String.slice(release.artifact_digest, 0, 12)
 
   defp plugin_label(plugin, source_names) do
-    # Deleting an upstream clears source_id but retains its identity and publisher.
     if Craft.local?(plugin) do
       plugin.identity
     else
@@ -500,7 +580,7 @@ defmodule Backplane.Admin.PluginsLive do
 
     ~H"""
     <div class="flex items-center gap-2">
-      <input type="checkbox" class="checkbox checkbox-sm shrink-0" id="catalog-select-all" aria-label={dgettext("admin", "Select all plugins on this page")} checked={@selection_state == "true"} phx-hook="SkillConfigSelection" aria-checked={@selection_state} phx-click="catalog-selection" phx-value-id="page" />
+      <input type="checkbox" class="checkbox checkbox-sm shrink-0" id="catalog-select-all" aria-label={dgettext("admin", "Select all plugins on this page")} checked={@selection_state == "true"} phx-hook="SkillConfigSelection" aria-checked={@selection_state} phx-click="catalog-selection" phx-value-id="page" phx-value-visible={catalog_page_key(@list_page.rows)} disabled={@list_page.rows == []} />
       <span>{dgettext("admin", "Plugin")}</span>
     </div>
     """
@@ -569,26 +649,30 @@ defmodule Backplane.Admin.PluginsLive do
       <div :if={@live_action == :index} class="space-y-4">
         <p :if={@plugins == []}>{dgettext("admin", "No plugins yet.")}</p>
         <div :if={MapSet.size(@catalog_selection) > 0} class="flex flex-wrap items-center gap-2 rounded-lg bg-surface-container px-3 py-2">
-          <span role="status" class="text-sm">{dgettext("admin", "%{count} selected", count: MapSet.size(@catalog_selection))}</span>
+          <span role="status" class="text-sm">{dgettext("admin", "%{count} selected", count: MapSet.size(@catalog_selection))}. {dgettext("admin", "%{count} outside this page", count: catalog_hidden_count(assigns))}</span>
           <.dm_btn id="catalog-enable" size="sm" variant="outline" phx-click="catalog-enable" phx-value-enabled="true">{dgettext("admin", "Enable selected")}</.dm_btn>
           <.dm_btn id="catalog-disable" size="sm" variant="outline" phx-click="catalog-enable" phx-value-enabled="false">{dgettext("admin", "Disable selected")}</.dm_btn>
         </div>
         <div :if={@plugins != []} class="overflow-x-auto">
-          <.admin_data_grid id="plugin-catalog" data={@list_page.rows} class="[&>thead]:table-header-group!" compact hover pagination={false}>
+          <.admin_data_grid id="plugin-catalog" data={@list_page.rows} class="[&>thead]:table-header-group!" compact hover server_page
+            keyword_field="q" filter_event="catalog-filter" filter_values={@catalog_filters}>
             <:col :let={plugin} label={dgettext("admin", "Plugin")} header={catalog_header(assigns)}>
               <div class="flex items-center gap-2">
-                <input type="checkbox" class="checkbox checkbox-sm shrink-0" id={"catalog-select-#{plugin.id}"} aria-label={dgettext("admin", "Select %{name}", name: @plugin_labels[plugin.id])} checked={MapSet.member?(@catalog_selection, plugin.id)} phx-click="catalog-selection" phx-value-id={plugin.id} />
+                <input type="checkbox" class="checkbox checkbox-sm shrink-0" id={"catalog-select-#{plugin.id}"} data-grid-row-id={plugin.id} aria-label={dgettext("admin", "Select %{name}", name: @plugin_labels[plugin.id])} checked={MapSet.member?(@catalog_selection, plugin.id)} phx-click="catalog-selection" phx-value-id={plugin.id} />
                 <.dm_link navigate={~p"/plugins/#{plugin.id}"} class="break-words font-medium">{plugin.name}</.dm_link>
               </div>
             </:col>
-            <:col :let={plugin} label={dgettext("admin", "Source")}>
+            <:col :let={plugin} label={dgettext("admin", "Source")} filter_field="source">
               <span class="inline-flex items-center gap-2 text-on-surface-variant"><.dm_mdi name={if Craft.local?(plugin), do: "hammer-wrench", else: "source-branch"} class="h-4 w-4 shrink-0" />
-                {Map.get(@source_names, plugin.source_id, plugin.publisher)}
+                {catalog_source(plugin, @source_names)}
               </span>
             </:col>
-            <:col :let={plugin} label={dgettext("admin", "Status")}><.dm_badge variant={if plugin.enabled, do: "success", else: "neutral"}>{if plugin.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}</.dm_badge></:col>
+            <:col :let={plugin} label={dgettext("admin", "Status")} filter_field="status"
+              filter_options={for enabled <- [true, false], do: %{value: to_string(enabled), label: catalog_status(enabled)}}>
+              <.dm_badge variant={if plugin.enabled, do: "success", else: "neutral"}>{catalog_status(plugin.enabled)}</.dm_badge></:col>
           </.admin_data_grid>
         </div>
+        <p :if={@plugins != [] and @list_page.rows == []} class="text-on-surface-variant">{dgettext("admin", "No plugins match the current filters.")}</p>
         <.pagination id="catalog-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
       </div>
 
@@ -607,9 +691,9 @@ defmodule Backplane.Admin.PluginsLive do
       <div :if={@marketplace} class="space-y-6">
         <section id={"plugin-marketplace-#{@marketplace.id}"} class="space-y-4 rounded-lg border border-outline-variant p-4">
           <h2 class="text-lg font-semibold">{dgettext("admin", "Selected plugins")}</h2>
-          <p :if={@marketplace.release_ids == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No plugins selected.")}</p>
-          <ul :if={@marketplace.release_ids != []} class="list-disc pl-5 text-sm">
-            <li :for={release <- Enum.filter(@releases, &(&1.id in @marketplace.release_ids))}>{release.manifest["name"]} · {release_label(release)}</li>
+          <p :if={@published == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No plugins available in this marketplace.")}</p>
+          <ul :if={@published != []} class="list-disc pl-5 text-sm">
+            <li :for={release <- @published}>{release.name} · {release_label(release)} · {release.source_name}</li>
           </ul>
           <div :for={endpoint <- marketplace_urls(@marketplace)} class="space-y-1">
             <h3 class="font-medium">{endpoint.client}</h3>
@@ -710,7 +794,8 @@ defmodule Backplane.Admin.PluginsLive do
             </:col>
             <:col :let={source} label={dgettext("admin", "Status")}>
               <p>{source.status}</p>
-              <p class="text-xs">{if source.enabled, do: dgettext("admin", "Scheduled every %{seconds} seconds", seconds: source.interval_seconds), else: dgettext("admin", "Schedule paused")}</p>
+              <p class="text-xs">{dgettext("admin", "Priority %{priority}", priority: source.priority)}</p>
+              <p class="text-xs">{if source.enabled, do: dgettext("admin", "Scheduled every %{seconds} seconds", seconds: source.interval_seconds), else: dgettext("admin", "Source and plugins disabled")}</p>
               <p class="text-xs text-on-surface-variant">{dgettext("admin", "Last success: %{success}", success: source.last_success_at || dgettext("common", "Never"))}</p>
             </:col>
             <:col :let={source} label={dgettext("common", "Actions")}>
@@ -722,10 +807,10 @@ defmodule Backplane.Admin.PluginsLive do
                   <.dm_btn {attrs} id={"toggle-source-#{source.id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"#{if source.enabled, do: "Disable", else: "Enable"} #{source.name} source"} phx-click="toggle-source" phx-value-id={source.id}><.dm_mdi name={if source.enabled, do: "pause", else: "play"} class="h-4 w-4" /></.dm_btn>
                 </.dm_tooltip>
                 <.dm_tooltip :let={attrs} content={dgettext("admin", "Sync now")} position="bottom">
-                  <.dm_btn {attrs} id={"sync-source-#{source.id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"Sync #{source.name} source"} phx-click="sync-source" phx-value-id={source.id} disabled={source.id in @busy}><.dm_mdi name="sync" class={["h-4 w-4", source.id in @busy && "motion-safe:animate-spin"]} /></.dm_btn>
+                  <.dm_btn {attrs} id={"sync-source-#{source.id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"Sync #{source.name} source"} phx-click="sync-source" phx-value-id={source.id} disabled={not source.enabled or source.id in @busy}><.dm_mdi name="sync" class={["h-4 w-4", source.id in @busy && "motion-safe:animate-spin"]} /></.dm_btn>
                 </.dm_tooltip>
                 <.dm_tooltip :let={attrs} content={dgettext("common", "Delete")} position="bottom">
-                  <.dm_btn {attrs} id={"delete-source-#{source.id}"} type="button" size="xs" shape="circle" variant="error" aria-label={"Delete #{source.name} source"} phx-click="delete-source" phx-value-id={source.id} confirm={"Remove #{source.name}? Published releases remain available."}><.dm_mdi name="delete" class="h-4 w-4" /></.dm_btn>
+                  <.dm_btn {attrs} id={"delete-source-#{source.id}"} type="button" size="xs" shape="circle" variant="error" aria-label={"Delete #{source.name} source"} phx-click="delete-source" phx-value-id={source.id} confirm={"Delete #{source.name}, its plugins and all their versions?"}><.dm_mdi name="delete" class="h-4 w-4" /></.dm_btn>
                 </.dm_tooltip>
               </div>
             </:col>
@@ -747,6 +832,7 @@ defmodule Backplane.Admin.PluginsLive do
             <.dm_input field={@source_form[:path]} label={dgettext("admin", "Marketplace manifest path (optional)")} helper={dgettext("admin", "Leave empty to discover the marketplace manifest. For a plugin repository, enter its plugin directory.")} />
             <.dm_select field={@source_form[:kind]} label={dgettext("admin", "Source type")} value={@source_form[:kind].value || "marketplace"} options={[{"marketplace", dgettext("admin", "Plugin marketplace")}, {"plugin", dgettext("admin", "Single plugin repository / subdirectory")}]} />
             <.dm_select field={@source_form[:credential_name]} label={dgettext("admin", "Vault credential (optional)")} prompt={dgettext("admin", "Public repository")} options={@credentials} />
+            <.dm_input field={@source_form[:priority]} type="number" label={dgettext("admin", "Source priority")} helper={dgettext("admin", "Lower numbers win when selected plugins share a name. Local plugins have priority 100 and win ties.")} value={@source_form[:priority].value || 100} min="0" required />
             <.dm_input field={@source_form[:interval_seconds]} type="number" label={dgettext("admin", "Sync interval (seconds, minimum 60)")} value={@source_form[:interval_seconds].value || 300} min="60" />
             <.dm_checkbox field={@source_form[:auto_publish]} label={dgettext("admin", "Automatically publish valid synchronized candidates")} checked={@source_form[:auto_publish].value in [true, "true"]} />
             <div class="flex gap-2">

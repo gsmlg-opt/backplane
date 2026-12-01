@@ -8,7 +8,8 @@ defmodule Backplane.Plugins.Sync do
 
   @marketplace_paths [
     ".agents/plugins/marketplace.json",
-    ".cursor-plugin/marketplace.json"
+    ".cursor-plugin/marketplace.json",
+    ".claude-plugin/marketplace.json"
   ]
 
   def run(source_id, opts \\ []) do
@@ -18,6 +19,7 @@ defmodule Backplane.Plugins.Sync do
              fn ->
                case Repo.one(from s in Source, where: s.id == ^id, lock: "FOR UPDATE") do
                  nil -> {:error, :not_found}
+                 %Source{enabled: false} -> {:error, :source_disabled}
                  source -> {:ok, sync(source, opts)}
                end
              end,

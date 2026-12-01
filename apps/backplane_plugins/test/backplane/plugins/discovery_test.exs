@@ -46,7 +46,11 @@ defmodule Backplane.Plugins.DiscoveryTest do
              Plugins.sync_source(source.id, allow_local: true, adapter: CountingGit)
 
     assert_received {:snapshot,
-                     [".agents/plugins/marketplace.json", ".cursor-plugin/marketplace.json"]}
+                     [
+                       ".agents/plugins/marketplace.json",
+                       ".cursor-plugin/marketplace.json",
+                       ".claude-plugin/marketplace.json"
+                     ]}
 
     assert_received {:batch, ^commit, ["plugins/one", "plugins/two"]}
     assert Enum.map(first, & &1.manifest["name"]) == ["one", "two"]
@@ -65,6 +69,36 @@ defmodule Backplane.Plugins.DiscoveryTest do
 
     assert Enum.map(releases, & &1.manifest["name"]) == ["one", "two", "three"]
     assert Enum.all?(releases, &(&1.source_commit == newer))
+  end
+
+  test "the agents index takes precedence and a Claude marketplace is discovered as a fallback",
+       %{
+         source: source,
+         directory: directory
+       } do
+    native_dir = Path.join(directory, ".claude-plugin")
+    File.mkdir_p!(native_dir)
+
+    File.write!(
+      Path.join(native_dir, "marketplace.json"),
+      Formata.JSON.encode!(%{
+        "name" => "compat",
+        "plugins" => [%{"name" => "two", "source" => "./plugins/two"}]
+      })
+    )
+
+    commit!(directory)
+
+    assert {:ok, %{releases: [_, _], diagnostics: []}} =
+             Plugins.sync_source(source.id, allow_local: true)
+
+    File.rm!(Path.join(directory, ".agents/plugins/marketplace.json"))
+    commit!(directory)
+
+    assert {:ok, %{releases: [release], diagnostics: []}} =
+             Plugins.sync_source(source.id, allow_local: true)
+
+    assert release.manifest["name"] == "two"
   end
 
   test "package link failures leave other entries available", %{

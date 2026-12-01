@@ -138,13 +138,19 @@ defmodule Backplane.Api.PluginRegistryTest do
 
     source =
       conn
-      |> post(base, %{name: "test", kind: "marketplace", url: "invalid"})
+      |> post(base, %{name: "test", kind: "marketplace", url: "invalid", priority: 20})
       |> json_response(201)
 
     assert source["kind"] == "marketplace"
+    assert source["priority"] == 20
     refute Map.has_key?(source, "selected_plugins")
     refute Map.has_key?(source, "credential_name")
     path = base <> "/" <> source["id"]
+
+    assert %{"priority" => 0} =
+             conn |> recycle() |> patch(path, %{priority: 0}) |> json_response(200)
+
+    assert conn |> recycle() |> patch(path, %{priority: -1}) |> response(422)
 
     assert conn |> recycle() |> post(path <> "/sync", %{}) |> json_response(422) ==
              %{"error" => %{"code" => "source_sync_failed"}}

@@ -114,7 +114,7 @@ defmodule Backplane.Api.PluginController do
     case Plugins.create_source(
            Map.take(
              params,
-             ~w(name url ref path kind credential_name auto_publish enabled interval_seconds)
+             ~w(name url ref path kind credential_name auto_publish enabled priority interval_seconds)
            )
          ) do
       {:ok, source} -> json(conn |> put_status(201), source_json(source))
@@ -131,7 +131,7 @@ defmodule Backplane.Api.PluginController do
         attrs =
           Map.take(
             params,
-            ~w(name url ref path kind credential_name auto_publish enabled interval_seconds)
+            ~w(name url ref path kind credential_name auto_publish enabled priority interval_seconds)
           )
 
         case Plugins.update_source(source, attrs) do
@@ -266,7 +266,7 @@ defmodule Backplane.Api.PluginController do
     do:
       Map.take(
         source,
-        ~w(id name url ref path kind auto_publish enabled interval_seconds status source_commit diagnostics last_attempt_at last_success_at)a
+        ~w(id name url ref path kind auto_publish enabled priority interval_seconds status source_commit diagnostics last_attempt_at last_success_at)a
       )
 
   defp installation_json(installed),

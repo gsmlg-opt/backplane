@@ -13,6 +13,7 @@ defmodule Backplane.Plugins.Source do
     field :kind, :string, default: "plugin"
     field :credential_name, :string
     field :auto_publish, :boolean, default: false
+    field :priority, :integer, default: 100
     field :enabled, :boolean, default: true
     field :interval_seconds, :integer, default: 300
     field :last_attempt_at, :utc_datetime_usec
@@ -27,10 +28,14 @@ defmodule Backplane.Plugins.Source do
     record
     |> cast(
       attrs,
-      ~w(name url ref path kind credential_name auto_publish enabled interval_seconds last_attempt_at last_success_at source_commit status diagnostics outbound_proxy_id)a
+      ~w(name url ref path kind credential_name auto_publish enabled priority interval_seconds last_attempt_at last_success_at source_commit status diagnostics outbound_proxy_id)a
     )
-    |> validate_required(~w(name url ref kind interval_seconds)a)
+    |> validate_required(~w(name url ref kind interval_seconds priority)a)
     |> validate_inclusion(:kind, ["plugin", "marketplace"])
+    |> validate_number(:priority,
+      greater_than_or_equal_to: 0,
+      less_than_or_equal_to: 2_147_483_647
+    )
     |> validate_number(:interval_seconds, greater_than_or_equal_to: 60)
     |> foreign_key_constraint(:outbound_proxy_id)
   end

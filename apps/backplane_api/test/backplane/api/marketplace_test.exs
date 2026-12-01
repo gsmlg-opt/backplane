@@ -133,15 +133,42 @@ defmodule Backplane.Api.MarketplaceTest do
     assert conn |> get("/marketplaces/team/sigma/plugin-protocol/v1/catalog") |> response(404)
   end
 
-  test "invalid selections and duplicate native plugin names leave the previous marketplace intact" do
+  test "Synapsis descriptors use the pinned release name after a rename", %{conn: conn} do
+    attrs = %{identity: "source:fixed/plugin"}
+    original = candidate("original", "v1", attrs)
+    renamed = candidate("renamed", "v2", attrs)
+    assert original.plugin_id == renamed.plugin_id
+    {:ok, _} = Marketplaces.create(%{slug: "stable", release_ids: [original.id]})
+    {:ok, _} = Marketplaces.create(%{slug: "preview", release_ids: [renamed.id]})
+
+    for {slug, release, name} <- [
+          {"stable", original, "original"},
+          {"preview", renamed, "renamed"}
+        ] do
+      base = "/marketplaces/#{slug}/synapsis/plugin-protocol/v1"
+      assert %{"data" => [descriptor]} = conn |> get(base <> "/catalog") |> json_response(200)
+      assert %{"name" => ^name, "manifest" => %{"name" => ^name}} = descriptor
+      assert descriptor["release_id"] == release.id
+
+      assert conn
+             |> get(base <> "/resolve", %{plugin_id: original.plugin_id, release_id: release.id})
+             |> json_response(200) == descriptor
+
+      bytes = conn |> get(descriptor["artifact_url"]) |> response(200)
+      assert Archive.digest(bytes) == descriptor["artifact_digest"]
+      assert {:ok, %{"plugin.json" => manifest}} = Archive.unpack(bytes)
+      assert Formata.JSON.decode!(manifest)["name"] == name
+    end
+  end
+
+  test "invalid selections leave the previous marketplace intact" do
     one = candidate("tools", "one") |> publish()
     other_version = candidate("tools", "two") |> publish()
-    conflicting = candidate("tools", "from another publisher", %{publisher: "other"}) |> publish()
     {:ok, market} = Marketplaces.create(%{slug: "team", release_ids: [one.id]})
 
     for ids <- [
           [one.id, other_version.id],
-          [one.id, conflicting.id],
+          [one.id, Ecto.UUID.generate()],
           [one.id, one.id],
           ["bad-id"]
         ] do
@@ -159,6 +186,47 @@ defmodule Backplane.Api.MarketplaceTest do
     assert edited.slug == "team"
     assert [%{slug: "backplane", release_ids: []}, %{slug: "team"} = listed] = Marketplaces.list()
     assert listed.release_ids == [other_version.id]
+  end
+
+  test "same-name pins distribute the preferred available source across catalog, resolve and artifacts",
+       %{conn: conn} do
+    {:ok, upstream} = Plugins.create_source(%{name: "Team", url: "https://github.com/team/tools"})
+    local = candidate("tools", "local archive") |> publish()
+
+    remote =
+      candidate("tools", "upstream archive", %{source_id: upstream.id, publisher: "Team"})
+      |> publish()
+
+    {:ok, market} = Marketplaces.create(%{slug: "team", release_ids: [remote.id, local.id]})
+    base = "/marketplaces/team/synapsis/plugin-protocol/v1"
+
+    check = fn winner, loser ->
+      assert %{"data" => [descriptor]} = conn |> get(base <> "/catalog") |> json_response(200)
+      assert descriptor["release_id"] == winner.id
+
+      assert conn |> get(base <> "/resolve", %{plugin_id: winner.plugin_id}) |> json_response(200) ==
+               descriptor
+
+      assert conn |> get(base <> "/resolve", %{plugin_id: loser.plugin_id}) |> response(404)
+      assert conn |> get(descriptor["artifact_url"]) |> response(200) == winner.artifact
+      assert conn |> get(base <> "/artifacts/" <> loser.artifact_digest) |> response(404)
+
+      assert {:error, :not_found} =
+               Marketplaces.artifact_by_digest("team", winner.artifact_digest, loser.id)
+
+      assert {:ok, _, [export]} = Plugins.Codex.snapshot()
+      assert export.release_id == winner.id
+    end
+
+    check.(local, remote)
+    {:ok, upstream} = Plugins.update_source(upstream, %{priority: 0})
+    check.(remote, local)
+    {:ok, _} = Plugins.set_enabled(remote.plugin_id, false)
+    check.(local, remote)
+    assert {:error, %Ecto.Changeset{}} = Marketplaces.update(market, %{release_ids: [remote.id]})
+    {:ok, _} = Plugins.set_enabled(remote.plugin_id, true)
+    {:ok, _} = Plugins.delete_source(upstream)
+    check.(local, remote)
   end
 
   test "Git reads and registry downloads use plugin read authorization", %{conn: conn} do

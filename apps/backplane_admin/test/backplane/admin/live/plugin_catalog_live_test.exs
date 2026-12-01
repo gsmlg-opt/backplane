@@ -63,6 +63,41 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     assert Enum.map(Enum.reject(Plugins.list_plugins(), & &1.enabled), & &1.id) == [last]
   end
 
+  test "Catalog select all follows the filtered page and preserves hidden selections", %{
+    conn: conn
+  } do
+    ids =
+      for n <- 101..127 do
+        {:ok, release} = Plugins.import_files(%{"plugin.json" => manifest("plugin-#{n}")})
+        release.plugin_id
+      end
+
+    [first | _] = ids
+    last = List.last(ids)
+    {:ok, view, _} = live(conn, "/plugins")
+    header = "#catalog-select-all"
+    stale_page = ids |> Enum.take(25) |> Enum.join(",")
+
+    view |> element("#catalog-pagination button.pagination-next") |> render_click()
+    view |> element("#catalog-select-#{last}") |> render_click()
+    render_hook(view, "catalog-filter", %{"q" => "plugin-101"})
+    assert has_element?(view, "#catalog-pagination-range", "1–1/1")
+    assert has_element?(view, "[role=status]", "1 selected. 1 outside this page")
+
+    render_click(view, "catalog-selection", %{"id" => "page", "visible" => stale_page})
+    refute has_element?(view, "#catalog-select-#{first}[checked]")
+
+    view |> element(header) |> render_click()
+    assert has_element?(view, "[role=status]", "2 selected. 1 outside this page")
+    view |> element(header) |> render_click()
+    assert has_element?(view, "[role=status]", "1 selected. 1 outside this page")
+    view |> element(header) |> render_click()
+    view |> element("#catalog-disable") |> render_click()
+
+    assert MapSet.new(Enum.reject(Plugins.list_plugins(), & &1.enabled), & &1.id) ==
+             MapSet.new([first, last])
+  end
+
   test "Catalog changes page size and jumps using the full row count", %{conn: conn} do
     plugins =
       for n <- 101..127 do

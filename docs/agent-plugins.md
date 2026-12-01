@@ -5,7 +5,7 @@
 **Plugins → Marketplace**（`/plugins/marketplace`）是 Plugins 的第一个菜单。打开后可配置本实例向 agent 提供的插件和版本。
 
 1. 本实例已内置名为 `backplane` 的市场。点击 **Configure marketplace** 进入独立配置页（`/plugins/marketplace/backplane/edit`），可直接编辑当前已发布的插件选择。
-2. 表格列出 Catalog 的全部插件，每页 25 项。可以逐行勾选，也可以用 **Plugin** 表头复选框跨页全选或清空所有具备版本的插件。翻页保留勾选项和版本选择。新勾选项默认使用最近创建的版本，编辑时保留市场原来固定的版本。来自不同来源的同名插件在同一个市场中只能选一个。
+2. 表格列出 Catalog 中已启用的插件，默认每页 25 项。搜索会更新结果总数并回到第一页。**Plugin** 表头复选框只勾选或清空当前结果页中具备版本的插件，翻页或切换搜索会保留其他勾选项和版本选择。新勾选项默认使用最近创建的版本，编辑时保留市场原来固定的版本。不同来源的同名插件可以同时固定版本；市场按来源优先级提供其中一个。
 3. 点击 **Publish changes** 后，agent 即可从该市场获取已勾选且在 Catalog 启用的插件。取消勾选并保存可移除单项，清空勾选可发布空市场。**Cancel** 返回市场首页并丢弃未保存的修改。
 4. 将对应的市场端点配置给 agent。上游同步或全局 channel 更新后，市场仍提供这里固定的版本。要升级，回到配置页选择新版本并保存。
 
@@ -13,7 +13,9 @@
 
 ## 管理插件和版本
 
-在 **Plugins → Catalog**（`/plugins`）可以看到本地创建和上游同步的插件，每页 25 项。**Plugin** 列显示插件名，**Source** 列显示上游来源名或本地发布者。逐行勾选，或用表头复选框选中或清空当前页。翻页保留已勾选的插件。点击 **Enable selected** 或 **Disable selected**，即可批量启用或停用各页已勾选的插件。停用后，全局 registry 和各市场停止提供该插件。记录、版本和市场选择仍然保留，重新启用后按原有 channel 或市场选择恢复分发。
+在 **Plugins → Catalog**（`/plugins`）可以看到本地创建和上游同步的插件，每页 25 项。**Plugin** 列显示插件名，**Source** 列显示上游来源名或本地发布者。逐行勾选，或用表头复选框选中或清空当前页。翻页保留已勾选的插件。点击 **Enable selected** 或 **Disable selected**，即可批量启用或停用各页已勾选的插件。停用后，全局 registry 和各市场停止提供该插件。停用期间配置页隐藏该插件，发布其他选择会保留其原有市场版本。重新启用后按原有 channel 或市场选择恢复分发。
+
+在 **Plugins → Upstreams** 可配置来源优先级，默认 100，数字越小越优先。同优先级下先选本地插件，再按插件 identity 排序。排序使用所选版本 manifest 中的名称。优先来源失效后，市场会自动提供下一个已勾选且可用的同名版本。停用来源会停用其全部插件；重新启用来源后，可在 Catalog 逐个或批量启用。删除来源会删除其插件、版本、市场选择、channel 和服务端安装记录。
 
 点击插件名进入详情。**Version history** 列出候选和已发布版本，展开 **Source and package validation** 可查看源 commit、制品摘要及验证结果。展开 **Manage global channels**，选择插件版本与 channel 名称，可发布到 `stable` 或其他全局 channel，选择较早版本可回滚。
 
@@ -51,7 +53,7 @@
 
 自定义市场使用 **Add upstream**，填写 GitHub 仓库、ref 和可选索引路径。首次保存市场来源即开始同步。来源也可以是独立插件仓库或仓库中的插件目录。导入默认产生候选版本；开启来源的自动发布后，有效版本会发布到默认 channel。手动和定时同步都会读取最新索引、尝试导入所有条目，包括上游新增的插件。单个包失败时，其他有效包继续导入，诊断显示在来源列表。要控制具体 agent 可获取哪些插件，在 Marketplace 配置表中选择。
 
-标准包保留原始文件。导入原生 Codex/Cursor 包时，Backplane 从隐藏的 native manifest 添加标准根 manifest，支持默认 `skills/` 布局。远端 MCP 的 OAuth 发现参数保留在原生配置，使用 portable 配置的宿主负责鉴权。遇到 Cursor 的无 schema 根 `mcp.json` 时，Backplane 把原始字节保存在 `.backplane/native/mcp.json`，并在根目录生成标准配置。该保留路径已占用、存在未知 schema 或自定义 skill 根目录时，导入会返回诊断。[Cursor 团队市场文档](https://cursor.com/docs/plugins#add-a-team-marketplace)
+Backplane 默认从 `.agents/plugins/marketplace.json` 发现 Codex 市场，同时支持 Cursor 和 `.claude-plugin/marketplace.json` 兼容索引。索引条目的 `source.path: "./"` 表示插件在仓库根目录。插件可提供根 `plugin.json`、Codex、Cursor 或 Claude 兼容清单。Codex 和 Claude 清单可用 `skills` 声明包内的技能目录或目录列表；导入会把这些技能连同资源和执行权限复制到标准的 `skills/<名称>/`，保留原文件。同名目标冲突会返回导入错误。远端 MCP 的 OAuth 发现参数保留在原生配置，使用 portable 配置的宿主负责鉴权。遇到 Cursor 的无 schema 根 `mcp.json` 时，Backplane 把原始字节保存在 `.backplane/native/mcp.json`，并在根目录生成标准配置。该保留路径已占用、存在未知 schema 或自定义 skill 根目录时，导入会返回诊断。[Cursor 团队市场文档](https://cursor.com/docs/plugins#add-a-team-marketplace)
 
 ## 初版实现评审
 
@@ -243,8 +245,7 @@ query、fragment 或 SSH。测试的本地 bare repository 通过显式 fixture 
 `channel:` 选择各插件版本，`plugin_ids:` 可进一步指定插件范围。Host Agent 同样支持从已安装
 release 生成本地 marketplace，且校验当前缓存没有被修改。
 
-Codex 0.163.0 实测要求条目名称等于包内 manifest.name。跨发布者同名时，一个 marketplace
-导出返回 `duplicate_codex_plugin_name`；操作者明确选择一个发布者，或分开 channel/marketplace。
+Codex 0.163.0 实测要求条目名称等于包内 manifest.name。跨发布者同名时，导出与市场分发使用相同的来源优先级，在所选范围内提供一个版本。
 数据库插件身份仍然独立，不按名称合并，也不通过悄悄改包名来规避客户端规则。
 导出名称取自所选 release 的 manifest；同一身份改名后仍能导出名称正确的旧 release。
 

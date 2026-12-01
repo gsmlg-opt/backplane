@@ -26,13 +26,11 @@ defmodule Backplane.Plugins.Codex do
 
   @doc "Return all files for a Codex marketplace snapshot without writing or publishing."
   def snapshot(opts \\ []) do
-    catalog = Plugins.catalog(channel: Keyword.get(opts, :channel, "stable"))
-
     selected =
-      case Keyword.get(opts, :plugin_ids) do
-        nil -> catalog.data
-        ids when is_list(ids) -> Enum.filter(catalog.data, &(&1.plugin_id in ids))
-      end
+      Plugins.Marketplaces.channel_releases(
+        Keyword.get(opts, :channel, "stable"),
+        opts[:plugin_ids]
+      )
 
     snapshot_releases(selected, opts)
   end
