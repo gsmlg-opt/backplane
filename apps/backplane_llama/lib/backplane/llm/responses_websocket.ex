@@ -67,7 +67,8 @@ defmodule Backplane.LLM.ResponsesWebSocket do
          :ok <- Policy.validate_create_params(params, route),
          {:ok, headers, credential} <- Headers.build(conn, route),
          {:ok, policy} <- Policy.pin(route, conn, credential),
-         {:ok, url} <- upstream_url(route) do
+         {:ok, url} <- upstream_url(route),
+         {:ok, proxy} <- Backplane.OutboundProxies.resolve(route.provider) do
       access =
         if access do
           access
@@ -77,8 +78,14 @@ defmodule Backplane.LLM.ResponsesWebSocket do
         end
 
       {:ok,
-       [remote_ip: conn.remote_ip, url: url, headers: headers, policy: policy, access: access],
-       params}
+       [
+         remote_ip: conn.remote_ip,
+         url: url,
+         proxy: proxy,
+         headers: headers,
+         policy: policy,
+         access: access
+       ], params}
     else
       {:error, :disabled} ->
         {:error, {501, "responses_websocket_disabled"}}

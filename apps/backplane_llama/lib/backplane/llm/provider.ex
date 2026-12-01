@@ -28,6 +28,7 @@ defmodule Backplane.LLM.Provider do
     field(:preset_key, :string)
     field(:name, :string)
     field(:base_url, :string)
+    field(:outbound_proxy_id, :binary_id)
     field(:credential, :string)
     field(:host_service_id, :binary_id)
     field(:default_headers, :map, default: %{})
@@ -47,7 +48,7 @@ defmodule Backplane.LLM.Provider do
   end
 
   @required_fields ~w(name)a
-  @optional_fields ~w(base_url credential host_service_id preset_key default_headers rpm_limit enabled api_type)a
+  @optional_fields ~w(base_url credential host_service_id preset_key default_headers rpm_limit enabled api_type outbound_proxy_id)a
 
   # ── Changesets ───────────────────────────────────────────────────────────────
 
@@ -64,10 +65,12 @@ defmodule Backplane.LLM.Provider do
     |> validate_number(:rpm_limit, greater_than: 0)
     |> validate_default_headers()
     |> validate_host_service()
+    |> clear_proxy_for_host_service()
     |> validate_credential_requirement()
     |> validate_credential_exists()
     |> validate_preset_credential_auth_type()
     |> foreign_key_constraint(:host_service_id)
+    |> foreign_key_constraint(:outbound_proxy_id)
     |> unique_constraint(:name, name: :llm_providers_name_index)
   end
 
@@ -83,11 +86,19 @@ defmodule Backplane.LLM.Provider do
     |> validate_number(:rpm_limit, greater_than: 0)
     |> validate_default_headers()
     |> validate_host_service()
+    |> clear_proxy_for_host_service()
     |> validate_credential_requirement()
     |> validate_credential_exists()
     |> validate_preset_credential_auth_type()
     |> foreign_key_constraint(:host_service_id)
+    |> foreign_key_constraint(:outbound_proxy_id)
     |> unique_constraint(:name, name: :llm_providers_name_index)
+  end
+
+  defp clear_proxy_for_host_service(changeset) do
+    if get_field(changeset, :host_service_id),
+      do: put_change(changeset, :outbound_proxy_id, nil),
+      else: changeset
   end
 
   defp validate_credential_requirement(changeset) do
@@ -248,7 +259,11 @@ defmodule Backplane.LLM.Provider do
   def soft_delete(%__MODULE__{} = provider) do
     result =
       provider
-      |> cast(%{deleted_at: DateTime.utc_now(), enabled: false}, [:deleted_at, :enabled])
+      |> cast(%{deleted_at: DateTime.utc_now(), enabled: false, outbound_proxy_id: nil}, [
+        :deleted_at,
+        :enabled,
+        :outbound_proxy_id
+      ])
       |> Repo.update()
 
     if match?({:ok, _}, result) do

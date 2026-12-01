@@ -15,7 +15,7 @@ defmodule Backplane.Proxy.ProtocolClient do
 
   alias Backplane.McpProtocol.MCP.Error
   alias Backplane.McpProtocol.Transport.StreamableHTTP.Headers
-  alias Backplane.Proxy.AuthInjector
+  alias Backplane.Proxy.{AuthInjector, Upstreams}
 
   @legacy_protocol_version "2025-11-25"
   @modern_protocol_version "2026-07-28"
@@ -78,7 +78,8 @@ defmodule Backplane.Proxy.ProtocolClient do
      [
        url: url,
        headers: static_headers,
-       headers_provider: headers_provider(config)
+       headers_provider: headers_provider(config),
+       http_options: proxy_options(config)
      ]}
   end
 
@@ -99,6 +100,11 @@ defmodule Backplane.Proxy.ProtocolClient do
 
     {:stdio, [command: command, args: args, env: env]}
   end
+
+  defp proxy_options(%{upstream_id: id}) when is_binary(id),
+    do: [proxy_provider: fn -> Upstreams.runtime_proxy(id) end]
+
+  defp proxy_options(_config), do: []
 
   defp headers_provider(config) do
     auth_scheme = Map.get(config, :auth_scheme)

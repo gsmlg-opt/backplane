@@ -1,6 +1,7 @@
 defmodule Backplane.Proxy.Upstreams do
   @moduledoc "Context for managing MCP upstream server definitions."
 
+  alias Backplane.OutboundProxies
   alias Backplane.Repo
   alias Backplane.Proxy.{McpUpstream, Pool}
   alias Backplane.Registry.ToolRegistry
@@ -83,6 +84,7 @@ defmodule Backplane.Proxy.Upstreams do
       transport: upstream.transport,
       protocol_version: upstream.protocol_version || "2025-11-25",
       url: upstream.url,
+      upstream_id: upstream.id,
       command: upstream.command,
       args: upstream.args || [],
       timeout: upstream.timeout_ms,
@@ -92,6 +94,21 @@ defmodule Backplane.Proxy.Upstreams do
       auth_scheme: upstream.auth_scheme || "none",
       auth_header_name: upstream.auth_header_name
     }
+  end
+
+  def runtime_proxy(id) do
+    query =
+      from upstream in McpUpstream,
+        where: upstream.id == ^id,
+        left_join: proxy in OutboundProxies,
+        on: upstream.outbound_proxy_id == proxy.id,
+        select: {upstream.outbound_proxy_id, proxy.url}
+
+    case Repo.one(query) do
+      {nil, nil} -> {:ok, nil}
+      {_id, url} when is_binary(url) -> OutboundProxies.resolve_url(url)
+      _ -> {:error, :outbound_proxy_unavailable}
+    end
   end
 
   def topic, do: @topic

@@ -1,6 +1,8 @@
 defmodule Backplane.Admin.ProviderNewLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.OutboundProxySelect
+
   alias Backplane.LLM.{HostServices, Provider, ProviderApi, ProviderPreset}
   alias Backplane.Repo
   alias Backplane.Settings.Credentials
@@ -81,6 +83,7 @@ defmodule Backplane.Admin.ProviderNewLive do
                base_url: params["base_url"],
                preset_key: preset.key,
                credential: params["credential"],
+               outbound_proxy_id: Map.get(params, "outbound_proxy_id"),
                host_service_id: blank_to_nil(params["host_service_id"]),
                rpm_limit: parse_optional_integer(params["rpm_limit"])
              }),
@@ -408,6 +411,7 @@ defmodule Backplane.Admin.ProviderNewLive do
           </div>
         </.dm_card>
 
+        <.outbound_proxy_select :if={@form[:host_service_id].value in [nil, ""]} field={@form[:outbound_proxy_id]} error={@errors["outbound_proxy_id"]} />
         <.dm_input id="provider-base-url" field={@form[:base_url]} label={dgettext("admin", "Base URL")} />
         <.error errors={@errors} field="base_url" />
         <p class="text-sm text-on-surface-variant">{dgettext("admin", "Default address for new API configurations. Configure protocol URLs and headers in LLM.")}</p>

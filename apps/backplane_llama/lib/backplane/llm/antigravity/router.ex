@@ -229,7 +229,10 @@ defmodule Backplane.LLM.Antigravity.Router do
       |> strip_provider_headers()
 
     headers = trusted_headers(auth_headers, request.headers)
-    result = proxy_module().call(conn, build_upstream(api, headers, default_headers), opts)
+
+    result =
+      proxy_module().call(conn, build_upstream(provider, api, headers, default_headers), opts)
+
     AccessEvent.finalize(access, result, outcome(result), status: result.status)
     result
   end
@@ -261,7 +264,7 @@ defmodule Backplane.LLM.Antigravity.Router do
   defp strip_provider_headers(conn),
     do: Enum.reduce(@provider_owned_headers, conn, &delete_req_header(&2, &1))
 
-  defp build_upstream(api, headers, default_headers) do
+  defp build_upstream(provider, api, headers, default_headers) do
     uri = URI.parse(api.base_url)
     path = if uri.path in [nil, "", "/"], do: nil, else: String.trim_trailing(uri.path, "/")
 
@@ -275,7 +278,7 @@ defmodule Backplane.LLM.Antigravity.Router do
       connect_timeout: 10_000,
       max_request_body_size: 50_000_000,
       max_response_body_size: 50_000_000,
-      proxy: :environment,
+      proxy: Backplane.OutboundProxies.relay(provider),
       inject_request_headers: headers,
       default_request_headers: default_headers,
       host_forward_mode: :rewrite_to_upstream,

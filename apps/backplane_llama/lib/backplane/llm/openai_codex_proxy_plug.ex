@@ -142,7 +142,7 @@ defmodule Backplane.LLM.OpenAICodexProxyPlug do
              provider.default_headers,
              provider_api.default_headers
            ),
-         upstream = build_upstream(backend_base_url, replace_headers, default_headers),
+         upstream = build_upstream(provider, backend_base_url, replace_headers, default_headers),
          original_path = conn.request_path,
          outgoing = put_upstream_path(conn, upstream_path) do
       access = AccessEvent.mark_upstream_start(access)
@@ -237,7 +237,7 @@ defmodule Backplane.LLM.OpenAICodexProxyPlug do
   defp credential_error(:missing_refresh_token), do: :oauth_refresh_failed
   defp credential_error(_reason), do: :oauth_refresh_failed
 
-  defp build_upstream(backend_base_url, replace_headers, default_headers) do
+  defp build_upstream(provider, backend_base_url, replace_headers, default_headers) do
     uri = URI.parse(backend_base_url)
 
     %Upstream{
@@ -253,7 +253,7 @@ defmodule Backplane.LLM.OpenAICodexProxyPlug do
       path_prefix_rewrite: normalize_path_prefix(uri.path),
       inject_request_headers: replace_headers,
       default_request_headers: default_headers,
-      proxy: :environment,
+      proxy: Backplane.OutboundProxies.relay(provider),
       host_forward_mode: :rewrite_to_upstream,
       metadata: %{api_surface: :openai, provider_kind: :openai_codex}
     }

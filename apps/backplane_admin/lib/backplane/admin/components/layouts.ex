@@ -328,6 +328,11 @@ defmodule Backplane.Admin.Layouts do
             icon: "tune-variant"
           },
           %{
+            label: dgettext("navigation", "Proxies"),
+            path: "/system/proxies",
+            icon: "lan-connect"
+          },
+          %{
             label: dgettext("navigation", "Appearance"),
             path: "/system/appearance",
             icon: "palette-outline"

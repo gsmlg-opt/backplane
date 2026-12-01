@@ -9,6 +9,7 @@ defmodule Backplane.Skills.Sources.GitHub do
   alias Backplane.SkillProtocol.{Bundle, TemporaryStorage}
   alias Backplane.HTTPClient
   alias Backplane.HTTPClient.Response
+  alias Backplane.OutboundProxies
   alias Backplane.Skills.Loader
   alias Backplane.Skills.SkillSource
 
@@ -17,10 +18,11 @@ defmodule Backplane.Skills.Sources.GitHub do
   Uses the GitHub API to discover SKILL.md files in the repo tree.
   """
   @spec list_skills(SkillSource.t()) :: {:ok, [map()]} | {:error, term()}
-  def list_skills(%SkillSource{url: url, branch: branch, path_prefix: path_prefix}) do
+  def list_skills(%SkillSource{url: url, branch: branch, path_prefix: path_prefix} = source) do
     with {:ok, owner, repo} <- parse_github_url(url),
-         {:ok, commit} <- fetch_commit(owner, repo, branch),
-         {:ok, tree} <- fetch_tree(owner, repo, commit) do
+         {:ok, proxy} <- OutboundProxies.resolve(source),
+         {:ok, commit} <- fetch_commit(owner, repo, branch, proxy),
+         {:ok, tree} <- fetch_tree(owner, repo, commit, proxy) do
       prefix = String.trim(path_prefix || "skills", "/")
 
       roots =
@@ -37,7 +39,7 @@ defmodule Backplane.Skills.Sources.GitHub do
         Task.async_stream(
           identities,
           fn identity ->
-            fetch_and_parse_skill(owner, repo, commit, identity.source_path)
+            fetch_and_parse_skill(owner, repo, commit, identity.source_path, proxy)
           end,
           max_concurrency: 5,
           timeout: 20_000,
@@ -67,11 +69,11 @@ defmodule Backplane.Skills.Sources.GitHub do
   defp failed_document(identity, reason),
     do: Map.merge(identity, %{name: identity.slug, description: "", error: reason})
 
-  defp fetch_commit(owner, repo, branch) do
+  defp fetch_commit(owner, repo, branch, proxy) do
     url =
       "https://api.github.com/repos/#{owner}/#{repo}/commits/#{URI.encode(branch || "HEAD", &URI.char_unreserved?/1)}"
 
-    case request(url, headers: github_headers(), max_body_bytes: 8_388_608) do
+    case request(url, proxy, headers: github_headers(), max_body_bytes: 8_388_608) do
       {:ok, %Response{status: 200, body: %{"sha" => sha}}} when is_binary(sha) ->
         if Regex.match?(~r/^[a-f0-9]{40}$/, sha), do: {:ok, sha}, else: {:error, :invalid_commit}
 
@@ -86,13 +88,14 @@ defmodule Backplane.Skills.Sources.GitHub do
   @doc "Download and pack one complete root from the listed immutable commit."
   def with_bundle(source, entry, callback) do
     with {:ok, owner, repo} <- parse_github_url(source.url),
+         {:ok, proxy} <- OutboundProxies.resolve(source),
          :ok <- valid_inventory(entry),
          {:ok, tmp} <- TemporaryStorage.directory(System.tmp_dir!(), "github-skill") do
       root = Path.join(tmp, entry.name)
 
       try do
         with :ok <- File.mkdir(root),
-             :ok <- download_files(owner, repo, entry, root),
+             :ok <- download_files(owner, repo, entry, root, proxy),
              {:ok, bundle} <- Bundle.pack(root, Path.join(tmp, "archive.tar.gz")) do
           callback.(bundle)
         end
@@ -117,7 +120,7 @@ defmodule Backplane.Skills.Sources.GitHub do
     end
   end
 
-  defp download_files(owner, repo, entry, root) do
+  defp download_files(owner, repo, entry, root, proxy) do
     directory = Path.dirname(entry.source_path)
     prefix = if directory == ".", do: "", else: directory <> "/"
 
@@ -133,7 +136,7 @@ defmodule Backplane.Skills.Sources.GitHub do
                  not Enum.any?(String.split(relative, "/"), &(&1 in ["", ".", ".."])) and
                  not String.contains?(relative, ["\\", <<0>>]),
              {:ok, %Response{status: 200, body: bytes}} when is_binary(bytes) <-
-               request(url,
+               request(url, proxy,
                  headers: github_headers(),
                  raw: true,
                  redirect: false,
@@ -164,7 +167,7 @@ defmodule Backplane.Skills.Sources.GitHub do
   @spec fetch_skill(String.t(), String.t(), String.t(), String.t()) ::
           {:ok, map()} | {:error, term()}
   def fetch_skill(owner, repo, branch, path) do
-    fetch_and_parse_skill(owner, repo, branch, path)
+    fetch_and_parse_skill(owner, repo, branch, path, nil)
   end
 
   # ── Private ────────────────────────────────────────────────────────────────
@@ -196,12 +199,16 @@ defmodule Backplane.Skills.Sources.GitHub do
 
   defp parse_github_url(_), do: {:error, :invalid_github_url}
 
-  defp fetch_tree(owner, repo, branch) do
+  defp fetch_tree(owner, repo, branch, proxy) do
     url = "https://api.github.com/repos/#{owner}/#{repo}/git/trees/#{branch}?recursive=1"
 
     headers = github_headers()
 
-    case request(url, headers: headers, receive_timeout: 15_000, max_body_bytes: 16_777_216) do
+    case request(url, proxy,
+           headers: headers,
+           receive_timeout: 15_000,
+           max_body_bytes: 16_777_216
+         ) do
       {:ok, %Response{status: 200, body: %{"truncated" => true}}} ->
         {:error, :incomplete_tree}
 
@@ -232,10 +239,10 @@ defmodule Backplane.Skills.Sources.GitHub do
 
   defp tree_entry?(_), do: false
 
-  defp fetch_and_parse_skill(owner, repo, branch, path) do
+  defp fetch_and_parse_skill(owner, repo, branch, path, proxy) do
     url = raw_url(owner, repo, branch, path)
 
-    case request(url,
+    case request(url, proxy,
            headers: github_headers(),
            raw: true,
            redirect: false,
@@ -281,13 +288,14 @@ defmodule Backplane.Skills.Sources.GitHub do
     end
   end
 
-  defp request(url, opts) do
+  defp request(url, proxy, opts) do
     opts =
       case Application.get_env(:backplane_skills, :github_http_adapter) do
         nil -> opts
         adapter -> Keyword.put(opts, :adapter, adapter)
       end
 
+    opts = if proxy, do: Keyword.put(opts, :proxy, proxy), else: opts
     HTTPClient.get(url, opts)
   end
 

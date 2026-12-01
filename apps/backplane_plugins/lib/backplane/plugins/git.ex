@@ -30,6 +30,8 @@ defmodule Backplane.Plugins.Git do
 
   defp with_snapshot(url, ref, opts, callback) do
     with :ok <- validate_url(url, opts), {:ok, env} <- credential_env(opts) do
+      env = proxy_env(env, Keyword.get(opts, :proxy_url))
+
       temporary(fn directory ->
         with {:ok, _} <- command(["init", "--quiet", directory], env),
              {:ok, _} <- command(["-C", directory, "config", "remote.origin.url", url], env),
@@ -84,6 +86,25 @@ defmodule Backplane.Plugins.Git do
              ]}
         end
     end
+  end
+
+  defp proxy_env(env, nil), do: env
+
+  defp proxy_env(env, url) do
+    index = env |> List.keyfind("GIT_CONFIG_COUNT", 0, {"GIT_CONFIG_COUNT", "0"}) |> elem(1)
+
+    List.keystore(
+      env,
+      "GIT_CONFIG_COUNT",
+      0,
+      {"GIT_CONFIG_COUNT", to_string(String.to_integer(index) + 1)}
+    ) ++
+      [
+        {"GIT_CONFIG_KEY_#{index}", "remote.origin.proxy"},
+        {"GIT_CONFIG_VALUE_#{index}", url},
+        {"no_proxy", nil},
+        {"NO_PROXY", nil}
+      ]
   end
 
   def validate_url(url, opts) when is_binary(url) do

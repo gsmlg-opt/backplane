@@ -1,6 +1,8 @@
 defmodule Backplane.Admin.UpstreamsLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.OutboundProxySelect
+
   alias Backplane.McpProtocol.Protocol.Registry, as: ProtocolRegistry
   alias Backplane.Proxy.{McpUpstream, Pool, Upstreams}
   alias Backplane.PubSubBroadcaster
@@ -679,7 +681,7 @@ defmodule Backplane.Admin.UpstreamsLive do
             </div>
           </div>
 
-          <div :if={transport_value(@form) == "http"}>
+          <div :if={transport_value(@form) == "http"} class="space-y-4">
             <.dm_input
               id="upstream-url"
               name="mcp_upstream[url]"
@@ -688,6 +690,7 @@ defmodule Backplane.Admin.UpstreamsLive do
               placeholder="https://example.com/mcp"
             />
             <.form_error field={@form[:url]} />
+            <.outbound_proxy_select field={@form[:outbound_proxy_id]} />
           </div>
 
           <div>

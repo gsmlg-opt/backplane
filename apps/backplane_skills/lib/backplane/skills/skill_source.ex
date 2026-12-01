@@ -15,6 +15,7 @@ defmodule Backplane.Skills.SkillSource do
     field(:name, :string)
     field(:source_type, :string, default: "github")
     field(:url, :string)
+    field(:outbound_proxy_id, :binary_id)
     field(:branch, :string, default: "main")
     field(:path_prefix, :string, default: "skills/")
     field(:enabled, :boolean, default: true)
@@ -29,7 +30,7 @@ defmodule Backplane.Skills.SkillSource do
   end
 
   @required_fields ~w(name url)a
-  @optional_fields ~w(source_type branch path_prefix enabled last_synced_at last_sync_status last_sync_error sync_metadata sync_tags category)a
+  @optional_fields ~w(source_type branch path_prefix enabled last_synced_at last_sync_status last_sync_error sync_metadata sync_tags category outbound_proxy_id)a
 
   @spec changeset(t() | Ecto.Changeset.t(), map()) :: Ecto.Changeset.t()
   def changeset(source, attrs) do
@@ -40,6 +41,7 @@ defmodule Backplane.Skills.SkillSource do
     |> update_change(:category, fn value -> if is_binary(value), do: String.trim(value) end)
     |> validate_url_by_type()
     |> unique_constraint([:url, :branch])
+    |> foreign_key_constraint(:outbound_proxy_id)
   end
 
   defp validate_url_by_type(changeset) do
@@ -48,8 +50,9 @@ defmodule Backplane.Skills.SkillSource do
 
     case source_type do
       "git" ->
-        # Git requires full URL
-        validate_format(changeset, :url, ~r/^https?:\/\//,
+        changeset
+        |> put_change(:outbound_proxy_id, nil)
+        |> validate_format(:url, ~r/^https?:\/\//,
           message: "must be a full HTTP(S) URL for git sources"
         )
 

@@ -17,6 +17,7 @@ defmodule Backplane.LLM.ModelDiscovery do
   alias Backplane.Repo
   alias Backplane.AiProtocol.Antigravity
   alias Backplane.HTTPClient
+  alias Backplane.OutboundProxies
   alias Backplane.LLM.Google.RequestTarget
   alias Backplane.Settings.Credential
   alias Backplane.Settings.Credentials
@@ -119,12 +120,18 @@ defmodule Backplane.LLM.ModelDiscovery do
   end
 
   defp discover_model_details(provider, api) do
+    with {:ok, proxy} <- OutboundProxies.resolve(provider) do
+      discover_model_details(provider, api, proxy)
+    end
+  end
+
+  defp discover_model_details(provider, api, proxy) do
     cond do
       openai_codex_oauth_api?(provider, api) ->
         emit_discovery_started(provider, :remote)
 
         with {:ok, headers} <- discovery_headers(provider, api),
-             {:ok, response} <- get_models(api, headers, codex: true) do
+             {:ok, response} <- get_models(api, headers, proxy, codex: true) do
           case parse_codex_model_details(response.body) do
             {:ok, details} ->
               emit_discovery_completed(provider, :remote, details)
@@ -142,7 +149,7 @@ defmodule Backplane.LLM.ModelDiscovery do
 
       api.api_surface == :google ->
         with {:ok, headers} <- discovery_headers(provider, api),
-             {:ok, details} <- get_google_model_pages(api, headers) do
+             {:ok, details} <- get_google_model_pages(api, headers, proxy) do
           {:ok, details}
         end
 
@@ -156,27 +163,28 @@ defmodule Backplane.LLM.ModelDiscovery do
                  user_agent: backend_config["user_agent"] || @default_antigravity_user_agent,
                  client_version: backend_config["client_version"]
                ),
-             {:ok, response} <- post_antigravity_models(api, headers, request),
+             {:ok, response} <- post_antigravity_models(api, headers, request, proxy),
              {:ok, details} <- parse_antigravity_model_details(response.body, api) do
           {:ok, details}
         end
 
       true ->
         with {:ok, headers} <- discovery_headers(provider, api),
-             {:ok, response} <- get_models(api, headers),
+             {:ok, response} <- get_models(api, headers, proxy),
              {:ok, details} <- parse_model_details(response.body) do
-          {:ok, enrich_model_details(provider, api, headers, details)}
+          {:ok, enrich_model_details(provider, api, headers, details, proxy)}
         end
     end
   end
 
-  defp enrich_model_details(_provider, _api, _headers, []), do: []
+  defp enrich_model_details(_provider, _api, _headers, [], _proxy), do: []
 
-  defp enrich_model_details(%Provider{preset_key: "ollama"}, api, headers, details) do
+  defp enrich_model_details(%Provider{preset_key: "ollama"}, api, headers, details, proxy) do
     url = native_discovery_url(api, "/api/show")
 
     Enum.map(details, fn detail ->
-      options = Keyword.put(supplemental_http_options(url, headers), :json, %{model: detail.id})
+      options =
+        Keyword.put(supplemental_http_options(url, headers, proxy), :json, %{model: detail.id})
 
       case HTTPClient.post(url, options) do
         {:ok, %{status: status, body: body}} when status in 200..299 and is_map(body) ->
@@ -193,8 +201,8 @@ defmodule Backplane.LLM.ModelDiscovery do
     end)
   end
 
-  defp enrich_model_details(%Provider{preset_key: "sglang"}, api, headers, details) do
-    case get_sglang_model_info(api, headers) do
+  defp enrich_model_details(%Provider{preset_key: "sglang"}, api, headers, details, proxy) do
+    case get_sglang_model_info(api, headers, proxy) do
       {:ok, %{status: status, body: body}} when status in 200..299 and is_map(body) ->
         sole_model? = length(details) == 1
 
@@ -211,15 +219,15 @@ defmodule Backplane.LLM.ModelDiscovery do
     end
   end
 
-  defp enrich_model_details(_provider, _api, _headers, details), do: details
+  defp enrich_model_details(_provider, _api, _headers, details, _proxy), do: details
 
-  defp get_sglang_model_info(api, headers) do
+  defp get_sglang_model_info(api, headers, proxy) do
     url = native_discovery_url(api, "/model_info")
 
-    case HTTPClient.get(url, supplemental_http_options(url, headers)) do
+    case HTTPClient.get(url, supplemental_http_options(url, headers, proxy)) do
       {:ok, %{status: status}} when status in [404, 405] ->
         fallback_url = native_discovery_url(api, "/get_model_info")
-        HTTPClient.get(fallback_url, supplemental_http_options(fallback_url, headers))
+        HTTPClient.get(fallback_url, supplemental_http_options(fallback_url, headers, proxy))
 
       result ->
         result
@@ -253,9 +261,9 @@ defmodule Backplane.LLM.ModelDiscovery do
     |> URI.to_string()
   end
 
-  defp supplemental_http_options(url, headers) do
+  defp supplemental_http_options(url, headers, proxy) do
     url
-    |> http_options(headers)
+    |> http_options(headers, proxy)
     |> Keyword.put(:redirect, false)
     |> Keyword.put(:retry, false)
   end
@@ -366,13 +374,13 @@ defmodule Backplane.LLM.ModelDiscovery do
     end
   end
 
-  defp get_models(api, headers, opts \\ []) do
+  defp get_models(api, headers, proxy, opts \\ []) do
     url = discovery_url(api)
 
     url = if Keyword.get(opts, :codex, false), do: put_codex_client_version(url), else: url
 
     url
-    |> HTTPClient.get(http_options(url, headers))
+    |> HTTPClient.get(http_options(url, headers, proxy))
     |> case do
       {:ok, %{status: status} = response} when status in 200..299 -> {:ok, response}
       {:ok, %{status: status}} -> {:error, "HTTP #{status}"}
@@ -380,11 +388,11 @@ defmodule Backplane.LLM.ModelDiscovery do
     end
   end
 
-  defp get_google_model_pages(api, headers) do
-    do_get_google_model_pages(api, headers, nil, %{}, [], 0)
+  defp get_google_model_pages(api, headers, proxy) do
+    do_get_google_model_pages(api, headers, proxy, nil, %{}, [], 0)
   end
 
-  defp post_antigravity_models(api, auth_headers, request) do
+  defp post_antigravity_models(api, auth_headers, request, proxy) do
     url = String.trim_trailing(api.base_url, "/") <> request.path
 
     headers =
@@ -395,7 +403,7 @@ defmodule Backplane.LLM.ModelDiscovery do
 
     url
     |> HTTPClient.post(
-      http_options(url, headers)
+      http_options(url, headers, proxy)
       |> Keyword.put(:json, request.body)
       |> Keyword.put(:redirect, false)
       |> Keyword.put(:retry, false)
@@ -446,18 +454,27 @@ defmodule Backplane.LLM.ModelDiscovery do
   @spec do_get_google_model_pages(
           ProviderApi.t(),
           term(),
+          Backplane.HTTPClient.Proxy.t() | nil,
           String.t() | nil,
           map(),
           [ModelDetail.t()],
           non_neg_integer()
         ) :: {:ok, [ModelDetail.t()]} | {:error, term()}
-  defp do_get_google_model_pages(_api, _headers, _token, _seen, _details, @max_google_pages),
-    do: {:error, :too_many_model_pages}
+  defp do_get_google_model_pages(
+         _api,
+         _headers,
+         _proxy,
+         _token,
+         _seen,
+         _details,
+         @max_google_pages
+       ),
+       do: {:error, :too_many_model_pages}
 
-  defp do_get_google_model_pages(api, headers, token, seen, details, page_count) do
+  defp do_get_google_model_pages(api, headers, proxy, token, seen, details, page_count) do
     url = google_page_url(discovery_url(api), token)
 
-    case HTTPClient.get(url, google_http_options(url, headers)) do
+    case HTTPClient.get(url, google_http_options(url, headers, proxy)) do
       {:ok, %{status: status, body: body}} when status in 200..299 and is_map(body) ->
         with {:ok, page_details} <- parse_google_model_details(body, api),
              {:ok, next_token} <- google_next_page_token(body, seen) do
@@ -473,6 +490,7 @@ defmodule Backplane.LLM.ModelDiscovery do
               do_get_google_model_pages(
                 api,
                 headers,
+                proxy,
                 token,
                 Map.put(seen, token, true),
                 details,
@@ -548,18 +566,19 @@ defmodule Backplane.LLM.ModelDiscovery do
     end
   end
 
-  defp http_options(url, headers) do
+  defp http_options(url, headers, proxy) do
     [
       headers: headers,
       receive_timeout: @request_timeout_ms
     ]
-    |> Keyword.merge(default_http_options(url))
+    |> Keyword.merge(if(proxy, do: [], else: default_http_options(url)))
     |> Keyword.merge(Application.get_env(:backplane, :llm_model_discovery_http_options, []))
+    |> then(fn opts -> if proxy, do: Keyword.put(opts, :proxy, proxy), else: opts end)
   end
 
-  defp google_http_options(url, headers) do
+  defp google_http_options(url, headers, proxy) do
     url
-    |> http_options(headers)
+    |> http_options(headers, proxy)
     |> Keyword.put(:redirect, false)
     |> Keyword.put(:retry, false)
   end

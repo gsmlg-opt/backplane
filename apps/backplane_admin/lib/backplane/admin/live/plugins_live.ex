@@ -1,6 +1,8 @@
 defmodule Backplane.Admin.PluginsLive do
   @moduledoc "Plugin candidates, immutable releases, sources and consumer distribution."
   use Backplane.Admin, :live_view
+
+  import Backplane.Admin.Components.OutboundProxySelect
   import Backplane.Admin.Components.Pagination
   alias Backplane.Admin.PluginTablePage
   alias Backplane.Plugins
@@ -188,7 +190,9 @@ defmodule Backplane.Admin.PluginsLive do
         {:noreply, put_flash(socket, :error, dgettext("errors", "Source not found"))}
 
       source ->
-        fields = ~w(name url ref path kind credential_name auto_publish interval_seconds)a
+        fields =
+          ~w(name url ref path kind credential_name outbound_proxy_id auto_publish interval_seconds)a
+
         params = Map.new(fields, fn field -> {to_string(field), Map.get(source, field)} end)
 
         {:noreply,
@@ -205,7 +209,7 @@ defmodule Backplane.Admin.PluginsLive do
     attrs =
       Map.take(
         attrs,
-        ~w(name url ref path kind credential_name auto_publish interval_seconds)
+        ~w(name url ref path kind credential_name outbound_proxy_id auto_publish interval_seconds)
       )
 
     attrs =
@@ -738,6 +742,7 @@ defmodule Backplane.Admin.PluginsLive do
           <.form :if={@modal == :source} for={@source_form} id="plugin-source-form" phx-submit="save-source" phx-change="change-source" class="space-y-4">
             <.dm_input field={@source_form[:name]} label={dgettext("common", "Name")} required autofocus />
             <.dm_input field={@source_form[:url]} label={dgettext("admin", "GitHub repository URL")} required />
+            <.outbound_proxy_select field={@source_form[:outbound_proxy_id]} />
             <.dm_input field={@source_form[:ref]} label={dgettext("admin", "Branch, tag or commit")} value={@source_form[:ref].value || "HEAD"} required />
             <.dm_input field={@source_form[:path]} label={dgettext("admin", "Marketplace manifest path (optional)")} helper={dgettext("admin", "Leave empty to discover the marketplace manifest. For a plugin repository, enter its plugin directory.")} />
             <.dm_select field={@source_form[:kind]} label={dgettext("admin", "Source type")} value={@source_form[:kind].value || "marketplace"} options={[{"marketplace", dgettext("admin", "Plugin marketplace")}, {"plugin", dgettext("admin", "Single plugin repository / subdirectory")}]} />

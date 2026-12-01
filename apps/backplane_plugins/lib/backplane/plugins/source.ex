@@ -7,6 +7,7 @@ defmodule Backplane.Plugins.Source do
   schema "plugin_sources" do
     field :name, :string
     field :url, :string
+    field :outbound_proxy_id, :binary_id
     field :ref, :string, default: "HEAD"
     field :path, :string, default: ""
     field :kind, :string, default: "plugin"
@@ -26,10 +27,11 @@ defmodule Backplane.Plugins.Source do
     record
     |> cast(
       attrs,
-      ~w(name url ref path kind credential_name auto_publish enabled interval_seconds last_attempt_at last_success_at source_commit status diagnostics)a
+      ~w(name url ref path kind credential_name auto_publish enabled interval_seconds last_attempt_at last_success_at source_commit status diagnostics outbound_proxy_id)a
     )
     |> validate_required(~w(name url ref kind interval_seconds)a)
     |> validate_inclusion(:kind, ["plugin", "marketplace"])
     |> validate_number(:interval_seconds, greater_than_or_equal_to: 60)
+    |> foreign_key_constraint(:outbound_proxy_id)
   end
 end

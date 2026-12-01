@@ -6,7 +6,7 @@ defmodule Backplane.McpProtocol.HTTP do
 
   @max_redirects 3
   @fetch_options ~w(http_version ssl socket_opts proxy connect_address telemetry decode_body read_idle_timeout write_idle_timeout response_stream_ack_timeout http1_reuse http1_scope http1_pool_size http1_idle_timeout http2_reuse http2_scope)a
-  @mcp_options ~w(allowed_origin request_timeout receive_timeout connect_timeout max_reconnections default_backoff max_backoff dest)a
+  @mcp_options ~w(allowed_origin request_timeout receive_timeout connect_timeout max_reconnections default_backoff max_backoff dest proxy_provider)a
 
   # request_timeout bounds the entire manual redirect chain; receive_timeout maps
   # to Fetch's stream inactivity policy. connect_timeout remains finite and is
@@ -67,7 +67,8 @@ defmodule Backplane.McpProtocol.HTTP do
   defp valid_timeout?(value, _), do: is_integer(value) and value > 0
 
   def follow_redirect(request, opts \\ [], attempts \\ @max_redirects) do
-    with :ok <- validate_options(opts), do: buffered_redirect(request, opts, attempts, deadline(opts))
+    with :ok <- validate_options(opts),
+         do: buffered_redirect(request, opts, attempts, deadline(opts))
   end
 
   # Authorization endpoints intentionally retain their existing no-redirect policy.
@@ -215,6 +216,7 @@ defmodule Backplane.McpProtocol.HTTP do
 
   defp fetch(request, opts, deadline) do
     with :ok <- check_origin(request, Keyword.get(opts, :allowed_origin)),
+         {:ok, opts} <- resolve_proxy(opts),
          {:ok, obligation} <- allocation() do
       options =
         opts
@@ -233,8 +235,14 @@ defmodule Backplane.McpProtocol.HTTP do
         if Keyword.get(options, :http_version, :http1) == :http1,
           do:
             options
-            |> Keyword.put(:response_stream_idle_timeout, Keyword.get(opts, :receive_timeout, 15_000))
-            |> Keyword.put_new(:read_idle_timeout, idle_limit(Keyword.get(opts, :receive_timeout, 15_000))),
+            |> Keyword.put(
+              :response_stream_idle_timeout,
+              Keyword.get(opts, :receive_timeout, 15_000)
+            )
+            |> Keyword.put_new(
+              :read_idle_timeout,
+              idle_limit(Keyword.get(opts, :receive_timeout, 15_000))
+            ),
           else: options
 
       promise = Fetch.fetch(request.url, options)
@@ -257,7 +265,21 @@ defmodule Backplane.McpProtocol.HTTP do
       end
     end
   rescue
-    _exception in [ArgumentError] -> {:error, {:invalid_http_options, %{reason: :invalid_fetch_configuration}}}
+    _exception in [ArgumentError] ->
+      {:error, {:invalid_http_options, %{reason: :invalid_fetch_configuration}}}
+  end
+
+  defp resolve_proxy(opts) do
+    case Keyword.get(opts, :proxy_provider) do
+      nil ->
+        {:ok, opts}
+
+      provider when is_function(provider, 0) ->
+        with {:ok, proxy} <- provider.(), do: {:ok, Keyword.put(opts, :proxy, proxy)}
+
+      _ ->
+        {:error, {:invalid_http_options, %{option: :proxy_provider}}}
+    end
   end
 
   defp await_response(promise, completion, timeout) do
@@ -280,8 +302,11 @@ defmodule Backplane.McpProtocol.HTTP do
 
   defp allocation do
     case Process.get(:mcp_http_lifecycle) do
-      {lifecycle, job} -> with {:ok, id} <- Lifecycle.allocation(lifecycle, job), do: {:ok, {lifecycle, id}}
-      nil -> {:ok, nil}
+      {lifecycle, job} ->
+        with {:ok, id} <- Lifecycle.allocation(lifecycle, job), do: {:ok, {lifecycle, id}}
+
+      nil ->
+        {:ok, nil}
     end
   end
 
@@ -289,7 +314,12 @@ defmodule Backplane.McpProtocol.HTTP do
   defp publish({lifecycle, id}, handle), do: Lifecycle.completion(lifecycle, id, handle)
 
   defp normalize(response, body),
-    do: %{status: response.status, headers: response.headers, body: body, trailers: response.trailers}
+    do: %{
+      status: response.status,
+      headers: response.headers,
+      body: body,
+      trailers: response.trailers
+    }
 
   defp header_list(%Fetch.Headers{} = headers), do: Fetch.Headers.to_list(headers)
   defp header_list(headers) when is_list(headers), do: headers
@@ -331,7 +361,10 @@ defmodule Backplane.McpProtocol.HTTP do
   defp redirect(_request, _headers, _opts, 0), do: {:error, :max_redirects}
 
   defp redirect(request, headers, opts, _attempts) do
-    location = Enum.find_value(headers, fn {key, value} -> if String.downcase(key) == "location", do: value end)
+    location =
+      Enum.find_value(headers, fn {key, value} ->
+        if String.downcase(key) == "location", do: value
+      end)
 
     with true <- is_binary(location) and location != "",
          {:ok, uri} <- URI.new(location),

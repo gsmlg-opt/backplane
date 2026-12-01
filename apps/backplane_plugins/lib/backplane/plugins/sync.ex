@@ -1,6 +1,7 @@
 defmodule Backplane.Plugins.Sync do
   @moduledoc "Synchronizes repositories and whole marketplaces from pinned commits with per-entry diagnostics."
   import Ecto.Query
+  alias Backplane.OutboundProxies
   alias Backplane.Plugins
   alias Backplane.Plugins.{Git, Source}
   alias Backplane.Repo
@@ -108,7 +109,12 @@ defmodule Backplane.Plugins.Sync do
     opts = Keyword.put(opts, :credential_name, source.credential_name)
     adapter = Keyword.get(opts, :adapter, Git)
 
-    case synchronize(source, adapter, opts) do
+    result =
+      with {:ok, proxy_url} <- OutboundProxies.url(source) do
+        synchronize(source, adapter, Keyword.put(opts, :proxy_url, proxy_url))
+      end
+
+    case result do
       {:ok, commit, releases, diagnostics} ->
         status = if diagnostics == [], do: "synced", else: "partial"
         attrs = %{status: status, diagnostics: diagnostics, source_commit: commit}

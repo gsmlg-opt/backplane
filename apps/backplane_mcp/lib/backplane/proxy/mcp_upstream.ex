@@ -18,6 +18,7 @@ defmodule Backplane.Proxy.McpUpstream do
     field :transport, :string
     field :protocol_version, :string, default: "2025-11-25"
     field :url, :string
+    field :outbound_proxy_id, :binary_id
     field :command, :string
     field :args, {:array, :string}, default: []
     field :credential, :string
@@ -34,7 +35,7 @@ defmodule Backplane.Proxy.McpUpstream do
   @type t :: %__MODULE__{}
 
   @required ~w(name prefix transport protocol_version)a
-  @optional ~w(url command args credential timeout_ms refresh_interval_ms enabled headers auth_scheme auth_header_name)a
+  @optional ~w(url command args credential timeout_ms refresh_interval_ms enabled headers auth_scheme auth_header_name outbound_proxy_id)a
 
   def changeset(upstream, attrs) do
     attrs = normalize_protocol_version(attrs)
@@ -57,6 +58,7 @@ defmodule Backplane.Proxy.McpUpstream do
     |> validate_no_url_userinfo()
     |> validate_auth_scheme()
     |> unique_constraint(:name)
+    |> foreign_key_constraint(:outbound_proxy_id)
     |> unique_constraint(:prefix)
   end
 
@@ -74,9 +76,16 @@ defmodule Backplane.Proxy.McpUpstream do
 
   defp validate_transport_fields(changeset) do
     case get_field(changeset, :transport) do
-      "http" -> validate_required(changeset, [:url])
-      "stdio" -> validate_required(changeset, [:command])
-      _ -> changeset
+      "http" ->
+        validate_required(changeset, [:url])
+
+      "stdio" ->
+        changeset
+        |> put_change(:outbound_proxy_id, nil)
+        |> validate_required([:command])
+
+      _ ->
+        changeset
     end
   end
 

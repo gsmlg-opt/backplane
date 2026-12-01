@@ -87,9 +87,11 @@ defmodule Backplane.Proxy.McpUpstreamTest do
 
     test "runtime config preserves all runtime fields and the selected preference" do
       assert Code.ensure_loaded?(Upstreams)
+      id = Ecto.UUID.generate()
 
       upstream =
         struct!(McpUpstream,
+          id: id,
           name: "runtime-http",
           prefix: "runtime",
           transport: "http",
@@ -106,6 +108,7 @@ defmodule Backplane.Proxy.McpUpstreamTest do
         )
 
       assert Upstreams.runtime_config(upstream) == %{
+               upstream_id: id,
                name: "runtime-http",
                prefix: "runtime",
                transport: "http",

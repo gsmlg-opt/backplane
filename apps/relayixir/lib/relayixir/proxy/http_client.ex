@@ -14,8 +14,12 @@ defmodule Relayixir.Proxy.HttpClient do
 
   @type t :: %__MODULE__{}
 
-  @spec connect(Upstream.t(), map()) :: {:ok, t()}
-  def connect(%Upstream{} = upstream, env \\ System.get_env()) do
+  @spec connect(Upstream.t(), map()) :: {:ok, t()} | {:error, :upstream_connect_failed}
+  def connect(upstream, env \\ System.get_env())
+
+  def connect(%Upstream{proxy: {:error, _reason}}, _env), do: {:error, :upstream_connect_failed}
+
+  def connect(%Upstream{} = upstream, env) do
     {:ok, %__MODULE__{upstream: upstream, options: connect_options(upstream, env)}}
   end
 
@@ -23,31 +27,36 @@ defmodule Relayixir.Proxy.HttpClient do
   @spec connect_options(Upstream.t(), map()) :: keyword()
   def connect_options(%Upstream{} = upstream, env \\ System.get_env()) do
     proxy_options =
-      if upstream.proxy == :environment do
-        options =
-          EnvironmentProxy.connect_options(
-            upstream.scheme || :http,
-            upstream.host,
-            upstream.port,
-            env
-          )
+      case upstream.proxy do
+        :environment ->
+          options =
+            EnvironmentProxy.connect_options(
+              upstream.scheme || :http,
+              upstream.host,
+              upstream.port,
+              env
+            )
 
-        case Keyword.get(options, :proxy) do
-          nil ->
-            []
+          case Keyword.get(options, :proxy) do
+            nil ->
+              []
 
-          {scheme, host, port, _} ->
-            [
-              proxy:
-                {scheme, host, port,
-                 [
-                   headers: Keyword.get(options, :proxy_headers, []),
-                   timeout: upstream.connect_timeout
-                 ]}
-            ]
-        end
-      else
-        []
+            {scheme, host, port, _} ->
+              [
+                proxy:
+                  {scheme, host, port,
+                   [
+                     headers: Keyword.get(options, :proxy_headers, []),
+                     timeout: upstream.connect_timeout
+                   ]}
+              ]
+          end
+
+        {scheme, host, port, opts} ->
+          [proxy: {scheme, host, port, Keyword.put_new(opts, :timeout, upstream.connect_timeout)}]
+
+        _ ->
+          []
       end
 
     [

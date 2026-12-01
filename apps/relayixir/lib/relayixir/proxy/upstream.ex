@@ -16,7 +16,11 @@ defmodule Relayixir.Proxy.Upstream do
           allowed_methods: [String.t()] | nil,
           inject_request_headers: [{String.t(), String.t() | nil}],
           default_request_headers: [{String.t(), String.t()}],
-          proxy: nil | :environment,
+          proxy:
+            nil
+            | :environment
+            | {:http | :https, String.t(), :inet.port_number(), keyword()}
+            | {:error, atom()},
           pool_size: non_neg_integer() | nil,
           max_response_body_size: non_neg_integer() | nil,
           max_request_body_size: non_neg_integer() | nil,

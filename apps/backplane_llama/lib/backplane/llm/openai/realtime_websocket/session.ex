@@ -69,7 +69,13 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Session do
       telemetry_url: nil
     ]
 
-    options = options ++ Relayixir.Proxy.EnvironmentProxy.websocket_options(url, @opening_timeout)
+    proxy_options =
+      case Keyword.get(opts, :proxy) do
+        nil -> Relayixir.Proxy.EnvironmentProxy.websocket_options(url, @opening_timeout)
+        proxy -> [proxy: proxy]
+      end
+
+    options = options ++ proxy_options
 
     case WebSocket.new(url, Keyword.get(opts, :protocols, []), options) do
       %WebSocket{} = socket ->

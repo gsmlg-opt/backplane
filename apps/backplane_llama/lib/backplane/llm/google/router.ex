@@ -223,7 +223,9 @@ defmodule Backplane.LLM.Google.Router do
       |> strip_client_authentication(request.translation)
 
     headers = trusted_headers(auth_headers, request.headers)
-    result = proxy_module().call(conn, build_upstream(api, headers, default_headers), opts)
+
+    result =
+      proxy_module().call(conn, build_upstream(provider, api, headers, default_headers), opts)
 
     AccessEvent.finalize(access, result, outcome(result), status: result.status)
 
@@ -320,7 +322,7 @@ defmodule Backplane.LLM.Google.Router do
   defp translation_owned_headers(:google_count_to_antigravity),
     do: translation_owned_headers(:google_to_antigravity)
 
-  defp build_upstream(api, auth_headers, default_headers) do
+  defp build_upstream(provider, api, auth_headers, default_headers) do
     uri = URI.parse(api.base_url)
     path = if uri.path in [nil, "", "/"], do: nil, else: String.trim_trailing(uri.path, "/")
 
@@ -334,7 +336,7 @@ defmodule Backplane.LLM.Google.Router do
       connect_timeout: 10_000,
       max_request_body_size: 50_000_000,
       max_response_body_size: 50_000_000,
-      proxy: :environment,
+      proxy: Backplane.OutboundProxies.relay(provider),
       inject_request_headers: auth_headers,
       default_request_headers: default_headers,
       host_forward_mode: :rewrite_to_upstream,

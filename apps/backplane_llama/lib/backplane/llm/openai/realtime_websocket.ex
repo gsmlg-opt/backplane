@@ -22,6 +22,7 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket do
          {:ok, route} <- Service.resolve(:realtime, model),
          {:ok, policy, headers} <- Policy.pin(route, conn),
          {:ok, url} <- upstream_url(route),
+         {:ok, proxy} <- Backplane.OutboundProxies.resolve(route.provider),
          {:ok, session} <-
            DynamicSupervisor.start_child(
              __MODULE__.Supervisor,
@@ -29,6 +30,7 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket do
               owner: self(),
               remote_ip: conn.remote_ip,
               url: url,
+              proxy: proxy,
               headers: headers(conn, headers),
               policy: policy,
               access: access(conn, route)}

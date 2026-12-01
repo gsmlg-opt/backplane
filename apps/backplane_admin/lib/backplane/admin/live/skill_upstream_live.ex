@@ -8,6 +8,8 @@ defmodule Backplane.Admin.SkillUpstreamLive do
 
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.OutboundProxySelect
+
   alias Backplane.Skills.SkillSources
   alias Backplane.Skills.SkillSource
 
@@ -812,7 +814,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
 
     <.dm_card variant="bordered">
       <:title>{dgettext("admin", "Add Upstream Source")}</:title>
-      <.form for={@form} phx-submit="save-source" phx-change="validate-source" class="space-y-4">
+      <.form for={@form} id="skill-source-form" phx-submit="save-source" phx-change="validate-source" class="space-y-4">
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <.dm_input
@@ -844,6 +846,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             />
           </div>
           <div>
+            <.outbound_proxy_select :if={@form[:source_type].value == "github"} field={@form[:outbound_proxy_id]} />
             <.dm_input field={@form[:branch]} label={dgettext("admin", "Branch")} placeholder="main" />
           </div>
           <div>
@@ -917,6 +920,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             />
           </div>
           <div>
+            <.outbound_proxy_select :if={@form[:source_type].value == "github"} field={@form[:outbound_proxy_id]} />
             <.dm_input field={@form[:branch]} label={dgettext("admin", "Branch")} placeholder="main" />
           </div>
           <div>

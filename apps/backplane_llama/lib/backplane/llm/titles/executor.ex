@@ -299,21 +299,27 @@ defmodule Backplane.LLM.Titles.Executor do
   defp http(target, protocol, headers, body, controller, deadline) do
     opts = Application.get_env(:backplane_llama, :titles_http_options, [])
 
-    HTTPClient.request(
-      Keyword.merge(opts,
-        method: :post,
-        url: url(target.provider_api, protocol),
-        headers: headers,
-        json: body,
-        retry: false,
-        http2_unprocessed_retry: false,
-        redirect: false,
-        decode_body: false,
-        max_body_bytes: 64 * 1024,
-        receive_timeout: remaining(deadline),
-        signal: controller
+    with {:ok, proxy} <- Backplane.OutboundProxies.resolve(target.provider) do
+      opts = if proxy, do: Keyword.put(opts, :proxy, proxy), else: opts
+
+      HTTPClient.request(
+        Keyword.merge(opts,
+          method: :post,
+          url: url(target.provider_api, protocol),
+          headers: headers,
+          json: body,
+          retry: false,
+          http2_unprocessed_retry: false,
+          redirect: false,
+          decode_body: false,
+          max_body_bytes: 64 * 1024,
+          receive_timeout: remaining(deadline),
+          signal: controller
+        )
       )
-    )
+    else
+      {:error, reason} -> {:error, %HTTPClient.Error{reason: reason}}
+    end
   end
 
   defp decode({:ok, response}, job) do

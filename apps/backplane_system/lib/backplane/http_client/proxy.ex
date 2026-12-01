@@ -16,7 +16,7 @@ defmodule Backplane.HTTPClient.Proxy do
     else
       uri.scheme
       |> proxy_url_from_env()
-      |> proxy_from_url()
+      |> from_url()
     end
   end
 
@@ -33,9 +33,11 @@ defmodule Backplane.HTTPClient.Proxy do
 
   defp proxy_url_from_env(_scheme), do: nil
 
-  defp proxy_from_url(nil), do: nil
+  @doc "Converts a proxy URL into HTTP Fetch connection options."
+  @spec from_url(String.t() | nil) :: t() | nil
+  def from_url(nil), do: nil
 
-  defp proxy_from_url(proxy_url) do
+  def from_url(proxy_url) do
     uri = URI.parse(proxy_url)
     scheme = proxy_scheme(uri.scheme)
 

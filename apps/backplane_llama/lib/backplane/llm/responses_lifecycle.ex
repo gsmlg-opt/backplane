@@ -78,7 +78,7 @@ defmodule Backplane.LLM.ResponsesLifecycle do
     end
   end
 
-  defp proxy_lifecycle(conn, route, _provider, api, headers, operation, access) do
+  defp proxy_lifecycle(conn, route, provider, api, headers, operation, access) do
     uri = URI.parse(api.base_url)
     prefix = String.trim_trailing(uri.path || "", "/")
     suffix = if operation == :cancel, do: "/cancel", else: ""
@@ -92,7 +92,7 @@ defmodule Backplane.LLM.ResponsesLifecycle do
       path_prefix_rewrite: prefix,
       inject_request_headers: headers,
       host_forward_mode: :rewrite_to_upstream,
-      proxy: :environment,
+      proxy: Backplane.OutboundProxies.relay(provider),
       request_timeout: 300_000,
       first_byte_timeout: 120_000,
       max_response_body_size: 50_000_000,

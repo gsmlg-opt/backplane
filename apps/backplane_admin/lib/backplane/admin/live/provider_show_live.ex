@@ -1,6 +1,8 @@
 defmodule Backplane.Admin.ProviderShowLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.OutboundProxySelect
+
   alias Backplane.LLM.{
     HostServices,
     ModelDiscovery,
@@ -471,6 +473,8 @@ defmodule Backplane.Admin.ProviderShowLive do
                name: params["name"],
                base_url: params["base_url"],
                credential: params["credential"],
+               outbound_proxy_id:
+                 Map.get(params, "outbound_proxy_id", provider.outbound_proxy_id),
                host_service_id: blank_to_nil(params["host_service_id"]),
                rpm_limit: parse_optional_integer(params["rpm_limit"])
              }) do
@@ -625,6 +629,7 @@ defmodule Backplane.Admin.ProviderShowLive do
       "name" => provider.name,
       "base_url" => provider.base_url || Enum.find_value(provider.apis, & &1.base_url) || "",
       "credential" => provider.credential || "",
+      "outbound_proxy_id" => provider.outbound_proxy_id,
       "host_service_id" => provider.host_service_id || "",
       "rpm_limit" => provider.rpm_limit && Integer.to_string(provider.rpm_limit)
     }
@@ -878,6 +883,7 @@ defmodule Backplane.Admin.ProviderShowLive do
             </div>
           </div>
 
+          <.outbound_proxy_select :if={@provider_form[:host_service_id].value in [nil, ""]} field={@provider_form[:outbound_proxy_id]} error={@provider_errors["outbound_proxy_id"]} />
           <.dm_input id="provider-base-url" field={@provider_form[:base_url]} label={dgettext("admin", "Base URL")} />
           <.error errors={@provider_errors} field="base_url" />
           <p class="text-sm text-on-surface-variant">{dgettext("admin", "Default address for new API configurations. Existing API URLs and headers are managed in LLM.")}</p>

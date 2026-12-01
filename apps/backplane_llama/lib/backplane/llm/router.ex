@@ -642,7 +642,7 @@ defmodule Backplane.LLM.Router do
             )
           else
             conn = upstream_request_conn(conn, api_type, provider_api)
-            upstream = build_upstream(provider_api, auth_headers)
+            upstream = build_upstream(provider, provider_api, auth_headers)
 
             do_proxy(
               conn,
@@ -1049,7 +1049,7 @@ defmodule Backplane.LLM.Router do
     end
   end
 
-  defp build_upstream(%ProviderApi{} = provider_api, auth_headers) do
+  defp build_upstream(provider, %ProviderApi{} = provider_api, auth_headers) do
     uri = URI.parse(provider_api.base_url)
 
     path_prefix =
@@ -1070,7 +1070,7 @@ defmodule Backplane.LLM.Router do
       connect_timeout: 10_000,
       max_request_body_size: 50_000_000,
       max_response_body_size: 50_000_000,
-      proxy: :environment,
+      proxy: Backplane.OutboundProxies.relay(provider),
       inject_request_headers: auth_headers,
       host_forward_mode: :rewrite_to_upstream,
       metadata: %{provider_api_id: provider_api.id, api_surface: provider_api.api_surface}
