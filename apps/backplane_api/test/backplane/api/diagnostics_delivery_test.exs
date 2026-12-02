@@ -436,6 +436,95 @@ defmodule Backplane.Api.DiagnosticsDeliveryTest do
     refute Formata.JSON.encode!([report, evidence]) =~ "synthetic-secret"
   end
 
+  test "producer retirement survives Host restart and acknowledgement loss without reprojecting the fault",
+       %{
+         tmp_dir: dir,
+         channel: channel
+       } do
+    source = %{id: @source_id, application: "diagnostics-test"}
+
+    sources =
+      Backplane.HostAgent.Diagnostics.Sources.parse([
+        %{"id" => @source_id, "application" => source.application, "token_env" => @token_env}
+      ])
+
+    path = Path.join(dir, "epoch.db")
+    {:ok, spool} = Spool.start_link(path: path)
+
+    port =
+      http_server(:host, HttpRouter,
+        spool: spool,
+        diagnostics: %{enabled: true, sources: sources}
+      )
+
+    start_supervised!(
+      {Reporter,
+       name: @reporter,
+       application: source.application,
+       source_id: @source_id,
+       host_url: "http://127.0.0.1:#{port}",
+       token_env: @token_env,
+       interval_ms: 10}
+    )
+
+    assert :enqueued =
+             Reporter.report(
+               %{
+                 "event_type" => "exception",
+                 "evidence" => %{"exception" => %{"type" => "FixtureError"}}
+               },
+               @reporter
+             )
+
+    eventually(fn -> Reporter.health(@reporter).pending == 0 end)
+    assert {:ok, [%{"body" => bytes, "forward_digest" => digest}]} = Spool.ready(spool, 1)
+    event = Formata.JSON.decode!(bytes)
+    item = Receipt.entry(event, digest)
+    epoch = event["producer_epoch"]
+    assert :ok = Reporter.rotate(@reporter)
+
+    eventually(fn ->
+      match?({:ok, %{"closed_epochs" => 1}}, Spool.storage_health(spool, @source_id))
+    end)
+
+    assert {:ok, []} = Spool.closing_epochs(spool)
+    assert {:ok, :connected} = Uploader.drain_once(spool, Channel, channel, {100, 524_288})
+
+    assert %{"receipts" => [%{"status" => "duplicate"}]} =
+             Spool.ingest(spool, source, "again", [item])
+
+    [record] = Repo.all(Events.Event)
+    assert {:ok, :processed} = Projector.project(record.id)
+
+    seal = %{"source_id" => @source_id, "producer_epoch" => epoch}
+    # Lose the first successful remote response before recording it locally.
+    assert {:ok, %{"status" => "sealed", "producer_epoch" => ^epoch}} =
+             Channel.push(channel, "diagnostics_seal_epoch", seal)
+
+    GenServer.stop(spool)
+    # The earlier drain may have deferred the seal while projection was pending.
+    # Let the deterministic Host clock advance across its retry interval.
+    {:ok, recovered} =
+      Spool.start_link(path: path, clock: fn -> System.system_time(:second) + 120 end)
+
+    assert {:ok, :connected} = Uploader.seal_once(recovered, Channel, channel)
+    assert {:ok, :ok} = Spool.maintain(recovered)
+    assert {:ok, []} = Spool.health(recovered)
+    GenServer.stop(recovered)
+    {:ok, compacted} = Spool.start_link(path: path)
+
+    assert %{"receipts" => [%{"reason" => "epoch_sealed"}]} =
+             Spool.ingest(compacted, source, "old", [item])
+
+    assert {:ok, %{"receipts" => [%{"status" => "duplicate"}]}} =
+             Channel.push(channel, "diagnostics_sync", Receipt.batch(:remote, "old", [item]))
+
+    [issue] = Issues.list()
+    assert %{events: 1, occurrences: 1} = Issues.counts(issue.id)
+    assert Repo.aggregate(Outbox.Entry, :count) == 0
+    GenServer.stop(compacted)
+  end
+
   test "real Host Channel accepts a near-limit encoded payload and rejects one over its logical limit",
        %{channel: channel} do
     frame = %{

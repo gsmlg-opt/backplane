@@ -3,7 +3,7 @@ defmodule Backplane.HostAgent.Diagnostics.Operations do
 
   alias Backplane.DiagnosticsClient.Envelope
   alias Backplane.HostAgent.{Channel, MemoryProxy}
-  alias Backplane.HostAgent.Diagnostics.Spool
+  alias Backplane.HostAgent.Diagnostics.{Spool, Uploader}
 
   def dead_letters(source_id) do
     if Envelope.id?(source_id),
@@ -19,17 +19,8 @@ defmodule Backplane.HostAgent.Diagnostics.Operations do
 
   @doc "Closes an operator-confirmed retired epoch after its pending records have settled."
   def seal_epoch(source_id, epoch) do
-    with true <- Envelope.id?(source_id) and Envelope.id?(epoch),
-         {:ok, :ok} <- Spool.seal_epoch(Spool, source_id, epoch),
-         channel when is_pid(channel) <- MemoryProxy.channel() do
-      Channel.push(channel, "diagnostics_seal_epoch", %{
-        "source_id" => source_id,
-        "producer_epoch" => epoch
-      })
-    else
-      false -> {:error, :invalid_epoch}
-      nil -> {:error, :gateway_unavailable}
-      error -> error
-    end
+    if Envelope.id?(source_id) and Envelope.id?(epoch),
+      do: Uploader.seal_epoch(Spool, Channel, MemoryProxy.channel(), source_id, epoch),
+      else: {:error, :invalid_epoch}
   end
 end

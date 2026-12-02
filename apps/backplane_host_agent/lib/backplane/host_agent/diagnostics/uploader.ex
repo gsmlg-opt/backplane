@@ -105,13 +105,62 @@ defmodule Backplane.HostAgent.Diagnostics.Uploader do
   def drain_once(spool, channel_module, channel, {max_items, max_bytes}) do
     case safe_spool(fn -> Spool.ready(spool, max_items) end) do
       {:ok, []} ->
-        {:ok, :connected}
+        seal_once(spool, channel_module, channel)
 
       {:ok, [%{"source_id" => source_id} | _] = rows} ->
-        send_batch(spool, channel_module, channel, source_id, rows, max_bytes)
+        result = send_batch(spool, channel_module, channel, source_id, rows, max_bytes)
+        _ = seal_once(spool, channel_module, channel)
+        result
 
       {:error, _reason} ->
         {:error, :persistence_unavailable}
+    end
+  end
+
+  @doc "Forwards producer closure after all delivery responsibilities have settled."
+  def seal_once(spool, channel_module, channel) do
+    with {:ok, epochs} <- safe_spool(fn -> Spool.closing_epochs(spool) end) do
+      Enum.reduce(epochs, {:ok, :connected}, fn %{"source_id" => source, "epoch" => epoch},
+                                                accumulated ->
+        case forward_epoch_seal(spool, channel_module, channel, source, epoch) do
+          {:ok, _reply} ->
+            accumulated
+
+          result ->
+            _ = safe_spool(fn -> Spool.defer_epoch(spool, source, epoch) end)
+            {:error, transport_status(result)}
+        end
+      end)
+    else
+      _ -> {:error, :persistence_unavailable}
+    end
+  end
+
+  @doc "Seals one retired epoch and returns its bound gateway reply after local confirmation."
+  def seal_epoch(spool, channel_module, channel, source, epoch) do
+    with {:ok, :ok} <- safe_spool(fn -> Spool.close_epoch(spool, source, epoch) end),
+         {:ok, :ok} <- safe_spool(fn -> Spool.seal_epoch(spool, source, epoch) end),
+         true <- is_pid(channel) do
+      forward_epoch_seal(spool, channel_module, channel, source, epoch)
+    else
+      false -> {:error, :gateway_unavailable}
+      error -> error
+    end
+  end
+
+  defp forward_epoch_seal(spool, channel_module, channel, source, epoch) do
+    payload = %{"source_id" => source, "producer_epoch" => epoch}
+
+    case push(channel_module, channel, "diagnostics_seal_epoch", payload) do
+      {:ok, %{"status" => "sealed", "source_id" => ^source, "producer_epoch" => ^epoch} = reply} ->
+        with {:ok, :ok} <- safe_spool(fn -> Spool.confirm_epoch(spool, source, epoch) end),
+             do: {:ok, reply}
+
+      {:ok, _unbound_reply} ->
+        {:error, :unsupported_capability}
+
+      result ->
+        result
     end
   end
 
@@ -215,6 +264,11 @@ defmodule Backplane.HostAgent.Diagnostics.Uploader do
     do: :unsupported_capability
 
   defp transport_status({:ok, _invalid}), do: :unsupported_capability
+
+  defp transport_status({:error, reason})
+       when reason in [:persistence_unavailable, :unsupported_capability],
+       do: reason
+
   defp transport_status(_), do: :transport_unavailable
 
   defp push(module, channel, event, payload) do

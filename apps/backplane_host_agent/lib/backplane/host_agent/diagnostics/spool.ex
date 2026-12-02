@@ -3,12 +3,14 @@ defmodule Backplane.HostAgent.Diagnostics.Spool do
 
   use GenServer
 
-  alias Backplane.DiagnosticsClient.{Envelope, Receipt, Redaction}
+  alias Backplane.DiagnosticsClient.{Envelope, ProducerEpoch, Receipt, Redaction}
 
   @day 86_400
   @default_max_bytes 256 * 1024 * 1024
   @default_source_max_bytes 64 * 1024 * 1024
   @filesystem_reserve 1024 * 1024
+  @lifecycle_reserve 64 * 1024
+  @wal_autocheckpoint_pages 100
   @critical_types ~w(exception worker_exit run_finished process_exit collector_health source_gap)
 
   @schema [
@@ -28,6 +30,27 @@ defmodule Backplane.HostAgent.Diagnostics.Spool do
       source_id TEXT NOT NULL, epoch TEXT NOT NULL, sealed_at INTEGER NOT NULL,
       PRIMARY KEY (source_id, epoch)
     )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS diagnostics_closed_epochs (
+      source_id TEXT NOT NULL, epoch TEXT NOT NULL, closed_at INTEGER NOT NULL,
+      confirmed INTEGER NOT NULL DEFAULT 0, expired INTEGER NOT NULL DEFAULT 0,
+      dead_letter INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (source_id, epoch)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS diagnostics_epoch_confirmations (
+      source_id TEXT NOT NULL, epoch TEXT NOT NULL, confirmed_at INTEGER NOT NULL,
+      PRIMARY KEY (source_id, epoch)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS diagnostics_epoch_ranges (
+      source_id TEXT NOT NULL, family TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
+      confirmed INTEGER NOT NULL, expired INTEGER NOT NULL, dead_letter INTEGER NOT NULL,
+      PRIMARY KEY (source_id, family, first)
+    )
     """
   ]
 
@@ -42,6 +65,24 @@ defmodule Backplane.HostAgent.Diagnostics.Spool do
     do: GenServer.call(server, {:settle, source_id, dispositions})
 
   def maintain(server), do: GenServer.call(server, :maintain)
+
+  def close_epoch(server, source_id, epoch),
+    do: GenServer.call(server, {:close, source_id, epoch})
+
+  def closing_epochs(server), do: GenServer.call(server, :closing_epochs)
+
+  def confirm_epoch(server, source_id, epoch),
+    do: GenServer.call(server, {:confirm_epoch, source_id, epoch})
+
+  def defer_epoch(server, source_id, epoch),
+    do: GenServer.call(server, {:defer_epoch, source_id, epoch})
+
+  def storage_health(server, source_id \\ nil),
+    do: GenServer.call(server, {:storage_health, source_id})
+
+  @doc false
+  def collector_disposition(server, source_id, event_id, epoch, sequence),
+    do: GenServer.call(server, {:collector_disposition, source_id, event_id, epoch, sequence})
 
   def health(server, source_id \\ nil, timeout \\ 250),
     do: GenServer.call(server, {:health, source_id}, timeout)
@@ -72,7 +113,9 @@ defmodule Backplane.HostAgent.Diagnostics.Spool do
          disk_max_bytes: disk_max_bytes,
          max_age: Keyword.get(opts, :max_age_seconds, 7 * @day),
          clock: Keyword.get(opts, :clock, fn -> System.system_time(:second) end),
-         redact: Keyword.get(opts, :redact, &Redaction.project/1)
+         redact: Keyword.get(opts, :redact, &Redaction.project/1),
+         maintenance_hook: Keyword.get(opts, :maintenance_hook, fn _ -> :ok end),
+         last_rejection: nil
        }}
     else
       {:error, _} -> {:stop, :diagnostics_storage_unavailable}
@@ -81,7 +124,10 @@ defmodule Backplane.HostAgent.Diagnostics.Spool do
 
   @impl true
   def handle_call({:ingest, source, batch_id, entries}, _from, state) do
+    _ = checkpoint_if_needed(state)
     receipts = Enum.map(entries, &ingest_entry(state, source, &1))
+    rejected = Enum.find(receipts, &(&1["status"] == "retryable_rejection"))
+    state = if rejected, do: %{state | last_rejection: rejected["reason"]}, else: state
     {:reply, Receipt.response(:local, batch_id, receipts), state}
   end
 
@@ -96,6 +142,34 @@ defmodule Backplane.HostAgent.Diagnostics.Spool do
 
     now = state.clock.()
     {:reply, query(state.db, sql, [now, now, limit]), state}
+  end
+
+  def handle_call({:collector_disposition, source_id, event_id, epoch, sequence}, _from, state) do
+    result =
+      case query(
+             state.db,
+             "SELECT epoch, sequence, state FROM diagnostics_entries WHERE source_id = ? AND event_id = ?",
+             [source_id, event_id]
+           ) do
+        {:ok, [%{"epoch" => ^epoch, "sequence" => ^sequence, "state" => disposition}]}
+        when disposition in ~w(pending confirmed) ->
+          {:settled, :ok}
+
+        {:ok, [%{"epoch" => ^epoch, "sequence" => ^sequence, "state" => disposition}]}
+        when disposition in ~w(expired dead_letter) ->
+          {:settled, {:terminal_loss, disposition}}
+
+        {:ok, []} ->
+          :unknown
+
+        {:ok, [_]} ->
+          {:error, :identity_conflict}
+
+        _ ->
+          {:error, :persistence_unavailable}
+      end
+
+    {:reply, result, state}
   end
 
   def handle_call({:settle, source_id, dispositions}, _from, state) do
@@ -124,6 +198,7 @@ defmodule Backplane.HostAgent.Diagnostics.Spool do
         )
 
         prune_retired(conn, state, now)
+        reclaim_sealed(conn, state)
       end)
 
     with {:ok, :ok} <- result,
@@ -149,14 +224,184 @@ defmodule Backplane.HostAgent.Diagnostics.Spool do
     {:reply, result, state}
   end
 
-  def handle_call({:seal, source_id, epoch}, _from, state) do
+  def handle_call({:storage_health, source_id}, _from, state) do
+    result =
+      with {:ok, [entries]} <-
+             query(
+               state.db,
+               """
+               SELECT count(*) AS retained_credentials, COALESCE(sum(bytes), 0) AS body_bytes
+               FROM diagnostics_entries WHERE (? IS NULL OR source_id = ?)
+               """,
+               [source_id, source_id]
+             ),
+           {:ok, [epochs]} <-
+             query(
+               state.db,
+               """
+               SELECT count(*) AS closed_epochs, COALESCE(sum(confirmed), 0) AS reclaimed_confirmed,
+                      COALESCE(sum(expired), 0) AS reclaimed_expired, COALESCE(sum(dead_letter), 0) AS reclaimed_dead_letter
+               FROM diagnostics_closed_epochs WHERE (? IS NULL OR source_id = ?)
+               """,
+               [source_id, source_id]
+             ),
+           {:ok, [sealed]} <-
+             query(
+               state.db,
+               "SELECT count(*) AS sealed_epochs FROM diagnostics_sealed_epochs WHERE (? IS NULL OR source_id = ?)",
+               [source_id, source_id]
+             ),
+           {:ok, [remote]} <-
+             query(
+               state.db,
+               "SELECT count(*) AS remote_confirmed_epochs FROM diagnostics_epoch_confirmations WHERE (? IS NULL OR source_id = ?)",
+               [source_id, source_id]
+             ),
+           {:ok, [ranges]} <-
+             query(
+               state.db,
+               """
+               SELECT count(*) AS compact_ranges, COALESCE(sum(last - first + 1), 0) AS compacted_epochs,
+                      COALESCE(sum(confirmed), 0) AS reclaimed_confirmed,
+                      COALESCE(sum(expired), 0) AS reclaimed_expired,
+                      COALESCE(sum(dead_letter), 0) AS reclaimed_dead_letter
+               FROM diagnostics_epoch_ranges WHERE (? IS NULL OR source_id = ?)
+               """,
+               [source_id, source_id]
+             ) do
+        {:ok,
+         entries
+         |> Map.merge(epochs)
+         |> Map.merge(sealed)
+         |> Map.merge(remote)
+         |> Map.merge(ranges, fn _key, a, b -> a + b end)
+         |> Map.update!("closed_epochs", &(&1 + ranges["compacted_epochs"]))
+         |> Map.update!("sealed_epochs", &(&1 + ranges["compacted_epochs"]))
+         |> Map.update!("remote_confirmed_epochs", &(&1 + ranges["compacted_epochs"]))
+         |> Map.merge(%{
+           "disk_bytes" => disk_bytes(state.path),
+           "disk_max_bytes" => state.disk_max_bytes,
+           "last_rejection" => state.last_rejection
+         })}
+      end
+
+    {:reply, result, state}
+  end
+
+  def handle_call({:close, source_id, epoch}, _from, state) do
+    _ = checkpoint_if_needed(state)
+
+    result =
+      if Envelope.id?(source_id) and Envelope.id?(epoch) do
+        update_epoch(state.db, source_id, epoch, fn conn ->
+          if rows!(
+               conn,
+               """
+               SELECT 1 FROM diagnostics_entries WHERE source_id = ? AND epoch = ? UNION ALL
+               SELECT 1 FROM diagnostics_closed_epochs WHERE source_id = ? AND epoch = ? LIMIT 1
+               """,
+               [source_id, epoch, source_id, epoch]
+             ) == [],
+             do: DBConnection.rollback(conn, :unknown_epoch)
+
+          assert_lifecycle_capacity(conn, state)
+
+          rows!(
+            conn,
+            "INSERT OR IGNORE INTO diagnostics_closed_epochs (source_id, epoch, closed_at) VALUES (?, ?, ?)",
+            [source_id, epoch, state.clock.()]
+          )
+
+          :ok
+        end)
+      else
+        {:error, :invalid_epoch}
+      end
+
+    {:reply, result, state}
+  end
+
+  def handle_call(:closing_epochs, _from, state) do
+    result =
+      query(
+        state.db,
+        """
+        SELECT c.source_id, c.epoch FROM diagnostics_closed_epochs c
+        WHERE NOT EXISTS (SELECT 1 FROM diagnostics_epoch_confirmations s WHERE s.source_id = c.source_id AND s.epoch = c.epoch)
+          AND NOT EXISTS (SELECT 1 FROM diagnostics_entries e WHERE e.source_id = c.source_id AND e.epoch = c.epoch AND e.state = 'pending')
+          AND c.retry_at <= ?
+        ORDER BY c.retry_at, c.closed_at, c.source_id, c.epoch LIMIT 10
+        """,
+        [state.clock.()]
+      )
+
+    {:reply, result, state}
+  end
+
+  def handle_call({:defer_epoch, source_id, epoch}, _from, state) do
     result =
       transact(state.db, fn conn ->
+        rows!(
+          conn,
+          "UPDATE diagnostics_closed_epochs SET retry_at = ? WHERE source_id = ? AND epoch = ?",
+          [state.clock.() + 60, source_id, epoch]
+        )
+
+        :ok
+      end)
+
+    {:reply, result, state}
+  end
+
+  def handle_call({:confirm_epoch, source_id, epoch}, _from, state) do
+    result =
+      update_epoch(state.db, source_id, epoch, fn conn ->
+        assert_empty(
+          conn,
+          "SELECT 1 FROM diagnostics_entries WHERE source_id = ? AND epoch = ? AND state = 'pending' LIMIT 1",
+          [source_id, epoch],
+          :delivery_pending
+        )
+
+        if rows!(
+             conn,
+             "SELECT 1 FROM diagnostics_closed_epochs WHERE source_id = ? AND epoch = ?",
+             [source_id, epoch]
+           ) == [],
+           do: DBConnection.rollback(conn, :producer_not_closed)
+
+        rows!(conn, "INSERT OR IGNORE INTO diagnostics_sealed_epochs VALUES (?, ?, ?)", [
+          source_id,
+          epoch,
+          state.clock.()
+        ])
+
+        rows!(conn, "INSERT OR IGNORE INTO diagnostics_epoch_confirmations VALUES (?, ?, ?)", [
+          source_id,
+          epoch,
+          state.clock.()
+        ])
+
+        :ok
+      end)
+
+    {:reply, result, state}
+  end
+
+  def handle_call({:seal, source_id, epoch}, _from, state) do
+    result =
+      update_epoch(state.db, source_id, epoch, fn conn ->
         if rows!(
              conn,
              "SELECT 1 FROM diagnostics_entries WHERE source_id = ? AND epoch = ? AND state = 'pending' LIMIT 1",
              [source_id, epoch]
            ) == [] do
+          rows!(
+            conn,
+            "INSERT OR IGNORE INTO diagnostics_closed_epochs (source_id, epoch, closed_at) VALUES (?, ?, ?)",
+            [source_id, epoch, state.clock.()]
+          )
+
           rows!(conn, "INSERT OR IGNORE INTO diagnostics_sealed_epochs VALUES (?, ?, ?)", [
             source_id,
             epoch,
@@ -202,6 +447,13 @@ defmodule Backplane.HostAgent.Diagnostics.Spool do
               "SELECT 1 FROM diagnostics_sealed_epochs WHERE source_id = ? AND epoch = ?",
               [source_id, epoch],
               :epoch_sealed
+            )
+
+            assert_empty(
+              conn,
+              "SELECT 1 FROM diagnostics_closed_epochs WHERE source_id = ? AND epoch = ?",
+              [source_id, epoch],
+              :epoch_closed
             )
 
             rows!(
@@ -251,7 +503,9 @@ defmodule Backplane.HostAgent.Diagnostics.Spool do
   end
 
   defp permits?(event, source) do
-    event["application"] == source.application and
+    (not Map.get(source, :application_ingress, false) or
+       get_in(event, ["quality", "origin"]) != "host") and
+      event["application"] == source.application and
       match_value?(Map.get(source, :repository), get_in(event, ["version", "repository"])) and
       match_value?(Map.get(source, :service_instance), event["service_instance"])
   end
@@ -285,11 +539,20 @@ defmodule Backplane.HostAgent.Diagnostics.Spool do
     epoch = event["producer_epoch"]
     sequence = event["source_sequence"]
 
+    if compacted?(conn, source.id, epoch), do: DBConnection.rollback(conn, :epoch_sealed)
+
     assert_empty(
       conn,
       "SELECT 1 FROM diagnostics_sealed_epochs WHERE source_id = ? AND epoch = ?",
       [source.id, epoch],
       :epoch_sealed
+    )
+
+    assert_empty(
+      conn,
+      "SELECT 1 FROM diagnostics_closed_epochs WHERE source_id = ? AND epoch = ?",
+      [source.id, epoch],
+      :epoch_closed
     )
 
     assert_empty(
@@ -360,12 +623,48 @@ defmodule Backplane.HostAgent.Diagnostics.Spool do
       priority == 0 and used["ordinary"] + size > div(state.max_bytes * 3, 4) ->
         DBConnection.rollback(conn, :quota_exceeded)
 
-      disk_bytes(state.path) + size + @filesystem_reserve > state.disk_max_bytes ->
+      disk_bytes(state.path) + admission_headroom(conn, size) > state.disk_max_bytes ->
         DBConnection.rollback(conn, :disk_capacity)
 
       true ->
         :ok
     end
+  end
+
+  defp admission_headroom(conn, size) do
+    {growth, page_size} = allocation(conn, size)
+
+    # The database has already allocated reusable pages on disk. An insert using
+    # them only needs room for WAL frames and control writes, even in an older
+    # database whose high-water mark approaches max_page_count.
+    wal_reserve =
+      if growth == 0 do
+        (@wal_autocheckpoint_pages + 32) * (page_size + 24) + 2 * size
+      else
+        @filesystem_reserve
+      end
+
+    growth + wal_reserve + @lifecycle_reserve
+  end
+
+  defp allocation(conn, size) do
+    [%{"freelist_count" => pages}] = rows!(conn, "PRAGMA freelist_count", [])
+    [%{"page_size" => page_size}] = rows!(conn, "PRAGMA page_size", [])
+    {max(0, size + 4 * page_size - pages * page_size), page_size}
+  end
+
+  defp checkpoint_if_needed(state) do
+    if disk_bytes(state.path) + 2 * @filesystem_reserve >= state.disk_max_bytes,
+      do: query(state.db, "PRAGMA wal_checkpoint(TRUNCATE)"),
+      else: :ok
+  end
+
+  defp assert_lifecycle_capacity(conn, state) do
+    {growth, _page_size} = allocation(conn, 512)
+
+    if disk_bytes(state.path) + growth + @lifecycle_reserve >
+         state.disk_max_bytes,
+       do: DBConnection.rollback(conn, :disk_capacity)
   end
 
   defp disk_bytes(path) do
@@ -439,20 +738,159 @@ defmodule Backplane.HostAgent.Diagnostics.Spool do
     :ok
   end
 
+  defp reclaim_sealed(conn, state) do
+    retired = """
+    SELECT rowid, source_id, epoch, state FROM diagnostics_entries
+    WHERE state IN ('confirmed', 'expired', 'dead_letter') AND EXISTS (
+      SELECT 1 FROM diagnostics_epoch_confirmations s
+      WHERE s.source_id = diagnostics_entries.source_id AND s.epoch = diagnostics_entries.epoch
+    ) ORDER BY rowid LIMIT 1000
+    """
+
+    groups = Enum.group_by(rows!(conn, retired, []), &{&1["source_id"], &1["epoch"]})
+
+    Enum.each(groups, fn {{source, epoch}, rows} ->
+      counts = Enum.frequencies_by(rows, & &1["state"])
+
+      rows!(
+        conn,
+        """
+        UPDATE diagnostics_closed_epochs SET confirmed = confirmed + ?, expired = expired + ?, dead_letter = dead_letter + ?
+        WHERE source_id = ? AND epoch = ?
+        """,
+        [
+          counts["confirmed"] || 0,
+          counts["expired"] || 0,
+          counts["dead_letter"] || 0,
+          source,
+          epoch
+        ]
+      )
+    end)
+
+    state.maintenance_hook.(:summarized)
+
+    rows!(
+      conn,
+      "DELETE FROM diagnostics_entries WHERE rowid IN (SELECT rowid FROM (#{retired}))",
+      []
+    )
+
+    Enum.each(Map.keys(groups), fn {source, epoch} -> compact_epoch(conn, source, epoch) end)
+    :ok
+  end
+
+  defp update_epoch(db, source, epoch, fun) do
+    transact(db, fn conn ->
+      if compacted?(conn, source, epoch), do: :ok, else: fun.(conn)
+    end)
+  end
+
+  defp compacted?(conn, source, epoch) do
+    case ProducerEpoch.parse(epoch) do
+      {family, ordinal} ->
+        rows!(
+          conn,
+          "SELECT 1 FROM diagnostics_epoch_ranges WHERE source_id = ? AND family = ? AND first <= ? AND last >= ? LIMIT 1",
+          [source, family, ordinal, ordinal]
+        ) != []
+
+      nil ->
+        false
+    end
+  end
+
+  defp compact_epoch(conn, source, epoch) do
+    # Only epochs with an authenticated remote confirmation reach reclamation.
+    with {family, ordinal} <- ProducerEpoch.parse(epoch),
+         [] <-
+           rows!(
+             conn,
+             "SELECT 1 FROM diagnostics_entries WHERE source_id = ? AND epoch = ? LIMIT 1",
+             [source, epoch]
+           ) do
+      [current] =
+        rows!(
+          conn,
+          "SELECT confirmed, expired, dead_letter FROM diagnostics_closed_epochs WHERE source_id = ? AND epoch = ?",
+          [source, epoch]
+        )
+
+      neighbors =
+        rows!(
+          conn,
+          """
+          SELECT first, last, confirmed, expired, dead_letter FROM diagnostics_epoch_ranges
+          WHERE source_id = ? AND family = ? AND (last = ? OR first = ?)
+          """,
+          [source, family, ordinal - 1, ordinal + 1]
+        )
+
+      merged =
+        Enum.reduce(
+          neighbors,
+          Map.merge(current, %{"first" => ordinal, "last" => ordinal}),
+          fn neighbor, acc ->
+            Map.merge(acc, neighbor, fn
+              "first", a, b -> min(a, b)
+              "last", a, b -> max(a, b)
+              _count, a, b -> a + b
+            end)
+          end
+        )
+
+      rows!(
+        conn,
+        "DELETE FROM diagnostics_epoch_ranges WHERE source_id = ? AND family = ? AND (last = ? OR first = ?)",
+        [source, family, ordinal - 1, ordinal + 1]
+      )
+
+      rows!(
+        conn,
+        "INSERT INTO diagnostics_epoch_ranges (source_id, family, first, last, confirmed, expired, dead_letter) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+          source,
+          family | Enum.map(~w(first last confirmed expired dead_letter), &Map.fetch!(merged, &1))
+        ]
+      )
+
+      for table <-
+            ~w(diagnostics_closed_epochs diagnostics_sealed_epochs diagnostics_epoch_confirmations) do
+        rows!(conn, "DELETE FROM #{table} WHERE source_id = ? AND epoch = ?", [source, epoch])
+      end
+    end
+  end
+
   defp configure(db, disk_max_bytes) do
     with {:ok, [%{"journal_mode" => "wal"}]} <- query(db, "PRAGMA journal_mode=WAL"),
          {:ok, _} <- query(db, "PRAGMA synchronous=FULL"),
          {:ok, [%{"synchronous" => 2}]} <- query(db, "PRAGMA synchronous"),
          {:ok, [%{"page_size" => page_size}]} <- query(db, "PRAGMA page_size"),
-         pages = max(1, div(disk_max_bytes - @filesystem_reserve, page_size)),
+         # Leave a small part of the original reserve available to upgrade a
+         # full legacy database and record closure before any pages are freed.
+         pages =
+           max(1, div(disk_max_bytes - @filesystem_reserve + @lifecycle_reserve, page_size)),
          {:ok, [%{"max_page_count" => ^pages}]} <- query(db, "PRAGMA max_page_count=#{pages}"),
-         {:ok, _} <- query(db, "PRAGMA wal_autocheckpoint=100") do
-      Enum.reduce_while(@schema, :ok, fn statement, :ok ->
-        case query(db, statement) do
-          {:ok, _} -> {:cont, :ok}
-          {:error, _} = error -> {:halt, error}
-        end
-      end)
+         {:ok, _} <- query(db, "PRAGMA wal_autocheckpoint=#{@wal_autocheckpoint_pages}") do
+      result =
+        Enum.reduce_while(@schema, :ok, fn statement, :ok ->
+          case query(db, statement) do
+            {:ok, _} -> {:cont, :ok}
+            {:error, _} = error -> {:halt, error}
+          end
+        end)
+
+      with :ok <- result,
+           {:ok, _} <-
+             query(
+               db,
+               """
+               INSERT OR IGNORE INTO diagnostics_closed_epochs (source_id, epoch, closed_at)
+               SELECT source_id, epoch, sealed_at FROM diagnostics_sealed_epochs
+               """
+             ) do
+        :ok
+      end
     else
       _ -> {:error, :storage_configuration_failed}
     end

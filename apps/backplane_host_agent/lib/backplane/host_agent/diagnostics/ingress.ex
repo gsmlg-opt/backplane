@@ -34,8 +34,47 @@ defmodule Backplane.HostAgent.Diagnostics.Ingress do
        ) do
     admitted(conn, state.active, 2, 1, fn ->
       case call_store(fn -> Spool.health(state.spool, source.id, :infinity) end) do
-        {:ok, rows} -> respond(conn, 200, %{"enabled" => source.enabled, "queue" => rows})
-        {:error, _} -> respond(conn, 503, %{"code" => "persistence_unavailable"})
+        {:ok, rows} ->
+          storage =
+            case call_store(fn -> Spool.storage_health(state.spool, source.id) end) do
+              {:ok, health} -> health
+              _ -> nil
+            end
+
+          respond(conn, 200, %{"enabled" => source.enabled, "queue" => rows, "storage" => storage})
+
+        {:error, _} ->
+          respond(conn, 503, %{"code" => "persistence_unavailable"})
+      end
+    end)
+  end
+
+  defp dispatch(
+         %{method: "POST", path_info: ["diagnostics", "v1", "epochs", "close"]} = conn,
+         state,
+         source
+       ) do
+    admitted(conn, state.active, 1, @max_active, fn ->
+      with :enabled <- if(source.enabled, do: :enabled, else: :disabled),
+           {:ok, body, changed} <- read_body(conn, length: 512, read_length: 512),
+           {:ok, %{"producer_epoch" => epoch} = request} when map_size(request) == 1 <-
+             Formata.JSON.decode(body),
+           true <- Backplane.DiagnosticsClient.Envelope.id?(epoch),
+           {:ok, :ok} <- call_store(fn -> Spool.close_epoch(state.spool, source.id, epoch) end) do
+        respond(changed, 200, %{
+          "status" => "closed",
+          "source_id" => source.id,
+          "producer_epoch" => epoch
+        })
+      else
+        :disabled ->
+          respond(conn, 403, %{"code" => "source_disabled"})
+
+        {:error, reason} when reason in [:persistence_unavailable, :disk_capacity] ->
+          respond(conn, 503, %{"code" => Atom.to_string(reason)})
+
+        _ ->
+          respond(conn, 400, %{"code" => "invalid_epoch_closure"})
       end
     end)
   end
@@ -69,7 +108,9 @@ defmodule Backplane.HostAgent.Diagnostics.Ingress do
       {:ok, body, changed} ->
         case Receipt.decode_batch(body, :local) do
           {:ok, batch_id, items} ->
-            case call_store(fn -> Spool.ingest(state.spool, source, batch_id, items) end) do
+            app_source = Map.put(source, :application_ingress, true)
+
+            case call_store(fn -> Spool.ingest(state.spool, app_source, batch_id, items) end) do
               {:error, _} ->
                 respond(changed, 503, %{"code" => "persistence_unavailable"})
 

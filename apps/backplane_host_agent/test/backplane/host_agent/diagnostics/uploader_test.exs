@@ -1,13 +1,18 @@
 defmodule Backplane.HostAgent.Diagnostics.UploaderTest do
   use ExUnit.Case, async: true
 
-  alias Backplane.DiagnosticsClient.{Envelope, Receipt}
-  alias Backplane.HostAgent.Diagnostics.{Spool, Uploader}
+  alias Backplane.DiagnosticsClient.{Envelope, ProducerEpoch, Receipt}
+  alias Backplane.HostAgent.Diagnostics.{Operations, Spool, Uploader}
 
   @moduletag :tmp_dir
   @source %{id: "test-source", application: "test"}
 
   def push(_channel, "diagnostics_sync", batch, _timeout), do: Process.get(__MODULE__).(batch)
+
+  def push(channel, "diagnostics_seal_epoch", payload, _timeout) do
+    send(channel, {:seal_request, payload})
+    Process.get({__MODULE__, :seal}).(payload)
+  end
 
   defmodule LegacyGateway do
     def push(_channel, "diagnostics_capabilities", %{}, _timeout) do
@@ -105,14 +110,137 @@ defmodule Backplane.HostAgent.Diagnostics.UploaderTest do
     assert digest == entry(1)["digest"]
   end
 
-  defp entry(seq) do
+  test "operator sealing targets one epoch beyond the queue limit and retains its reply contract on retry",
+       %{tmp_dir: dir} do
+    spool =
+      start_supervised!(
+        {Spool,
+         name: __MODULE__.OperatorSpool, path: Path.join(dir, "events.db"), clock: fn -> 100 end}
+      )
+
+    for n <- 1..12 do
+      source = %{@source | id: "blocker-#{n}"}
+      settled_epoch(spool, source, "boot")
+    end
+
+    target = %{@source | id: "z-target"}
+    epoch = ProducerEpoch.first()
+    settled_epoch(spool, target, epoch)
+    assert {:ok, closing} = Spool.closing_epochs(spool)
+    assert length(closing) == 10
+    refute Enum.any?(closing, &(&1["source_id"] == target.id))
+
+    reply = %{
+      "status" => "sealed",
+      "source_id" => target.id,
+      "producer_epoch" => epoch,
+      "detail" => "already_or_newly_sealed"
+    }
+
+    Process.put({__MODULE__, :seal}, fn payload ->
+      if payload == %{"source_id" => target.id, "producer_epoch" => epoch},
+        do: {:ok, reply},
+        else: {:error, %{"code" => "unauthorized"}}
+    end)
+
+    for _ <- 1..2 do
+      assert {:ok, ^reply} =
+               Uploader.seal_epoch(__MODULE__.OperatorSpool, __MODULE__, self(), target.id, epoch)
+
+      assert_receive {:seal_request, %{"source_id" => "z-target", "producer_epoch" => ^epoch}}
+      refute_receive {:seal_request, _}, 20
+    end
+
+    assert {:ok, :ok} = Spool.maintain(spool)
+
+    assert {:ok, %{"compact_ranges" => 1, "retained_credentials" => 0}} =
+             Spool.storage_health(spool, target.id)
+
+    assert {:ok, ^reply} =
+             Uploader.seal_epoch(__MODULE__.OperatorSpool, __MODULE__, self(), target.id, epoch)
+
+    assert_receive {:seal_request, %{"source_id" => "z-target", "producer_epoch" => ^epoch}}
+    refute_receive {:seal_request, _}, 20
+    assert {:ok, remaining} = Spool.closing_epochs(spool)
+    assert length(remaining) == 10
+    assert {:error, :invalid_epoch} = Operations.seal_epoch("", epoch)
+  end
+
+  test "targeted sealing preserves pending responsibility and requires a source and epoch bound remote reply",
+       %{tmp_dir: dir} do
+    spool =
+      start_supervised!(
+        {Spool, name: __MODULE__.PendingOperatorSpool, path: Path.join(dir, "events.db")}
+      )
+
+    item = entry(1)
+
+    assert %{"receipts" => [%{"status" => "stored"}]} =
+             Spool.ingest(spool, @source, "batch", [item])
+
+    assert {:error, :delivery_pending} =
+             Uploader.seal_epoch(spool, __MODULE__, self(), @source.id, "boot")
+
+    refute_receive {:seal_request, _}, 20
+
+    assert %{"receipts" => [%{"reason" => "epoch_closed"}]} =
+             Spool.ingest(spool, @source, "late", [entry(2)])
+
+    assert {:ok, [row]} = Spool.ready(spool, 100)
+
+    assert {:ok, :ok} =
+             Spool.settle(spool, @source.id, [
+               {row["event_id"], row["forward_digest"], {:ack, "stored"}}
+             ])
+
+    assert {:error, :gateway_unavailable} =
+             Uploader.seal_epoch(spool, __MODULE__, nil, @source.id, "boot")
+
+    bound = %{"status" => "sealed", "source_id" => @source.id, "producer_epoch" => "boot"}
+
+    for wrong <- [%{bound | "source_id" => "other"}, %{bound | "producer_epoch" => "other"}] do
+      Process.put({__MODULE__, :seal}, fn _ -> {:ok, wrong} end)
+
+      assert {:error, :unsupported_capability} =
+               Uploader.seal_epoch(spool, __MODULE__, self(), @source.id, "boot")
+
+      assert_receive {:seal_request, %{"source_id" => "test-source", "producer_epoch" => "boot"}}
+
+      assert {:ok, %{"remote_confirmed_epochs" => 0, "retained_credentials" => 1}} =
+               Spool.storage_health(spool)
+
+      assert {:ok, :ok} = Spool.maintain(spool)
+    end
+
+    Process.put({__MODULE__, :seal}, fn _ -> {:ok, bound} end)
+    assert {:ok, ^bound} = Uploader.seal_epoch(spool, __MODULE__, self(), @source.id, "boot")
+    assert {:ok, %{"remote_confirmed_epochs" => 1}} = Spool.storage_health(spool)
+  end
+
+  defp settled_epoch(spool, source, epoch) do
+    item = entry(1, source, epoch)
+
+    assert %{"receipts" => [%{"status" => "stored"}]} =
+             Spool.ingest(spool, source, "batch", [item])
+
+    assert {:ok, [row]} = Spool.ready(spool, 100)
+
+    assert {:ok, :ok} =
+             Spool.settle(spool, source.id, [
+               {row["event_id"], row["forward_digest"], {:ack, "stored"}}
+             ])
+
+    assert {:ok, :ok} = Spool.close_epoch(spool, source.id, epoch)
+  end
+
+  defp entry(seq, source \\ @source, epoch \\ "boot") do
     event = %{
       "schema_version" => 1,
       "event_type" => "exception",
       "event_id" => "event-#{seq}",
-      "source_id" => @source.id,
-      "application" => @source.application,
-      "producer_epoch" => "boot",
+      "source_id" => source.id,
+      "application" => source.application,
+      "producer_epoch" => epoch,
       "source_sequence" => seq,
       "occurred_at" => "2026-11-28T03:04:05Z",
       "quality" => %{"redaction_policy_version" => 1}

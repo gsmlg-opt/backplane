@@ -45,6 +45,12 @@ defmodule Backplane.HostAgent.Diagnostics.IngressTest do
              ]
            } = Formata.JSON.decode!(spoof.resp_body)
 
+    claimed_host =
+      request(:post, @target, batch(@source, %{"origin" => "host"})) |> HttpRouter.call(state)
+
+    assert %{"receipts" => [%{"reason" => "unauthorized_source"}]} =
+             Formata.JSON.decode!(claimed_host.resp_body)
+
     valid = request(:post, @target, batch(@source)) |> HttpRouter.call(state)
     assert valid.status == 200
 
@@ -64,6 +70,26 @@ defmodule Backplane.HostAgent.Diagnostics.IngressTest do
              413
   end
 
+  test "epoch closure is source authenticated and persists while accepted delivery remains pending",
+       %{state: state} do
+    body = Formata.JSON.encode!(%{"producer_epoch" => "boot"})
+    path = "/diagnostics/v1/epochs/close"
+    assert HttpRouter.call(conn(:post, path, body), state).status == 401
+    assert HttpRouter.call(request(:post, path, body), state).status == 400
+    assert HttpRouter.call(request(:post, @target, batch(@source)), state).status == 200
+    reply = HttpRouter.call(request(:post, path, body), state)
+    assert reply.status == 200
+
+    assert Formata.JSON.decode!(reply.resp_body) == %{
+             "status" => "closed",
+             "source_id" => @source,
+             "producer_epoch" => "boot"
+           }
+
+    assert HttpRouter.call(request(:post, @target, batch(@source)), state).status == 200
+    assert {:ok, []} = Spool.closing_epochs(state.diagnostics.spool)
+  end
+
   defp request(method, path, body, token \\ @token) do
     conn(method, path, body)
     |> put_req_header("content-type", "application/json")
@@ -71,7 +97,7 @@ defmodule Backplane.HostAgent.Diagnostics.IngressTest do
     |> put_req_header(Sources.source_header(), @source)
   end
 
-  defp batch(source_id) do
+  defp batch(source_id, quality \\ %{}) do
     event = %{
       "schema_version" => 1,
       "event_type" => "exception",
@@ -81,7 +107,7 @@ defmodule Backplane.HostAgent.Diagnostics.IngressTest do
       "producer_epoch" => "boot",
       "source_sequence" => 1,
       "occurred_at" => "2026-11-28T03:04:05Z",
-      "quality" => %{"redaction_policy_version" => 1}
+      "quality" => Map.put(quality, "redaction_policy_version", 1)
     }
 
     {:ok, _, digest} = Envelope.seal(event)

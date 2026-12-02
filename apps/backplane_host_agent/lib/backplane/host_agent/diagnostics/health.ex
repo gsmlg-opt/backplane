@@ -8,6 +8,16 @@ defmodule Backplane.HostAgent.Diagnostics.Health do
     %{
       "status" => safe(fn -> Atom.to_string(Uploader.status()) end, "unavailable"),
       "max_bytes" => limit,
+      "storage" =>
+        safe(
+          fn ->
+            case Spool.storage_health(Spool) do
+              {:ok, health} -> health
+              _ -> nil
+            end
+          end,
+          nil
+        ),
       "collectors" => safe(&Runner.health/0, nil),
       "queue" =>
         safe(

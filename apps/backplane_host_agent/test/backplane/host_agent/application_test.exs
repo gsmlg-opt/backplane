@@ -31,8 +31,15 @@ defmodule Backplane.HostAgent.ApplicationTest do
 
   defp api_children do
     [
+      {Registry, keys: :unique, name: Backplane.HostAgent.ConfiguredMCP.Registry},
+      Backplane.HostAgent.ConfiguredMCP,
       {DynamicSupervisor,
-       strategy: :one_for_one, name: Backplane.HostAgent.ApiForwarderSupervisor}
+       strategy: :one_for_one, name: Backplane.HostAgent.ApiForwarderSupervisor},
+      Supervisor.child_spec(
+        {DynamicSupervisor,
+         strategy: :one_for_one, name: Backplane.HostAgent.Diagnostics.RuntimeSupervisor},
+        id: Backplane.HostAgent.Diagnostics.RuntimeSupervisor
+      )
     ]
   end
 end

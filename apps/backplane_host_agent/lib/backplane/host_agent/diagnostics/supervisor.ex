@@ -59,6 +59,10 @@ defmodule Backplane.HostAgent.Diagnostics.Supervisor do
        targets: targets,
        cursor_path: config.path <> ".cursors",
        docker_socket: config.docker_socket,
+       close_epoch: fn source_id, epoch -> Spool.close_epoch(Spool, source_id, epoch) end,
+       prepare_observation: fn source_id, record ->
+         prepare_observation(config.sources, source_id, record)
+       end,
        emit: fn source_id, observation ->
          emit_observation(config.sources, source_id, observation)
        end}
@@ -67,13 +71,77 @@ defmodule Backplane.HostAgent.Diagnostics.Supervisor do
 
   defp collector_children(_), do: []
 
-  defp emit_observation(sources, source_id, %{id: id, fields: fields}) do
+  @doc false
+  def prepare_observation(sources, source_id, record, spool \\ Spool) do
+    with %{enabled: true} = source <- Map.get(sources, source_id) do
+      if is_binary(record["digest"]) do
+        with {:ok, _, digest} <- Envelope.seal(record["fields"]),
+             true <- digest == record["digest"],
+             true <-
+               record["fields"]["event_id"] == record["id"] and
+                 record["fields"]["source_id"] == source_id and
+                 record["fields"]["application"] == source.application do
+          {:ok, record}
+        else
+          _ -> {:error, :invalid_frozen_observation}
+        end
+      else
+        case Spool.collector_disposition(
+               spool,
+               source_id,
+               record["id"],
+               record["fields"]["producer_epoch"],
+               record["fields"]["source_sequence"]
+             ) do
+          :unknown ->
+            event = collector_event(source, record["id"], record["fields"])
+
+            with {:ok, _, digest} <- Envelope.seal(event),
+                 do: {:ok, %{"id" => record["id"], "fields" => event, "digest" => digest}}
+
+          result ->
+            result
+        end
+      end
+    else
+      _ -> {:error, :collector_source_unavailable}
+    end
+  catch
+    :exit, _ -> {:error, :collector_intake_failed}
+  end
+
+  @doc false
+  def emit_observation(
+        sources,
+        source_id,
+        %{id: id, fields: event, digest: digest},
+        spool \\ Spool
+      ) do
     with %{enabled: true} = source <- Map.get(sources, source_id),
-         event <- collector_event(source, id, fields),
-         {:ok, _, digest} <- Envelope.seal(event),
-         %{"receipts" => [%{"status" => status}]} when status in ["stored", "duplicate"] <-
-           Spool.ingest(Spool, source, id, [Receipt.entry(event, digest)]) do
-      :ok
+         true <-
+           event["event_id"] == id and event["source_id"] == source_id and
+             event["application"] == source.application,
+         {:ok, _, ^digest} <- Envelope.seal(event) do
+      source =
+        Map.merge(source, %{
+          repository: get_in(event, ["version", "repository"]),
+          service_instance: event["service_instance"]
+        })
+
+      entries = [Receipt.entry(event, digest)]
+      reply = Spool.ingest(spool, source, id, entries)
+
+      case Receipt.reconcile(reply, :local, id, entries)[id] do
+        %{"status" => status} when status in ~w(stored duplicate) ->
+          :ok
+
+        %{"status" => "permanent_rejection", "reason" => reason}
+        when reason in ~w(expired dead_letter) ->
+          {:terminal_loss, reason}
+
+        _ ->
+          {:error, :collector_intake_failed}
+      end
     else
       _ -> {:error, :collector_intake_failed}
     end

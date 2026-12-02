@@ -259,10 +259,19 @@ defmodule Backplane.Api.HostAgentChannel do
       ) do
     if diagnostics_authorized?(socket) do
       case DiagnosticEvents.seal_epoch(socket.assigns.host.id, source, epoch) do
-        {:ok, _} -> {:reply, {:ok, %{"status" => "sealed"}}, socket}
-        {:error, :projection_pending} -> diagnostics_error(socket, :projection_pending, true)
-        {:error, reason} when is_atom(reason) -> diagnostics_error(socket, reason, false)
-        {:error, _} -> diagnostics_error(socket, :persistence_unavailable, true)
+        {:ok, _} ->
+          {:reply,
+           {:ok, %{"status" => "sealed", "source_id" => source, "producer_epoch" => epoch}},
+           socket}
+
+        {:error, :projection_pending} ->
+          diagnostics_error(socket, :projection_pending, true)
+
+        {:error, reason} when is_atom(reason) ->
+          diagnostics_error(socket, reason, false)
+
+        {:error, _} ->
+          diagnostics_error(socket, :persistence_unavailable, true)
       end
     else
       diagnostics_error(socket, :unauthorized, false)

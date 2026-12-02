@@ -3,6 +3,7 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Runner do
 
   use GenServer
 
+  alias Backplane.DiagnosticsClient.ProducerEpoch
   alias Backplane.HostAgent.Diagnostics.Collectors.{Cursor, Observation, Probes, Service}
   alias Backplane.HostAgent.Diagnostics.Collectors.Process, as: ProcessProbe
 
@@ -85,10 +86,14 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Runner do
       active: nil,
       pending_trigger: nil,
       last_trigger: %{},
-      epoch: random_id(),
+      producer_session: random_id(),
+      epoch_max_samples: Keyword.get(opts, :epoch_max_samples, 128),
       env: env,
       cursor_path: Keyword.fetch!(opts, :cursor_path),
       emit: Keyword.fetch!(opts, :emit),
+      prepare_observation:
+        Keyword.get(opts, :prepare_observation, fn _, record -> {:ok, record} end),
+      close_epoch: Keyword.get(opts, :close_epoch, fn _, _ -> {:error, :unavailable} end),
       health: %{
         "samples" => 0,
         "failures" => 0,
@@ -110,7 +115,8 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Runner do
         "sampling" => not is_nil(state.active),
         "platform" => Atom.to_string(state.env.platform),
         "service_adapters" => Service.capabilities(state.env.platform),
-        "container_socket_configured" => is_binary(state.env.docker_socket)
+        "container_socket_configured" => is_binary(state.env.docker_socket),
+        "terminal_losses" => loss_summary(state.cursor_path)
       })
 
     {:reply, response, state}
@@ -183,19 +189,24 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Runner do
     env = state.env
     path = state.cursor_path
     emit = state.emit
-    epoch = state.epoch
+    prepare_observation = state.prepare_observation
+    close_epoch = state.close_epoch
+    producer = %{session: state.producer_session, max_samples: state.epoch_max_samples}
     valid = Enum.map(state.targets, & &1.key)
 
     {pid, monitor} =
       :erlang.spawn_opt(
         fn ->
-          result = sample(target, env, path, epoch, valid, emit)
+          result =
+            sample(target, env, path, producer, valid, emit, close_epoch, prepare_observation)
+
           send(parent, {:sample_finished, self(), result})
         end,
         [:link, :monitor]
       )
 
     timeout = Process.send_after(self(), {:sample_timeout, pid}, @worker_timeout_ms)
+
     %{state | active: %{pid: pid, monitor: monitor, timeout: timeout}}
   end
 
@@ -220,11 +231,14 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Runner do
     if selected, do: start_worker(state, selected), else: state
   end
 
-  defp sample(target, env, path, epoch, valid, emit) do
+  defp sample(target, env, path, producer, valid, emit, close_epoch, prepare_observation) do
     with {:ok, store} <- Cursor.load(path),
-         {:ok, prepared, records} <- prepare(target, store, env, path, epoch, valid),
-         :ok <- emit_records(records, target.source_id, emit),
-         :ok <- save(path, put_in(prepared, ["targets", target.key, "pending"], nil)) do
+         {:ok, prepared, records} <- prepare(target, store, env, producer, valid),
+         {:ok, frozen, ready} <-
+           freeze_records(records, target, path, prepared, prepare_observation),
+         :ok <- emit_records(ready, target, path, frozen, emit) do
+      _ = retire_epochs(path, close_epoch)
+
       {:ok,
        Enum.reduce(records, 0, fn record, count -> count + unavailable(record["fields"]) end)}
     end
@@ -234,35 +248,135 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Runner do
     _, _ -> {:error, :sample_failed}
   end
 
-  defp prepare(target, store, env, path, epoch, valid) do
+  defp prepare(target, store, env, producer, valid) do
     previous = get_in(store, ["targets", target.key]) || %{}
 
     case previous["pending"] do
       [_ | _] = pending -> {:ok, store, pending}
-      _ -> new_sample(target, previous, store, env, path, epoch, valid)
+      _ -> new_sample(target, previous, store, env, producer, valid)
     end
   end
 
-  defp new_sample(target, previous, store, env, path, epoch, valid) do
+  defp new_sample(target, previous, store, env, producer, valid) do
     env = Map.put(env, :boot_id, ProcessProbe.boot_identity(env))
     {observations, snapshot} = Observation.sample(target, previous["snapshot"] || %{}, env)
-    sequences = if store["epoch"] == epoch, do: store["sequences"], else: %{}
+    {producers, current, retired} = source_producer(store, target.source_id, producer)
 
     {records, sequence} =
-      wire_records(observations, target, epoch, Map.get(sequences, target.source_id, 0))
+      wire_records(observations, target, current["epoch"], current["sequence"])
 
     targets =
       store["targets"]
-      |> Map.take(valid)
-      |> Map.put(target.key, %{"snapshot" => snapshot, "pending" => records})
+      |> Map.filter(fn {key, saved} ->
+        key in valid or saved["pending"] not in [nil, []] or is_map(saved["losses"])
+      end)
+      |> Map.put(target.key, Map.merge(previous, %{"snapshot" => snapshot, "pending" => records}))
 
-    prepared = %{
-      "targets" => targets,
+    current = %{current | "sequence" => sequence, "samples" => current["samples"] + 1}
+
+    prepared =
+      Map.merge(store, %{
+        "targets" => targets,
+        "producers" => Map.put(producers, target.source_id, current),
+        "retired_epochs" => retired
+      })
+
+    {:ok, prepared, records}
+  end
+
+  defp freeze_records(records, target, path, store, prepare_observation) do
+    records
+    |> Enum.reduce_while({:ok, store}, fn record, {:ok, current} ->
+      case prepare_observation.(target.source_id, record) do
+        {:ok, frozen} ->
+          changed =
+            update_in(current, ["targets", target.key, "pending"], fn pending ->
+              Enum.map(pending, fn item ->
+                if item["id"] == record["id"], do: frozen, else: item
+              end)
+            end)
+
+          {:cont, {:ok, changed}}
+
+        {:settled, :ok} ->
+          {:cont, {:ok, record_disposition(current, target, record, nil)}}
+
+        {:settled, {:terminal_loss, reason}} when reason in ~w(expired dead_letter) ->
+          {:cont, {:ok, record_disposition(current, target, record, reason)}}
+
+        _ ->
+          {:halt, {:error, :observation_unavailable}}
+      end
+    end)
+    |> case do
+      {:ok, frozen} ->
+        with :ok <- save(path, frozen),
+             do: {:ok, frozen, get_in(frozen, ["targets", target.key, "pending"]) || []}
+
+      error ->
+        error
+    end
+  end
+
+  defp source_producer(store, source, %{session: session, max_samples: max_samples}) do
+    now = System.system_time(:millisecond)
+    producers = store["producers"] || legacy_producers(store)
+    retired = store["retired_epochs"] || []
+
+    current =
+      Map.get_lazy(producers, source, fn -> new_producer(ProducerEpoch.first(), now, session) end)
+
+    if current["sequence"] > 0 and
+         (current["session"] != session or current["samples"] >= max_samples or
+            now - current["started_at"] >= 86_400_000) do
+      next = new_producer(ProducerEpoch.next(current["epoch"]), now, session)
+      retired = Enum.uniq(retired ++ [%{"source_id" => source, "epoch" => current["epoch"]}])
+      {producers, next, retired}
+    else
+      {producers, current, retired}
+    end
+  end
+
+  defp legacy_producers(%{"epoch" => epoch, "sequences" => sequences}) when is_binary(epoch) do
+    Map.new(sequences, fn {source, sequence} ->
+      {source, %{new_producer(epoch, 0, nil) | "sequence" => sequence}}
+    end)
+  end
+
+  defp legacy_producers(_store), do: %{}
+
+  defp new_producer(epoch, now, session),
+    do: %{
       "epoch" => epoch,
-      "sequences" => Map.put(sequences, target.source_id, sequence)
+      "sequence" => 0,
+      "samples" => 0,
+      "started_at" => now,
+      "session" => session
     }
 
-    with :ok <- save(path, prepared), do: {:ok, prepared, records}
+  defp retire_epochs(path, close_epoch) do
+    with {:ok, store} <- Cursor.load(path) do
+      Enum.reduce_while(store["retired_epochs"] || [], {:ok, store}, fn retired, {:ok, current} ->
+        pending? =
+          Enum.any?(current["targets"], fn {_key, target} ->
+            Enum.any?(
+              target["pending"] || [],
+              &(&1["fields"]["producer_epoch"] == retired["epoch"])
+            )
+          end)
+
+        if not pending? and close_epoch.(retired["source_id"], retired["epoch"]) == {:ok, :ok} do
+          changed = Map.update!(current, "retired_epochs", &List.delete(&1, retired))
+
+          case save(path, changed) do
+            :ok -> {:cont, {:ok, changed}}
+            error -> {:halt, error}
+          end
+        else
+          {:cont, {:ok, current}}
+        end
+      end)
+    end
   end
 
   defp wire_records(observations, target, epoch, sequence) do
@@ -292,13 +406,76 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Runner do
     end)
   end
 
-  defp emit_records(records, source_id, emit) do
-    Enum.reduce_while(records, :ok, fn %{"id" => id, "fields" => fields}, :ok ->
-      case emit.(source_id, %{id: id, fields: fields}) do
-        :ok -> {:cont, :ok}
-        _ -> {:halt, {:error, :delivery_unavailable}}
+  defp emit_records(records, target, path, store, emit) do
+    records
+    |> Enum.reduce_while({:ok, store}, fn %{"id" => id, "fields" => fields} = record,
+                                          {:ok, current} ->
+      result = emit.(target.source_id, %{id: id, fields: fields, digest: record["digest"]})
+
+      case result do
+        :ok ->
+          persist_disposition(current, target, path, record, nil)
+
+        {:terminal_loss, reason} when reason in ~w(expired dead_letter) ->
+          persist_disposition(current, target, path, record, reason)
+
+        _ ->
+          {:cont, {:ok, current}}
       end
     end)
+    |> case do
+      {:ok, current} ->
+        if get_in(current, ["targets", target.key, "pending"]) in [nil, []],
+          do: :ok,
+          else: {:error, :delivery_unavailable}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp persist_disposition(store, target, path, record, reason) do
+    current = record_disposition(store, target, record, reason)
+
+    case save(path, current) do
+      :ok -> {:cont, {:ok, current}}
+      {:error, _} = error -> {:halt, error}
+    end
+  end
+
+  defp record_disposition(store, target, record, reason) do
+    pending = get_in(store, ["targets", target.key, "pending"]) || []
+
+    current =
+      put_in(
+        store,
+        ["targets", target.key, "pending"],
+        Enum.reject(pending, &(&1["id"] == record["id"]))
+      )
+
+    current =
+      if reason do
+        update_in(current, ["targets", target.key], fn saved ->
+          losses = saved["losses"] || %{"count" => 0, "by_reason" => %{}}
+
+          losses =
+            losses
+            |> Map.update!("count", &(&1 + 1))
+            |> update_in(["by_reason"], &Map.update(&1, reason, 1, fn count -> count + 1 end))
+            |> Map.put("last", %{
+              "event_id" => record["id"],
+              "producer_epoch" => record["fields"]["producer_epoch"],
+              "source_sequence" => record["fields"]["source_sequence"],
+              "reason" => reason
+            })
+
+          Map.put(saved, "losses", losses)
+        end)
+      else
+        current
+      end
+
+    current
   end
 
   defp save(path, store) do
@@ -314,6 +491,18 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Runner do
     |> get_in(["evidence", "breadcrumbs"])
     |> List.wrap()
     |> Enum.count(&(&1["reference"] == "unavailable" or &1["kind"] == "measurement_unavailable"))
+  end
+
+  defp loss_summary(path) do
+    case Cursor.load(path) do
+      {:ok, store} ->
+        Map.new(store["targets"], fn {key, target} ->
+          {key, target["losses"] || %{"count" => 0}}
+        end)
+
+      _ ->
+        nil
+    end
   end
 
   defp parse_target(%{"id" => id, "source_id" => source} = raw) do
