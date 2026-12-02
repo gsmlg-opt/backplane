@@ -41,15 +41,15 @@ defmodule Backplane.Repo.Migrations.CreateCanonicalAuthIdentities do
     end
 
     create constraint(:auth_identity_cutovers, :auth_identity_cutovers_singleton, check: "id = 1")
-    execute "INSERT INTO auth_identity_cutovers (id) VALUES (1)"
+    execute "INSERT INTO #{qualified("auth_identity_cutovers")} (id) VALUES (1)"
 
     execute """
-    CREATE FUNCTION auth_reject_legacy_identity_write() RETURNS trigger
+    CREATE FUNCTION #{qualified("auth_reject_legacy_identity_write")}() RETURNS trigger
     LANGUAGE plpgsql AS $$
     DECLARE cutover_at timestamp;
     BEGIN
       SELECT completed_at INTO STRICT cutover_at
-      FROM auth_identity_cutovers WHERE id = 1 FOR SHARE;
+      FROM #{qualified("auth_identity_cutovers")} WHERE id = 1 FOR SHARE;
       IF cutover_at IS NOT NULL THEN
         RAISE EXCEPTION 'Backplane legacy identity data is read-only after canonical cutover'
           USING ERRCODE = '25006';
@@ -62,13 +62,21 @@ defmodule Backplane.Repo.Migrations.CreateCanonicalAuthIdentities do
     for table <- ~w(users user_identities) do
       execute """
       CREATE TRIGGER protect_legacy_identity_write
-        BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON #{table}
-        FOR EACH STATEMENT EXECUTE FUNCTION auth_reject_legacy_identity_write()
+        BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON #{qualified(table)}
+        FOR EACH STATEMENT EXECUTE FUNCTION #{qualified("auth_reject_legacy_identity_write")}()
       """
     end
   end
 
   def down do
     raise "Canonical identity expansion requires a forward fix after cutover"
+  end
+
+  defp qualified(name) do
+    [prefix(), name]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map_join(".", fn identifier ->
+      ~s("#{identifier |> to_string() |> String.replace("\"", "\"\"")}")
+    end)
   end
 end

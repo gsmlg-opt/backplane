@@ -31,7 +31,7 @@ defmodule Backplane.SkillProtocol.Directory.Source do
     do: Local.index(path, id, opts, records, changes, before_scan)
 
   def refresh({_id, {:remote, source}}, _records, _changes, _before_scan) do
-    with {:ok, descriptors} <- catalog_pages(source, nil, MapSet.new(), [], @remote_max_pages) do
+    with {:ok, descriptors} <- catalog_pages(source, nil, %{}, [], @remote_max_pages) do
       {:ok, %{descriptors: descriptors, diagnostics: [], records: nil}}
     end
   end
@@ -53,11 +53,11 @@ defmodule Backplane.SkillProtocol.Directory.Source do
         is_nil(next_cursor) ->
           {:ok, pages |> Enum.reverse() |> List.flatten()}
 
-        MapSet.member?(seen, next_cursor) ->
+        Map.has_key?(seen, next_cursor) ->
           error(:invalid_request, "remote catalog cursor repeated")
 
         true ->
-          catalog_pages(source, next_cursor, MapSet.put(seen, next_cursor), pages, remaining - 1)
+          catalog_pages(source, next_cursor, Map.put(seen, next_cursor, true), pages, remaining - 1)
       end
     end
   end

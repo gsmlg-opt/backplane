@@ -145,7 +145,8 @@ defmodule Backplane.Auth.ResourceAuthPlugTest do
              client_id: nil,
              principal_metadata: %{},
              resource: :mcp,
-             scopes: ["*"]
+             scopes: ["*"],
+             public_read: nil
            }
 
     assert conn.assigns.tool_scopes == ["*"]

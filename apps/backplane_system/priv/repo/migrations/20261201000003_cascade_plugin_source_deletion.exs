@@ -20,11 +20,19 @@ defmodule Backplane.Repo.Migrations.CascadePluginSourceDeletion do
 
     execute(
       """
-      UPDATE plugins p SET enabled = FALSE, updated_at = CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
-      FROM plugin_sources s
+      UPDATE #{qualified("plugins")} p SET enabled = FALSE, updated_at = CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+      FROM #{qualified("plugin_sources")} s
       WHERE p.source_id = s.id AND NOT s.enabled AND p.enabled
       """,
       "SELECT 1"
     )
+  end
+
+  defp qualified(name) do
+    [prefix(), name]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map_join(".", fn identifier ->
+      ~s("#{identifier |> to_string() |> String.replace("\"", "\"\"")}")
+    end)
   end
 end

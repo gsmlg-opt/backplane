@@ -16,7 +16,7 @@ defmodule Backplane.Admin.SkillPreview do
   end
 
   def code(source, language) do
-    render(%MDEx.Document{nodes: [%MDEx.CodeBlock{info: language, literal: source}]}, [])
+    render(MDEx.Document.wrap(%MDEx.CodeBlock{info: language, literal: source}), [])
   end
 
   def yaml_lines(source) do
@@ -35,7 +35,7 @@ defmodule Backplane.Admin.SkillPreview do
   defp render(input, options) do
     case MDEx.to_html(input, Keyword.put(options, :syntax_highlight, @highlight)) do
       {:ok, html} -> html
-      {:error, %MDExNative.SyntaxHighlightError{}} -> MDEx.to_html!(input, options)
+      {:error, _reason} -> MDEx.to_html!(input, options)
     end
   end
 

@@ -27,10 +27,10 @@ defmodule Backplane.Admin.AdminAuditTest do
     assert html =~ first_id
     refute html =~ last_id
     assert has_element?(view, "#admin-audit-table tbody tr")
-    next_html = render_click(view, "next_page")
+    next_html = render_click(view, "audit-page", %{"current" => "2"})
     assert next_html =~ last_id
     refute next_html =~ first_id
-    refute has_element?(view, "button", "Next page")
+    assert has_element?(view, "#audit-log-pagination .pagination-next[disabled]")
   end
 
   test "tag operations record acknowledgements without raw tag names", %{conn: conn} do
@@ -126,6 +126,6 @@ defmodule Backplane.Admin.AdminAuditTest do
     {:ok, audit_view, html} = live_with_sandbox(conn, "/system/logs/audit?action=client.delete")
     assert html =~ "client.delete"
     refute html =~ "client.create"
-    refute has_element?(audit_view, "button", "Next page")
+    assert has_element?(audit_view, "#audit-log-pagination .pagination-next[disabled]")
   end
 end

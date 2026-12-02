@@ -497,7 +497,11 @@ defmodule Backplane.Auth.OAuth do
   end
 
   defp normalize_configured_client_error({:error, %Ecto.Changeset{} = changeset}, attrs) do
-    if (attrs[:client_id] || attrs["client_id"]) not in [nil, ""] do
+    client_id = attrs[:client_id] || attrs["client_id"]
+
+    if client_id in [nil, ""] do
+      {:error, changeset}
+    else
       errors =
         Enum.map(changeset.errors, fn
           {field, error} when field in [:id, :public_identifier] -> {:client_id, error}
@@ -505,8 +509,6 @@ defmodule Backplane.Auth.OAuth do
         end)
 
       {:error, %{changeset | errors: errors}}
-    else
-      {:error, changeset}
     end
   end
 

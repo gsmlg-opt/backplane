@@ -296,6 +296,8 @@ defmodule Backplane.Api.AudioVoicesEndpointTest do
       )
 
     {:ok, _} = Auth.TokenResources.bind_issued("access_token", client.id, token.value, resource)
+    grant = Auth.Grants.allow!(user, client, resource, Enum.join(scopes, " "))
+    {:ok, _} = Auth.Grants.snapshot(token.id, grant, user)
     token.value
   end
 end

@@ -27,40 +27,48 @@ defmodule Backplane.Repo.Migrations.CreateAuthGrants do
     create index(:auth_token_snapshots, [:grant_id])
 
     execute """
-            CREATE FUNCTION backplane_invalidate_auth_role() RETURNS trigger LANGUAGE plpgsql AS $$
+            CREATE FUNCTION #{qualified("backplane_invalidate_auth_role")}() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
               IF TG_TABLE_NAME = 'auth_user_roles' THEN
-                UPDATE auth_users SET authorization_version = authorization_version + 1 WHERE id = OLD.user_id;
+                UPDATE #{qualified("auth_users")} SET authorization_version = authorization_version + 1 WHERE id = OLD.user_id;
               ELSE
-                UPDATE auth_users SET authorization_version = authorization_version + 1 WHERE id IN
-                  (SELECT user_id FROM auth_user_roles WHERE role_id = OLD.role_id);
+                UPDATE #{qualified("auth_users")} SET authorization_version = authorization_version + 1 WHERE id IN
+                  (SELECT user_id FROM #{qualified("auth_user_roles")} WHERE role_id = OLD.role_id);
               END IF;
               RETURN NULL;
             END $$
             """,
-            "DROP FUNCTION backplane_invalidate_auth_role()"
+            "DROP FUNCTION #{qualified("backplane_invalidate_auth_role")}()"
 
     for table <- [:auth_user_roles, :auth_role_scopes] do
-      execute "CREATE TRIGGER invalidate_auth_role AFTER UPDATE OR DELETE ON #{table} FOR EACH ROW EXECUTE FUNCTION backplane_invalidate_auth_role()",
-              "DROP TRIGGER invalidate_auth_role ON #{table}"
+      execute "CREATE TRIGGER invalidate_auth_role AFTER UPDATE OR DELETE ON #{qualified(table)} FOR EACH ROW EXECUTE FUNCTION #{qualified("backplane_invalidate_auth_role")}()",
+              "DROP TRIGGER invalidate_auth_role ON #{qualified(table)}"
     end
 
     execute """
-            CREATE FUNCTION backplane_invalidate_client_grants() RETURNS trigger LANGUAGE plpgsql AS $$
+            CREATE FUNCTION #{qualified("backplane_invalidate_client_grants")}() RETURNS trigger LANGUAGE plpgsql AS $$
             DECLARE client_uuid uuid;
             BEGIN
               IF TG_TABLE_NAME = 'oauth_clients' THEN client_uuid := OLD.id;
               ELSE client_uuid := OLD.client_id; END IF;
-              UPDATE auth_grants SET revision = revision + 1, revoked_at = now() WHERE client_id = client_uuid AND revoked_at IS NULL;
+              UPDATE #{qualified("auth_grants")} SET revision = revision + 1, revoked_at = now() WHERE client_id = client_uuid AND revoked_at IS NULL;
               RETURN NULL;
             END $$
             """,
-            "DROP FUNCTION backplane_invalidate_client_grants()"
+            "DROP FUNCTION #{qualified("backplane_invalidate_client_grants")}()"
 
-    execute "CREATE TRIGGER invalidate_grants AFTER UPDATE ON oauth_clients FOR EACH ROW EXECUTE FUNCTION backplane_invalidate_client_grants()",
-            "DROP TRIGGER invalidate_grants ON oauth_clients"
+    execute "CREATE TRIGGER invalidate_grants AFTER UPDATE ON #{qualified("oauth_clients")} FOR EACH ROW EXECUTE FUNCTION #{qualified("backplane_invalidate_client_grants")}()",
+            "DROP TRIGGER invalidate_grants ON #{qualified("oauth_clients")}"
 
-    execute "CREATE TRIGGER invalidate_grants AFTER UPDATE OR DELETE ON oauth_clients_scopes FOR EACH ROW EXECUTE FUNCTION backplane_invalidate_client_grants()",
-            "DROP TRIGGER invalidate_grants ON oauth_clients_scopes"
+    execute "CREATE TRIGGER invalidate_grants AFTER UPDATE OR DELETE ON #{qualified("oauth_clients_scopes")} FOR EACH ROW EXECUTE FUNCTION #{qualified("backplane_invalidate_client_grants")}()",
+            "DROP TRIGGER invalidate_grants ON #{qualified("oauth_clients_scopes")}"
+  end
+
+  defp qualified(name) do
+    [prefix(), name]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map_join(".", fn identifier ->
+      ~s("#{identifier |> to_string() |> String.replace("\"", "\"\"")}")
+    end)
   end
 end
