@@ -1,6 +1,7 @@
 defmodule Backplane.Admin.PluginsLiveTest do
   use Backplane.Admin.LiveCase, async: false
   alias Backplane.Plugins
+  alias Backplane.Plugins.Presets
   alias Backplane.PluginProtocol.Archive
 
   defp package(content \\ "original") do
@@ -245,7 +246,7 @@ defmodule Backplane.Admin.PluginsLiveTest do
         "url" => "invalid-source",
         "ref" => "main",
         "kind" => "plugin",
-        "interval_seconds" => "600",
+        "interval_seconds" => "7200",
         "priority" => "17",
         "auto_publish" => "false"
       }
@@ -253,7 +254,7 @@ defmodule Backplane.Admin.PluginsLiveTest do
     |> render_submit()
 
     [source] = Plugins.list_sources()
-    assert source.interval_seconds == 600
+    assert source.interval_seconds == 7200
     assert source.priority == 17
     assert source.enabled
     refute has_element?(view, "#plugin-modal")
@@ -275,6 +276,32 @@ defmodule Backplane.Admin.PluginsLiveTest do
     assert Plugins.get_source(source.id).priority == 0
     view |> element("#delete-source-#{source.id}-confirm") |> render_click()
     assert Plugins.list_sources() == []
+  end
+
+  test "built-in upstreams share the source table, can be disabled, and cannot be deleted", %{
+    conn: conn
+  } do
+    {:ok, view, _} = live(conn, "/plugins/upstreams")
+    refute has_element?(view, "#builtin-marketplaces-heading")
+    refute has_element?(view, "#configured-marketplaces-heading")
+    preset = hd(Presets.list())
+    assert has_element?(view, "#plugin-sources", preset.name)
+    assert has_element?(view, "#toggle-preset-#{preset.id}")
+    refute has_element?(view, "#plugin-source-#{preset.id} [phx-click=delete-source]")
+
+    view |> element("#toggle-preset-#{preset.id}") |> render_click()
+    [source] = Plugins.list_sources()
+    assert source.name == preset.name
+    assert source.url == preset.url
+    refute source.enabled
+    refute has_element?(view, "#delete-source-#{source.id}")
+    assert has_element?(view, "#toggle-source-#{source.id}")
+
+    render_click(view, "delete-source", %{"id" => source.id})
+    assert Plugins.get_source(source.id).id == source.id
+
+    assert :sys.get_state(view.pid).socket.assigns.flash["error"] =~
+             "Built-in upstreams cannot be deleted."
   end
 
   test "editing a source removed by another view keeps input and explains its removal", %{

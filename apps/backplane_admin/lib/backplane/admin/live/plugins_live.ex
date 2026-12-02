@@ -30,7 +30,6 @@ defmodule Backplane.Admin.PluginsLive do
        list_page: PluginTablePage.page([]),
        source_form: to_form(%{}, as: :source),
        editing_source: nil,
-       builtin_sources: Presets.list(),
        credentials: [],
        busy: []
      )}
@@ -166,10 +165,21 @@ defmodule Backplane.Admin.PluginsLive do
     do: {:noreply, assign(socket, source_form: to_form(params, as: :source))}
 
   def handle_event("sync-preset", %{"id" => id}, socket) do
-    with preset when not is_nil(preset) <-
-           Enum.find(socket.assigns.builtin_sources, &(&1.id == id)),
+    with preset when not is_nil(preset) <- Enum.find(Presets.list(), &(&1.id == id)),
          {:ok, source} <- Presets.open_source(preset) do
       start_sync(reload(socket), source.id)
+    else
+      _ ->
+        {:noreply,
+         put_flash(socket, :error, dgettext("errors", "Marketplace could not be added"))}
+    end
+  end
+
+  def handle_event("toggle-preset", %{"id" => id}, socket) do
+    with preset when not is_nil(preset) <- Enum.find(Presets.list(), &(&1.id == id)),
+         {:ok, source} <- Presets.open_source(preset, %{enabled: false}),
+         {:ok, source} <- disable_preset_source(source) do
+      finish(socket, {:ok, source}, dgettext("admin", "Source and its plugins disabled"))
     else
       _ ->
         {:noreply,
@@ -264,20 +274,111 @@ defmodule Backplane.Admin.PluginsLive do
   end
 
   def handle_event("delete-source", %{"id" => id}, socket) do
-    result =
-      case Plugins.get_source(id) do
-        nil -> {:error, :not_found}
-        source -> Plugins.delete_source(source)
-      end
+    case Plugins.get_source(id) do
+      nil ->
+        finish(socket, {:error, :not_found}, "")
 
-    finish(
-      socket,
-      result,
-      dgettext("admin", "Source and its plugins removed")
-    )
+      source ->
+        if Presets.builtin?(source) do
+          {:noreply,
+           put_flash(
+             socket,
+             :error,
+             dgettext("errors", "Built-in upstreams cannot be deleted.")
+           )}
+        else
+          finish(
+            socket,
+            Plugins.delete_source(source),
+            dgettext("admin", "Source and its plugins removed")
+          )
+        end
+    end
   end
 
   def handle_event("sync-source", %{"id" => id}, socket), do: start_sync(socket, id)
+
+  defp disable_preset_source(%{enabled: true} = source),
+    do: Plugins.update_source(source, %{enabled: false})
+
+  defp disable_preset_source(source), do: {:ok, source}
+
+  defp upstream_rows(sources) do
+    {builtin, custom} =
+      Enum.flat_map_reduce(Presets.list(), sources, fn preset, remaining ->
+        {matches, rest} = Enum.split_with(remaining, &Presets.matches?(preset, &1))
+
+        rows =
+          if matches == [],
+            do: [preset_row(preset)],
+            else: Enum.map(matches, &source_row(&1, preset))
+
+        {rows, rest}
+      end)
+
+    builtin ++ Enum.map(custom, &source_row(&1, nil))
+  end
+
+  defp preset_row(preset) do
+    %{
+      key: preset.id,
+      preset_id: preset.id,
+      source_id: nil,
+      builtin: true,
+      persisted: false,
+      name: preset.name,
+      description: preset.description,
+      url: preset.url,
+      ref: preset.ref,
+      path: preset.path,
+      status: nil,
+      priority: nil,
+      enabled: true,
+      interval_seconds: nil,
+      last_success_at: nil,
+      diagnostics: []
+    }
+  end
+
+  defp upstream_text(value) when value in [nil, ""], do: "—"
+  defp upstream_text(value), do: value
+
+  defp upstream_schedule(%{enabled: false}),
+    do: dgettext("admin", "Source and plugins disabled")
+
+  defp upstream_schedule(%{interval_seconds: seconds})
+       when is_integer(seconds) and rem(seconds, 3_600) == 0 do
+    dngettext(
+      "admin",
+      "Scheduled every hour",
+      "Scheduled every %{count} hours",
+      div(seconds, 3_600)
+    )
+  end
+
+  defp upstream_schedule(row),
+    do: dgettext("admin", "Scheduled every %{seconds} seconds", seconds: row.interval_seconds)
+
+  defp source_row(source, preset) do
+    %{
+      key: source.id,
+      preset_id: preset && preset.id,
+      source_id: source.id,
+      builtin: not is_nil(preset),
+      persisted: true,
+      name: source.name,
+      description: preset && preset.description,
+      url: source.url,
+      ref: source.ref,
+      path: source.path,
+      status: source.status,
+      priority: source.priority,
+      enabled: source.enabled,
+      interval_seconds: source.interval_seconds,
+      last_success_at: source.last_success_at,
+      diagnostics: source.diagnostics
+    }
+  end
 
   defp start_sync(socket, id) do
     if id in socket.assigns.busy do
@@ -405,7 +506,7 @@ defmodule Backplane.Admin.PluginsLive do
         :index -> catalog_rows(socket.assigns)
         :craft -> Enum.filter(socket.assigns.plugins, &Craft.local?/1)
         :marketplace -> socket.assigns.published
-        :upstreams -> socket.assigns.sources
+        :upstreams -> upstream_rows(socket.assigns.sources)
         _ -> []
       end
 
@@ -481,7 +582,7 @@ defmodule Backplane.Admin.PluginsLive do
     do:
       dgettext(
         "admin",
-        "Synchronize all plugins from upstream marketplaces and plugin repositories."
+        "Synchronize all plugins from upstream marketplaces and plugin repositories. Built-in marketplaces stay in this list and can be disabled, not deleted."
       )
 
   defp page_description(:craft),
@@ -698,58 +799,65 @@ defmodule Backplane.Admin.PluginsLive do
         </dl>
       </section>
 
-      <div :if={@live_action == :upstreams} class="space-y-6">
-        <section class="space-y-4" aria-labelledby="builtin-marketplaces-heading">
-          <h2 id="builtin-marketplaces-heading" class="text-xl font-semibold">{dgettext("admin", "Built-in upstream marketplaces")}</h2>
-          <div class="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
-            <section :for={preset <- @builtin_sources} id={"plugin-preset-#{preset.id}"} class="min-w-0 space-y-3 rounded-lg border border-outline-variant p-4">
-              <div class="flex flex-wrap items-start justify-between gap-3">
-                <div class="min-w-0">
-                  <h3 class="font-semibold">{preset.name}</h3>
-                  <p class="text-sm text-on-surface-variant">{preset.description}</p>
-                </div>
-                <.dm_btn id={"sync-preset-#{preset.id}"} type="button" variant="outline" phx-click="sync-preset" phx-value-id={preset.id}>{dgettext("admin", "Sync all plugins")}</.dm_btn>
+      <div :if={@live_action == :upstreams} class="space-y-4">
+        <div class="overflow-x-auto">
+          <.admin_data_grid id="plugin-sources" data={@list_page.rows} class="!w-max min-w-full" compact hover zebra pagination={false}>
+            <:col :let={row} label={dgettext("admin", "Source")} class="whitespace-nowrap">
+              <div class="flex items-center gap-2">
+                <span class="font-medium">{row.name}</span>
+                <.dm_badge :if={row.builtin} variant="neutral">{dgettext("admin", "Built-in")}</.dm_badge>
               </div>
-              <p class="break-all text-xs text-on-surface-variant">{preset.url}</p>
-            </section>
-          </div>
-        </section>
-        <section class="space-y-4" aria-labelledby="configured-marketplaces-heading">
-          <h2 id="configured-marketplaces-heading" class="text-xl font-semibold">{dgettext("admin", "Configured upstreams")}</h2>
-          <p :if={@sources == []} class="text-on-surface-variant">{dgettext("admin", "Choose a built-in marketplace or add a repository to fetch its plugins.")}</p>
-        <div :if={@sources != []} class="overflow-x-auto">
-          <.admin_data_grid id="plugin-sources" data={@list_page.rows} hover zebra pagination={false}>
-            <:col :let={source} label={dgettext("admin", "Source")}>
-              <span class="font-medium">{source.name}</span>
-              <p class="max-w-lg break-all text-xs text-on-surface-variant">{source.url} · {source.ref} · {source.path}</p>
-              <pre :if={source.diagnostics != []} class="max-w-lg whitespace-pre-wrap break-all text-xs">{Formata.JSON.encode!(source.diagnostics, pretty: true)}</pre>
             </:col>
-            <:col :let={source} label={dgettext("admin", "Status")}>
-              <p>{source.status}</p>
-              <p class="text-xs">{dgettext("admin", "Priority %{priority}", priority: source.priority)}</p>
-              <p class="text-xs">{if source.enabled, do: dgettext("admin", "Scheduled every %{seconds} seconds", seconds: source.interval_seconds), else: dgettext("admin", "Source and plugins disabled")}</p>
-              <p class="text-xs text-on-surface-variant">{dgettext("admin", "Last success: %{success}", success: source.last_success_at || dgettext("common", "Never"))}</p>
+            <:col :let={row} label={dgettext("admin", "Description")} class="min-w-56 max-w-xs">
+              {upstream_text(row.description)}
             </:col>
-            <:col :let={source} label={dgettext("common", "Actions")}>
-              <div id={"plugin-source-#{source.id}"} class="flex gap-2">
-                <.dm_tooltip :let={attrs} content={dgettext("common", "Edit")} position="bottom">
-                  <.dm_btn {attrs} id={"edit-source-#{source.id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"Edit #{source.name} source"} phx-click={JS.push("edit-source", value: %{id: source.id}) |> JS.push_focus()}><.dm_mdi name="pencil" class="h-4 w-4" /></.dm_btn>
+            <:col :let={row} label={dgettext("admin", "Repository")} class="min-w-64 max-w-sm font-mono text-xs break-all">
+              {row.url}
+            </:col>
+            <:col :let={row} label={dgettext("admin", "Ref")} class="whitespace-nowrap font-mono text-xs">
+              {upstream_text(row.ref)}
+            </:col>
+            <:col :let={row} label={dgettext("admin", "Path")} class="min-w-56 max-w-xs font-mono text-xs break-all">
+              {upstream_text(row.path)}
+            </:col>
+            <:col :let={row} label={dgettext("admin", "Status")} class="whitespace-nowrap">
+              <.dm_badge variant={if row.enabled, do: "success", else: "neutral"}>{if row.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}</.dm_badge>
+            </:col>
+            <:col :let={row} label={dgettext("admin", "Sync")} class="whitespace-nowrap">
+              {if row.persisted, do: row.status, else: dgettext("admin", "Not synchronized yet")}
+            </:col>
+            <:col :let={row} label={dgettext("admin", "Priority")} class="whitespace-nowrap">
+              {if row.persisted, do: row.priority, else: "—"}
+            </:col>
+            <:col :let={row} label={dgettext("admin", "Schedule")} class="whitespace-nowrap">
+              {if row.persisted, do: upstream_schedule(row), else: "—"}
+            </:col>
+            <:col :let={row} label={dgettext("admin", "Last success")} class="whitespace-nowrap">
+              {if row.persisted, do: row.last_success_at || dgettext("common", "Never"), else: "—"}
+            </:col>
+            <:col :let={row} label={dgettext("admin", "Diagnostics")} class="max-w-sm">
+              <pre :if={row.diagnostics != []} class="whitespace-pre-wrap break-all font-mono text-xs">{Formata.JSON.encode!(row.diagnostics, pretty: true)}</pre>
+              <span :if={row.diagnostics == []}>—</span>
+            </:col>
+            <:col :let={row} label={dgettext("common", "Actions")} class="whitespace-nowrap">
+              <div id={"plugin-source-#{row.key}"} class="flex gap-2">
+                <.dm_tooltip :if={row.persisted} :let={attrs} content={dgettext("common", "Edit")} position="bottom">
+                  <.dm_btn {attrs} id={"edit-source-#{row.source_id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"Edit #{row.name} source"} phx-click={JS.push("edit-source", value: %{id: row.source_id}) |> JS.push_focus()}><.dm_mdi name="pencil" class="h-4 w-4" /></.dm_btn>
                 </.dm_tooltip>
-                <.dm_tooltip :let={attrs} content={if source.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
-                  <.dm_btn {attrs} id={"toggle-source-#{source.id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"#{if source.enabled, do: "Disable", else: "Enable"} #{source.name} source"} phx-click="toggle-source" phx-value-id={source.id}><.dm_mdi name={if source.enabled, do: "pause", else: "play"} class="h-4 w-4" /></.dm_btn>
+                <.dm_tooltip :let={attrs} content={if row.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
+                  <.dm_btn {attrs} id={if row.persisted, do: "toggle-source-#{row.source_id}", else: "toggle-preset-#{row.preset_id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"#{if row.enabled, do: "Disable", else: "Enable"} #{row.name} source"} phx-click={if row.persisted, do: "toggle-source", else: "toggle-preset"} phx-value-id={row.source_id || row.preset_id}><.dm_mdi name={if row.enabled, do: "pause", else: "play"} class="h-4 w-4" /></.dm_btn>
                 </.dm_tooltip>
                 <.dm_tooltip :let={attrs} content={dgettext("admin", "Sync now")} position="bottom">
-                  <.dm_btn {attrs} id={"sync-source-#{source.id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"Sync #{source.name} source"} phx-click="sync-source" phx-value-id={source.id} disabled={not source.enabled or source.id in @busy}><.dm_mdi name="sync" class={["h-4 w-4", source.id in @busy && "motion-safe:animate-spin"]} /></.dm_btn>
+                  <.dm_btn {attrs} id={if row.persisted, do: "sync-source-#{row.source_id}", else: "sync-preset-#{row.preset_id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"Sync #{row.name} source"} phx-click={if row.persisted, do: "sync-source", else: "sync-preset"} phx-value-id={row.source_id || row.preset_id} disabled={row.persisted and (not row.enabled or row.source_id in @busy)}><.dm_mdi name="sync" class={["h-4 w-4", row.persisted and row.source_id in @busy && "motion-safe:animate-spin"]} /></.dm_btn>
                 </.dm_tooltip>
-                <.dm_tooltip :let={attrs} content={dgettext("common", "Delete")} position="bottom">
-                  <.dm_btn {attrs} id={"delete-source-#{source.id}"} type="button" size="xs" shape="circle" variant="error" aria-label={"Delete #{source.name} source"} phx-click="delete-source" phx-value-id={source.id} confirm={"Delete #{source.name}, its plugins and all their versions?"}><.dm_mdi name="delete" class="h-4 w-4" /></.dm_btn>
+                <.dm_tooltip :if={row.persisted and not row.builtin} :let={attrs} content={dgettext("common", "Delete")} position="bottom">
+                  <.dm_btn {attrs} id={"delete-source-#{row.source_id}"} type="button" size="xs" shape="circle" variant="error" aria-label={"Delete #{row.name} source"} phx-click="delete-source" phx-value-id={row.source_id} confirm={"Delete #{row.name}, its plugins and all their versions?"}><.dm_mdi name="delete" class="h-4 w-4" /></.dm_btn>
                 </.dm_tooltip>
               </div>
             </:col>
           </.admin_data_grid>
         </div>
         <.pagination id="sources-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
-        </section>
       </div>
 
       <.dm_modal :if={@modal == :source} id="plugin-modal" size="xl" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
@@ -765,7 +873,7 @@ defmodule Backplane.Admin.PluginsLive do
             <.dm_select field={@source_form[:kind]} label={dgettext("admin", "Source type")} value={@source_form[:kind].value || "marketplace"} options={[{"marketplace", dgettext("admin", "Plugin marketplace")}, {"plugin", dgettext("admin", "Single plugin repository / subdirectory")}]} />
             <.dm_select field={@source_form[:credential_name]} label={dgettext("admin", "Vault credential (optional)")} prompt={dgettext("admin", "Public repository")} options={@credentials} />
             <.dm_input field={@source_form[:priority]} type="number" label={dgettext("admin", "Source priority")} helper={dgettext("admin", "Lower numbers win when selected plugins share a name. Local plugins have priority 100 and win ties.")} value={@source_form[:priority].value || 100} min="0" required />
-            <.dm_input field={@source_form[:interval_seconds]} type="number" label={dgettext("admin", "Sync interval (seconds, minimum 60)")} value={@source_form[:interval_seconds].value || 300} min="60" />
+            <.dm_input field={@source_form[:interval_seconds]} type="number" label={dgettext("admin", "Sync interval (seconds, minimum 1 hour)")} value={@source_form[:interval_seconds].value || 3600} min="3600" />
             <.dm_checkbox field={@source_form[:auto_publish]} label={dgettext("admin", "Automatically publish valid synchronized candidates")} checked={@source_form[:auto_publish].value in [true, "true"]} />
             <div class="flex gap-2">
               <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>{dgettext("admin", "Save source")}</.dm_btn>

@@ -2,6 +2,7 @@ defmodule Backplane.Plugins.Scheduler do
   @moduledoc "Schedules due source snapshots; at most one scheduled synchronization runs per source."
   use GenServer
   alias Backplane.Plugins
+  alias Backplane.Plugins.Source
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   @impl true
@@ -16,10 +17,12 @@ defmodule Backplane.Plugins.Scheduler do
 
     running =
       Enum.reduce(Plugins.list_sources(), running, fn source, tasks ->
+        interval = max(source.interval_seconds, Source.min_interval_seconds())
+
         due =
           source.enabled and
             (is_nil(source.last_attempt_at) or
-               DateTime.diff(now, source.last_attempt_at) >= source.interval_seconds)
+               DateTime.diff(now, source.last_attempt_at) >= interval)
 
         if due and source.id not in Map.values(tasks) do
           {_pid, ref} = spawn_monitor(fn -> Plugins.sync_source(source.id) end)

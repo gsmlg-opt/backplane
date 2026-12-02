@@ -32,7 +32,7 @@ Top-level navigation represents existing business domains; specific features liv
 | MCP | Managed services, upstreams, Agent MCP, protocol inspection |
 | Memory | Records, events, sessions, and Memory configuration |
 | Skills | Skill browsing, sources, drafts, and uploads |
-| Plugins | Marketplace lists published plugin names, pinned versions and sources. Connect a client opens a dialog with the shared Git URL and client instructions. Configure marketplace opens the dedicated selection table. Catalog lists named plugins, supports bulk enable/disable and opens a read-only detail page with package components grouped by type, followed by compact metadata. Craft creates local plugins and candidates. Upstreams synchronizes complete external marketplaces and plugin repositories. |
+| Plugins | Marketplace lists published plugin names, pinned versions and sources. Connect a client opens a dialog with the shared Git URL and client instructions. Configure marketplace opens the dedicated selection table. Catalog lists named plugins, supports bulk enable/disable and opens a read-only detail page with package components grouped by type, followed by compact metadata. Craft creates local plugins and candidates. Upstreams lists built-in marketplaces and added repositories in one table. Built-in rows can be disabled and cannot be deleted. The page synchronizes complete external marketplaces and plugin repositories. |
 | Auth | OAuth, RBAC, and authentication audit |
 | System | System configuration, credentials, clients, Host Agent, monitor configuration, and logs |
 

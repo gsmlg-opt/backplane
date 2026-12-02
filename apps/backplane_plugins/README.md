@@ -29,7 +29,7 @@ plugins. Deleting it removes its plugins and their registry records. Both operat
 can finish while Git is fetching. Before writing any fetched releases, a sync checks
 that the source still exists, is enabled, and has not changed since the fetch began.
 Scheduled work runs every thirty seconds and
-respects each source's interval; disable it with
+respects each source's interval, which is at least one hour; disable it with
 `config :backplane_plugins, :sync_enabled, false` for tests. Manual and scheduled
 syncs serialize on the source ID.
 

@@ -165,15 +165,15 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
         Plugins.create_source(%{name: "Source #{n}", url: "https://github.com/example/plugins"})
     end
 
-    for {route, table, pager, final_item} <- [
-          {"/plugins/craft", "#craft-plugins", "#craft-pagination", "plugin-126"},
-          {"/plugins/upstreams", "#plugin-sources", "#sources-pagination", "Source 126"}
+    for {route, table, pager, final_item, second_page} <- [
+          {"/plugins/craft", "#craft-plugins", "#craft-pagination", "plugin-126", 6},
+          {"/plugins/upstreams", "#plugin-sources", "#sources-pagination", "Source 126", 8}
         ] do
       {:ok, view, _} = live(conn, route)
       assert dom_count(view, table <> " tbody tr") == 20
       refute has_element?(view, table, final_item)
       view |> element(pager <> " button.pagination-next") |> render_click()
-      assert dom_count(view, table <> " tbody tr") == 6
+      assert dom_count(view, table <> " tbody tr") == second_page
       assert has_element?(view, table, final_item)
     end
   end
@@ -245,8 +245,14 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
       {:ok, view, _} = live(conn, "/plugins/upstreams")
       assert Plugins.list_sources() == []
 
-      for entry <- Presets.list(),
-          do: assert(has_element?(view, "#sync-preset-#{entry.id}", "Sync all plugins"))
+      refute has_element?(view, "#builtin-marketplaces-heading")
+      refute has_element?(view, "#configured-marketplaces-heading")
+
+      for entry <- Presets.list() do
+        assert has_element?(view, "#plugin-sources", entry.name)
+        assert has_element?(view, "#sync-preset-#{entry.id}")
+        refute has_element?(view, "#plugin-source-#{entry.id} [phx-click=delete-source]")
+      end
 
       view |> element("#sync-preset-#{preset.id}") |> render_click()
       render_async(view, 5_000)
@@ -254,6 +260,8 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
       [source] = Plugins.list_sources()
       assert source.url == preset.url
       assert source.status == "synced"
+      refute has_element?(view, "#delete-source-#{source.id}")
+      assert has_element?(view, "#toggle-source-#{source.id}")
       assert Enum.map(Plugins.list_plugins(), & &1.name) == ["one", "two"]
     end
 

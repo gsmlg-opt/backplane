@@ -4,6 +4,10 @@ defmodule Backplane.Plugins.Source do
   import Ecto.Changeset
   @primary_key {:id, Ecto.UUID, autogenerate: true}
   @timestamps_opts [type: :utc_datetime_usec]
+  @min_interval_seconds 3_600
+
+  def min_interval_seconds, do: @min_interval_seconds
+
   schema "plugin_sources" do
     field :name, :string
     field :url, :string
@@ -15,7 +19,7 @@ defmodule Backplane.Plugins.Source do
     field :auto_publish, :boolean, default: false
     field :priority, :integer, default: 100
     field :enabled, :boolean, default: true
-    field :interval_seconds, :integer, default: 300
+    field :interval_seconds, :integer, default: @min_interval_seconds
     field :last_attempt_at, :utc_datetime_usec
     field :last_success_at, :utc_datetime_usec
     field :source_commit, :string
@@ -36,7 +40,7 @@ defmodule Backplane.Plugins.Source do
       greater_than_or_equal_to: 0,
       less_than_or_equal_to: 2_147_483_647
     )
-    |> validate_number(:interval_seconds, greater_than_or_equal_to: 60)
+    |> validate_number(:interval_seconds, greater_than_or_equal_to: @min_interval_seconds)
     |> foreign_key_constraint(:outbound_proxy_id)
   end
 end

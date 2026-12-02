@@ -254,8 +254,17 @@ defmodule Backplane.Plugins.SyncTest do
   end
 
   test "scheduler attempts due enabled sources and leaves paused sources untouched" do
+    assert {:error, changeset} =
+             Plugins.create_source(%{
+               name: "too soon",
+               url: "invalid-source",
+               interval_seconds: 3_599
+             })
+
+    assert changeset.errors[:interval_seconds]
+
     {:ok, active} =
-      Plugins.create_source(%{name: "scheduled", url: "invalid-source", interval_seconds: 60})
+      Plugins.create_source(%{name: "scheduled", url: "invalid-source", interval_seconds: 3_600})
 
     {:ok, paused} =
       Plugins.create_source(%{name: "paused", url: "invalid-source", enabled: false})
@@ -273,7 +282,11 @@ defmodule Backplane.Plugins.SyncTest do
     assert Plugins.get_source(active.id).last_attempt_at
     assert Plugins.get_source(paused.id).last_attempt_at == nil
     assert eventually(fn -> Plugins.get_source(marketplace.id).status == "failed" end)
-    assert Plugins.get_source(marketplace.id).last_attempt_at
+    assert eventually(fn -> :sys.get_state(scheduler) == %{} end)
+    attempted_at = Plugins.get_source(marketplace.id).last_attempt_at
+    send(scheduler, :tick)
+    assert :sys.get_state(scheduler) == %{}
+    assert Plugins.get_source(marketplace.id).last_attempt_at == attempted_at
   end
 
   test "malformed marketplace entries keep valid imports and safe persistent diagnostics", %{
