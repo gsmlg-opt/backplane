@@ -11,6 +11,7 @@ defmodule Backplane.MCP.Dispatch do
 
   alias Backplane.Auth.Resources
   alias Backplane.Clients
+  alias Backplane.DiagnosticsClient.Context, as: DiagnosticsContext
   alias Backplane.DiagnosticsClient.Integrations.Capture
   alias Backplane.MCP.{Info, ObservabilityContext, ToolAccessEvent}
   alias Backplane.McpProtocol.Protocol
@@ -84,35 +85,22 @@ defmodule Backplane.MCP.Dispatch do
           {:ok, term()} | {:error, term()}
   def call_tool(name, args, auth \\ %{}, observability \\ nil, opts \\ [])
       when is_binary(name) and is_map(auth) and is_list(opts) do
-    result =
-      case {Observability.mcp_write?(), observability} do
-        {true, %{}} ->
-          ToolAccessEvent.span(name, args, observability, fn tool_context ->
-            observability = Map.put(observability, :tool_context, tool_context)
-            name |> ToolRegistry.resolve() |> execute_tool(name, args, auth, observability, opts)
-          end)
+    case {Observability.mcp_write?(), observability} do
+      {true, %{}} ->
+        ToolAccessEvent.span(name, args, observability, fn tool_context ->
+          observability = Map.put(observability, :tool_context, tool_context)
+          name |> ToolRegistry.resolve() |> execute_tool(name, args, auth, observability, opts)
+        end)
 
-        _legacy ->
-          call_legacy_tool(name, args, auth, opts)
-      end
-
-    case result do
-      {:error, reason} ->
-        if not String.starts_with?(name, "diagnostics::") do
-          diagnose_dispatch(observability, :error, reason, [], "tool_attempt")
-        end
-
-      _ ->
-        :ok
+      _legacy ->
+        call_legacy_tool(name, args, auth, observability, opts)
     end
-
-    result
   end
 
-  defp diagnose_dispatch(observability, kind, reason, stack, event_type \\ "handled_error") do
+  defp diagnose_dispatch(observability, kind, reason, stack) do
     fields = ObservabilityContext.audit_fields(observability)
 
-    Capture.report(event_type, kind, reason, stack,
+    Capture.report("handled_error", kind, reason, stack,
       phase: "mcp_tool",
       request_id: fields[:request_id],
       trace_id: fields[:trace_id]
@@ -122,9 +110,11 @@ defmodule Backplane.MCP.Dispatch do
   defp observability_context(context) when is_map(context), do: Map.get(context, :observability)
   defp observability_context(_context), do: nil
 
-  defp call_legacy_tool(name, args, auth, opts) do
+  defp call_legacy_tool(name, args, auth, observability, opts) do
     Telemetry.span_tool_call(name, args, fn ->
-      case name |> ToolRegistry.resolve() |> execute_tool(name, args, auth, nil, opts) do
+      case name
+           |> ToolRegistry.resolve()
+           |> execute_tool(name, args, auth, observability, opts) do
         {:ok, result, _meta} -> {:ok, result}
         {:error, reason, _meta} -> {:error, reason}
       end
@@ -260,7 +250,55 @@ defmodule Backplane.MCP.Dispatch do
 
   defp validate_context(_context), do: internal_error()
 
-  defp execute_tool(
+  defp execute_tool(resolved, name, args, auth, observability, opts) do
+    result = do_execute_tool(resolved, name, args, auth, observability, opts)
+    diagnose_tool_result(result, name, observability)
+    result
+  end
+
+  defp diagnose_tool_result({:error, reason, meta}, name, observability) do
+    unless meta[:diagnostic_captured] do
+      category = if meta.execution_kind == "upstream", do: "upstream_failure", else: "unknown"
+      diagnose_tool(name, observability, reason, [], "tool_attempt", category)
+    end
+  end
+
+  defp diagnose_tool_result({:ok, result, meta}, name, observability) when is_map(result) do
+    if Map.get(result, "isError") == true or Map.get(result, :isError) == true do
+      category = if meta.execution_kind == "upstream", do: "upstream_failure", else: "unknown"
+      diagnose_tool(name, observability, :mcp_tool_error, [], "tool_attempt", category)
+    end
+  end
+
+  defp diagnose_tool_result(_result, _name, _observability), do: :ok
+
+  defp diagnose_tool("diagnostics::" <> _, _observability, _reason, _stack, _type, _class),
+    do: :ignored
+
+  defp diagnose_tool(name, observability, reason, stack, type, category) do
+    fields = ObservabilityContext.audit_fields(observability)
+    invocation = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
+    context = DiagnosticsContext.current()
+
+    Capture.report(type, :error, reason, stack,
+      phase: "mcp_tool",
+      error_class: category,
+      code: if(type == "exception", do: "error", else: "tool_failure"),
+      occurrence_hint: get_in(context, ["correlation", "occurrence_hint"]) || invocation,
+      subject: %{
+        "operation_id" => name,
+        "tool_invocation_id" => get_in(context, ["subject", "tool_invocation_id"]) || invocation
+      },
+      request_id: fields[:request_id],
+      trace_id: fields[:trace_id]
+    )
+  rescue
+    _ -> :ignored
+  catch
+    _, _ -> :ignored
+  end
+
+  defp do_execute_tool(
          {:upstream, upstream_pid, original_tool_name, timeout},
          name,
          args,
@@ -318,37 +356,41 @@ defmodule Backplane.MCP.Dispatch do
     end
   end
 
-  defp execute_tool({:managed, handler}, name, args, auth, _observability, _opts)
+  defp do_execute_tool({:managed, handler}, name, args, auth, observability, _opts)
        when is_function(handler, 2) do
-    meta = base_meta("managed", name, nil)
-
-    case managed_tool_result(handler.(args, auth), name) do
-      {:ok, result} -> {:ok, result, meta}
-      {:error, reason} -> {:error, reason, meta}
-    end
-  rescue
-    exception ->
-      {:error, "Managed tool #{name} failed: #{Exception.message(exception)}",
-       base_meta("managed", name, nil)}
+    execute_managed(name, observability, fn -> handler.(args, auth) end)
   end
 
-  defp execute_tool({:managed, handler}, name, args, _auth, _observability, _opts)
+  defp do_execute_tool({:managed, handler}, name, args, _auth, observability, _opts)
        when is_function(handler, 1) do
-    meta = base_meta("managed", name, nil)
-
-    case managed_tool_result(handler.(args), name) do
-      {:ok, result} -> {:ok, result, meta}
-      {:error, reason} -> {:error, reason, meta}
-    end
-  rescue
-    exception ->
-      {:error, "Managed tool #{name} failed: #{Exception.message(exception)}",
-       base_meta("managed", name, nil)}
+    execute_managed(name, observability, fn -> handler.(args) end)
   end
 
-  defp execute_tool(:not_found, name, _args, _auth, _observability, _opts) do
+  defp do_execute_tool(:not_found, name, _args, _auth, _observability, _opts) do
     {:error, "Unknown tool: #{name}. Use tools/list to see available tools.",
      base_meta("unknown", name, nil)}
+  end
+
+  defp execute_managed(name, observability, call) do
+    meta = base_meta("managed", name, nil)
+
+    case managed_tool_result(call.(), name) do
+      {:ok, result} -> {:ok, result, meta}
+      {:error, reason} -> {:error, reason, meta}
+    end
+  rescue
+    exception ->
+      diagnose_tool(
+        name,
+        observability,
+        exception,
+        __STACKTRACE__,
+        "exception",
+        "software_defect"
+      )
+
+      {:error, "Managed tool #{name} failed: #{Exception.message(exception)}",
+       base_meta("managed", name, nil, diagnostic_captured: true)}
   end
 
   defp managed_tool_result({:ok, result}, _name), do: {:ok, result}
