@@ -9,6 +9,10 @@ defmodule Backplane.Api.PluginAuthorization do
 
   def required_scope(%{method: method, path_info: path}) do
     case {method, path} do
+      {method, ["marketplaces", _, "plugin-protocol", "v1" | _]}
+      when method == "GET" ->
+        "plugin::read"
+
       {method, ["marketplaces", _, client, "plugin-protocol", "v1" | _]}
       when method == "GET" and client in ["sigma", "synapsis"] ->
         "plugin::read"

@@ -2,6 +2,7 @@ defmodule Backplane.Admin.SystemConfigLive do
   use Backplane.Admin, :live_view
 
   alias Backplane.Admin.Audit
+  alias Backplane.Auth.PublicRead
   alias Backplane.Monitor.ApiAccounts
   alias Backplane.SecretHub.{Sync, SyncWorker}
   alias Backplane.Settings
@@ -20,6 +21,7 @@ defmodule Backplane.Admin.SystemConfigLive do
        fetching_enabled: ApiAccounts.fetching_enabled?()
      )
      |> assign_accounts()
+     |> assign_public_reads()
      |> assign_secrethub()}
   end
 
@@ -92,6 +94,52 @@ defmodule Backplane.Admin.SystemConfigLive do
      |> put_flash(:error, dgettext("errors", "Invalid API fetching setting."))}
   end
 
+  def handle_event(
+        "set-public-read",
+        %{"public_read" => %{"surface" => surface, "enabled" => value}},
+        socket
+      )
+      when surface in ["skills", "plugins", "marketplace"] and
+             value in [true, false, "true", "false"] do
+    kind = public_read_kind(surface)
+    enabled = value in [true, "true"]
+    socket = clear_flash(socket)
+
+    case Settings.set(PublicRead.key(kind), enabled) do
+      :ok ->
+        socket = assign_public_reads(socket)
+
+        case Audit.record("system_setting.update", "system_setting", PublicRead.key(kind)) do
+          {:ok, _event} ->
+            {:noreply, put_flash(socket, :info, dgettext("admin", "Public read setting saved."))}
+
+          {:error, _reason} ->
+            {:noreply,
+             put_flash(
+               socket,
+               :error,
+               dgettext("errors", "Setting updated, but the audit record could not be saved.")
+             )}
+        end
+
+      {:error, _reason} ->
+        {:noreply,
+         socket
+         |> assign_public_reads()
+         |> put_flash(
+           :error,
+           dgettext("errors", "Could not update the public read setting. Please try again.")
+         )}
+    end
+  end
+
+  def handle_event("set-public-read", _params, socket) do
+    {:noreply,
+     socket
+     |> clear_flash()
+     |> put_flash(:error, dgettext("errors", "Invalid public read setting."))}
+  end
+
   def handle_event("set-secrethub", %{"secrethub" => %{"enabled" => value}}, socket)
       when value in [true, false, "true", "false"] do
     update_setting(socket, Sync.enabled_key(), value in [true, "true"], "SecretHub sync updated.")
@@ -139,6 +187,14 @@ defmodule Backplane.Admin.SystemConfigLive do
   def handle_info({:setting_changed, key, _value}, socket) when key in @account_settings,
     do: {:noreply, assign_accounts(socket)}
 
+  def handle_info({:setting_changed, key, _value}, socket)
+      when key in [
+             "auth.public_read.skills",
+             "auth.public_read.plugins",
+             "auth.public_read.marketplace"
+           ],
+      do: {:noreply, assign_public_reads(socket)}
+
   def handle_info({:setting_changed, key, _value}, socket) do
     if key in [Sync.enabled_key(), Sync.socket_key()],
       do: {:noreply, assign_secrethub(socket)},
@@ -171,6 +227,18 @@ defmodule Backplane.Admin.SystemConfigLive do
          |> assign_secrethub()
          |> put_flash(:error, "Could not update the SecretHub setting. Please try again.")}
     end
+  end
+
+  defp public_read_kind("skills"), do: :skills
+  defp public_read_kind("plugins"), do: :plugins
+  defp public_read_kind("marketplace"), do: :marketplace
+
+  defp assign_public_reads(socket) do
+    assign(socket,
+      public_read_skills: Settings.get(PublicRead.key(:skills)) == true,
+      public_read_plugins: Settings.get(PublicRead.key(:plugins)) == true,
+      public_read_marketplace: Settings.get(PublicRead.key(:marketplace)) == true
+    )
   end
 
   defp assign_accounts(socket) do
@@ -240,6 +308,45 @@ defmodule Backplane.Admin.SystemConfigLive do
               label={dgettext("admin", "Postmark service credential")}
               options={[{dgettext("admin","Disabled"),""} | Enum.map(@mail_credentials,&{&1,&1})]} />
             <button class="btn btn-sm" type="submit">{dgettext("admin", "Save mail credential")}</button>
+          </.form>
+        </div>
+      </.dm_card>
+
+      <.dm_card id="public-read-config" variant="bordered">
+        <:title>{dgettext("admin", "Public reads")}</:title>
+        <div class="space-y-5">
+          <p class="text-on-surface-variant">
+            {dgettext("admin", "Turn on a switch to let anyone who can reach the gateway read that surface without a credential. Changes are saved immediately. Creating or changing skills and plugins still requires authentication.")}
+          </p>
+          <.form id="public-read-skills-form" for={%{}} phx-change="set-public-read">
+            <input type="hidden" name="public_read[surface]" value="skills" />
+            <.dm_switch
+              id="public-read-skills"
+              name="public_read[enabled]"
+              label={dgettext("admin", "Skills")}
+              checked={@public_read_skills}
+              helper={dgettext("admin", "Allow anonymous Skill Protocol reads.")}
+            />
+          </.form>
+          <.form id="public-read-plugins-form" for={%{}} phx-change="set-public-read">
+            <input type="hidden" name="public_read[surface]" value="plugins" />
+            <.dm_switch
+              id="public-read-plugins"
+              name="public_read[enabled]"
+              label={dgettext("admin", "Plugins")}
+              checked={@public_read_plugins}
+              helper={dgettext("admin", "Allow anonymous plugin registry reads.")}
+            />
+          </.form>
+          <.form id="public-read-marketplace-form" for={%{}} phx-change="set-public-read">
+            <input type="hidden" name="public_read[surface]" value="marketplace" />
+            <.dm_switch
+              id="public-read-marketplace"
+              name="public_read[enabled]"
+              label={dgettext("admin", "Marketplace")}
+              checked={@public_read_marketplace}
+              helper={dgettext("admin", "Allow anonymous reads of the published marketplace, including its Git repository.")}
+            />
           </.form>
         </div>
       </.dm_card>

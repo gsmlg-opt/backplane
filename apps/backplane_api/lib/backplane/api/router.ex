@@ -49,6 +49,7 @@ defmodule Backplane.Api.Router do
     plug(Backplane.Auth.ResourceAuthPlug,
       resource: :skill_protocol,
       allow_client_bypass: ~w(GET HEAD),
+      public_read: :skills,
       required_scope: {Backplane.Api.SkillProtocolAuthorization, :required_scope, []}
     )
 
@@ -72,13 +73,40 @@ defmodule Backplane.Api.Router do
     plug(Backplane.Api.PluginAuthorization)
   end
 
+  pipeline :plugin_read_auth do
+    plug(Backplane.Auth.ResourceAuthPlug,
+      resource: :mcp,
+      public_read: :plugins,
+      required_scope: {Backplane.Api.PluginAuthorization, :required_scope, []}
+    )
+
+    plug(Backplane.Api.PluginAuthorization)
+  end
+
+  # Git upload-pack is a POST, so marketplace anonymous reads include that method.
+  pipeline :marketplace_auth do
+    plug(Backplane.Auth.ResourceAuthPlug,
+      resource: :mcp,
+      allow_client_bypass: true,
+      public_read: :marketplace,
+      public_read_methods: ~w(GET HEAD POST),
+      required_scope: {Backplane.Api.PluginAuthorization, :required_scope, []}
+    )
+
+    plug(Backplane.Api.PluginAuthorization)
+  end
+
   scope "/plugin-protocol/v1", Backplane.Api do
-    pipe_through([:plugin_api, :plugin_auth])
+    pipe_through([:plugin_api, :plugin_read_auth])
     get("/catalog", PluginController, :catalog)
     get("/resolve", PluginController, :resolve)
     get("/artifacts/:digest", PluginController, :artifact)
     get("/plugins", PluginController, :plugins)
     get("/plugins/:id/releases", PluginController, :releases)
+  end
+
+  scope "/plugin-protocol/v1", Backplane.Api do
+    pipe_through([:plugin_api, :plugin_auth])
     post("/releases", PluginController, :import)
     post("/compose", PluginController, :compose)
     post("/releases/:id/publish", PluginController, :publish)
@@ -93,20 +121,20 @@ defmodule Backplane.Api.Router do
   end
 
   scope "/marketplaces/:repository", Backplane.Api do
-    pipe_through(:plugin_auth)
+    pipe_through(:marketplace_auth)
     get("/info/refs", MarketplaceController, :advertise)
     post("/git-upload-pack", MarketplaceController, :upload)
   end
 
   scope "/marketplaces/:slug", Backplane.Api do
-    pipe_through(:plugin_auth)
+    pipe_through(:marketplace_auth)
     get("/plugin-protocol/v1/catalog", MarketplaceController, :catalog)
     get("/plugin-protocol/v1/resolve", MarketplaceController, :resolve)
     get("/plugin-protocol/v1/artifacts/:digest", MarketplaceController, :artifact)
   end
 
   scope "/marketplaces/:slug/:client", Backplane.Api do
-    pipe_through(:plugin_auth)
+    pipe_through(:marketplace_auth)
     get("/info/refs", MarketplaceController, :legacy_git)
     post("/git-upload-pack", MarketplaceController, :legacy_git)
     get("/plugin-protocol/v1/catalog", MarketplaceController, :catalog)

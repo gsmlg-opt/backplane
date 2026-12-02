@@ -80,6 +80,7 @@ defmodule Backplane.Api.SkillProtocolEvents do
       ResourceAuthPlug.init(
         resource: :skill_protocol,
         allow_client_bypass: ~w(GET HEAD),
+        public_read: :skills,
         required_scope: {Backplane.Api.SkillProtocolAuthorization, :required_scope, []}
       )
 

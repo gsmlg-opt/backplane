@@ -41,7 +41,7 @@
 
 这些索引都只包含该市场当前固定且可用的版本。原先带 `.git` 的地址，以及 Codex、Cursor 的旧地址，都重定向到 `/marketplaces/backplane`。旧客户端配置如按 URL 限定认证请求头，需将凭据作用域更新到新地址。
 
-这些地址沿用 Plugin Protocol 的读取策略。启用鉴权时，使用具备 `plugin::read` 的 bearer。Codex 和 Git 可通过临时环境变量向指定仓库发送凭证。先将完整 Git 仓库 URL 赋给 `MARKETPLACE_URL`，从自己的凭证管理器载入 `BACKPLANE_TOKEN`，再在同一子 shell 中运行添加或升级命令。
+在 **System → Config** 打开 Marketplace 的匿名读取后，这个 Git 地址不需要凭证，正式环境同样生效。Skills 和 Plugins 也各有一个匿名读取开关。写入和插件管理接口仍然需要认证。需要认证时，使用具备 `plugin::read` 的 bearer。Codex 和 Git 可通过临时环境变量向指定仓库发送凭证。先将完整 Git 仓库 URL 赋给 `MARKETPLACE_URL`，从自己的凭证管理器载入 `BACKPLANE_TOKEN`，再在同一子 shell 中运行添加或升级命令。
 
 ```sh
 (

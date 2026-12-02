@@ -112,6 +112,43 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
     assert Enum.all?(events, &(&1.action == "system_setting.update"))
   end
 
+  test "public read switches save skills, plugins, and marketplace independently", %{conn: conn} do
+    keys = ~w(auth.public_read.skills auth.public_read.plugins auth.public_read.marketplace)
+    previous = Map.new(keys, &{&1, Settings.get(&1)})
+
+    on_exit(fn ->
+      Enum.each(previous, fn {key, value} ->
+        :ok = Settings.set(key, value)
+      end)
+    end)
+
+    {:ok, view, _} = live(conn, "/system/config")
+    refute has_element?(view, "#public-read-skills[checked]")
+    refute has_element?(view, "#public-read-plugins[checked]")
+    refute has_element?(view, "#public-read-marketplace[checked]")
+
+    view
+    |> form("#public-read-marketplace-form",
+      public_read: %{surface: "marketplace", enabled: "true"}
+    )
+    |> render_change()
+
+    assert Settings.get("auth.public_read.marketplace") == true
+    refute Settings.get("auth.public_read.skills")
+    refute Settings.get("auth.public_read.plugins")
+    assert has_element?(view, "#public-read-marketplace[checked]")
+    assert render(view) =~ "Public read setting saved."
+
+    view
+    |> form("#public-read-marketplace-form",
+      public_read: %{surface: "marketplace", enabled: "false"}
+    )
+    |> render_change()
+
+    refute Settings.get("auth.public_read.marketplace")
+    refute has_element?(view, "#public-read-marketplace[checked]")
+  end
+
   test "loads a previously disabled setting", %{conn: conn} do
     :ok = Settings.set(@setting, false)
     {:ok, view, _html} = live_isolated(conn, SystemConfigLive)

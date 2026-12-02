@@ -32,6 +32,8 @@ defmodule Backplane.Auth.ResourceAuthPlug do
     %{
       resource: resource,
       allow_client_bypass: Keyword.get(opts, :allow_client_bypass, false),
+      public_read: Keyword.get(opts, :public_read),
+      public_read_methods: Keyword.get(opts, :public_read_methods, ~w(GET HEAD)),
       required_scope: Keyword.get(opts, :required_scope),
       error_format: Keyword.get(opts, :error_format, :default)
     }
@@ -141,9 +143,11 @@ defmodule Backplane.Auth.ResourceAuthPlug do
         enabled -> enabled
       end
 
-    case anonymous_access(resource, allow_bypass) do
+    public_read = public_read_kind(conn, opts)
+
+    case anonymous_access(resource, allow_bypass, public_read) do
       :open ->
-        open_success(conn, resource)
+        open_success(conn, resource, if(public_read_open?(public_read), do: public_read))
 
       :oauth_required ->
         challenge_error = if failure == :missing, do: nil, else: "invalid_token"
@@ -161,10 +165,13 @@ defmodule Backplane.Auth.ResourceAuthPlug do
   end
 
   @doc "Check current anonymous access for request admission and revalidation."
-  @spec anonymous_access(Resources.key(), boolean()) ::
+  @spec anonymous_access(Resources.key(), boolean(), atom() | nil) ::
           :open | :oauth_required | :client_required | :unavailable
-  def anonymous_access(resource, allow_client_bypass \\ false) do
+  def anonymous_access(resource, allow_client_bypass \\ false, public_read \\ nil) do
     cond do
+      public_read_open?(public_read) ->
+        :open
+
       Application.get_env(:backplane_auth, :resource_auth_mode, :required) != :development ->
         :oauth_required
 
@@ -190,8 +197,8 @@ defmodule Backplane.Auth.ResourceAuthPlug do
          do: true
   end
 
-  def stream_allowed?(%{assigns: %{resource_auth: %{kind: :open, resource: resource}}}),
-    do: anonymous_access(resource, true) == :open
+  def stream_allowed?(%{assigns: %{resource_auth: %{kind: :open, resource: resource} = auth}}),
+    do: anonymous_access(resource, true, Map.get(auth, :public_read)) == :open
 
   def stream_allowed?(
         %{assigns: %{resource_auth: %{kind: :client_token, client_id: id, resource: resource}}} =
@@ -240,7 +247,7 @@ defmodule Backplane.Auth.ResourceAuthPlug do
     |> assign_success(resource, auth)
   end
 
-  defp open_success(conn, resource) do
+  defp open_success(conn, resource, public_read) do
     headers = Enum.reject(conn.req_headers, fn {name, _} -> name in @credential_headers end)
 
     assign_success(%{conn | req_headers: headers}, resource, %{
@@ -249,9 +256,23 @@ defmodule Backplane.Auth.ResourceAuthPlug do
       client_id: nil,
       principal_metadata: %{},
       resource: resource,
-      scopes: ["*"]
+      scopes: ["*"],
+      public_read: public_read
     })
   end
+
+  defp public_read_kind(conn, opts) do
+    kind = Map.get(opts, :public_read)
+
+    if kind in [:skills, :plugins, :marketplace] and conn.method in opts.public_read_methods,
+      do: kind,
+      else: nil
+  end
+
+  defp public_read_open?(kind) when kind in [:skills, :plugins, :marketplace],
+    do: Backplane.Auth.PublicRead.enabled?(kind)
+
+  defp public_read_open?(_kind), do: false
 
   defp assign_success(conn, :mcp, auth) do
     conn

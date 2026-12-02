@@ -295,7 +295,8 @@ defmodule Backplane.Admin.ClientsLive do
     assign(socket, loading: false, clients: clients)
   end
 
-  defp grid_timestamp(value), do: value |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
+  defp grid_timestamp(value),
+    do: value |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
 
   defp relative_time(nil), do: dgettext("common", "Never")
 
@@ -363,7 +364,7 @@ defmodule Backplane.Admin.ClientsLive do
               checked={@auth_bypass_enabled}
               autofocus
               helper={
-                dgettext("user", "Allow anonymous requests to the main MCP and LLM APIs and anonymous Skill Protocol reads where OAuth is not required.")
+                dgettext("user", "Allow anonymous requests to the main MCP and LLM APIs, published marketplace reads, and Skill Protocol reads where OAuth is not required.")
               }
             />
           </.form>
@@ -376,12 +377,12 @@ defmodule Backplane.Admin.ClientsLive do
               do:
                 dgettext(
                   "user",
-                  "Anyone who can reach the gateway can use the main MCP and LLM APIs and read skills anonymously where OAuth is not required."
+                  "Anyone who can reach the gateway can use the main MCP and LLM APIs, read the published marketplace, and read skills anonymously where OAuth is not required."
                 ),
               else:
                 dgettext(
                   "user",
-                  "The main MCP and LLM APIs and Skill Protocol reads will require authentication wherever database clients exist."
+                  "The main MCP and LLM APIs, published marketplace reads, and Skill Protocol reads will require authentication wherever database clients exist."
                 )}
           </p>
           <p :if={@auth_bypass_error} class="mt-3 text-sm text-error" role="alert">

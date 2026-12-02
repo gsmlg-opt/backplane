@@ -88,7 +88,22 @@ defmodule Backplane.Settings do
       value: false,
       type: "boolean",
       desc:
-        "Allow anonymous MCP and LLM requests and Skill Protocol reads when OAuth is not required"
+        "Allow anonymous MCP and LLM requests, published marketplace reads, and Skill Protocol reads when OAuth is not required"
+    },
+    "auth.public_read.skills" => %{
+      value: false,
+      type: "boolean",
+      desc: "Allow anonymous Skill Protocol reads"
+    },
+    "auth.public_read.plugins" => %{
+      value: false,
+      type: "boolean",
+      desc: "Allow anonymous plugin registry reads"
+    },
+    "auth.public_read.marketplace" => %{
+      value: false,
+      type: "boolean",
+      desc: "Allow anonymous published marketplace reads"
     },
     # SecretHub credential publication through the local SecretHub Agent
     "secrethub.sync.enabled" => %{

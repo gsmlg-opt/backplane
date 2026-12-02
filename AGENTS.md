@@ -216,7 +216,7 @@ Key admin routes (see `apps/backplane_admin/lib/backplane/admin/router.ex`):
 - **Clients** (`/system/clients`) — MCP client token and scope management
 - **Endpoints** (`/system/endpoints`) — Named endpoint CRUD: MCP prefixes, models, and optional client restriction
 - **Dashboard → Usage** — Plan Usage (`/dashboard/usage/plans`) and API Usage (`/dashboard/usage/api`) display provider figures and support refresh
-- **System → Config** (`/system/config`) — Persistent global API information fetching switch
+- **System → Config** (`/system/config`) — Persistent global API information fetching switch. Public read switches independently allow anonymous reads of Skill Protocol, the plugin registry, and the published marketplace; writes stay authenticated.
 - **System → Monitor** — Plan Usage (`/system/monitor/plans`) and API Usage (`/system/monitor/api-usage`); API Usage supports add/edit/pause/delete with `/system/monitor/api-usage/new` and `/system/monitor/api-usage/:id/edit` patch routes
 - **Auth** (`/auth/overview`) — OAuth providers/clients, RBAC, and authentication audit
 - **Skills** (`/skills`) — Browse, sources, drafts, metadata, and uploads

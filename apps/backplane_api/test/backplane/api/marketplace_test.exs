@@ -1,8 +1,9 @@
 defmodule Backplane.Api.MarketplaceTest do
   use Backplane.Api.ConnCase, async: false
-  alias Backplane.{Clients, Plugins}
+  alias Backplane.{Clients, Plugins, Repo}
   alias Backplane.Plugins.Marketplaces
   alias Backplane.PluginProtocol.{Archive, Manifest}
+  alias Backplane.Settings.Setting
 
   defp candidate(name, contents, attrs \\ %{}) do
     files = %{
@@ -312,6 +313,47 @@ defmodule Backplane.Api.MarketplaceTest do
       assert conn |> get(url) |> response(401)
       assert other |> get(url) |> response(403)
       assert reader |> get(url) |> response(200)
+
+      canonical = "/marketplaces/team/plugin-protocol/v1/" <> path
+      assert conn |> get(canonical) |> response(401)
+      assert other |> get(canonical) |> response(403)
+      assert reader |> get(canonical) |> response(200)
     end
+  end
+
+  test "published marketplace reads follow client authentication bypass", %{conn: conn} do
+    {:ok, _, _} = Clients.issue_client(%{name: "market-reader", scopes: ["plugin::read"]})
+    refs = "/marketplaces/backplane/info/refs?service=git-upload-pack"
+    assert conn |> get(refs) |> response(401)
+    assert conn |> get("/plugin-protocol/v1/catalog") |> response(401)
+
+    set_client_auth_bypass(true)
+
+    adv = conn |> get(refs)
+    assert <<"001e# service=git-upload-pack\n0000", _::binary>> = response(adv, 200)
+    [_, head] = Regex.run(~r/([0-9a-f]{40}) HEAD/, adv.resp_body)
+    request = "0032want " <> head <> "\n00000009done\n"
+
+    assert <<"0008NAK\nPACK", _::binary>> =
+             conn
+             |> put_req_header("authorization", "Bearer placeholder")
+             |> put_req_header("content-type", "application/x-git-upload-pack-request")
+             |> post("/marketplaces/backplane/git-upload-pack", request)
+             |> response(200)
+
+    assert conn |> get("/marketplaces/backplane/plugin-protocol/v1/catalog") |> json_response(200)
+    assert conn |> get("/plugin-protocol/v1/catalog") |> response(401)
+  end
+
+  defp set_client_auth_bypass(enabled) do
+    Repo.insert!(
+      %Setting{
+        key: Clients.auth_bypass_key(),
+        value: %{"v" => enabled},
+        value_type: "boolean"
+      },
+      on_conflict: {:replace, [:value]},
+      conflict_target: :key
+    )
   end
 end
