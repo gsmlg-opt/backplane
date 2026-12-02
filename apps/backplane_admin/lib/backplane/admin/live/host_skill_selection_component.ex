@@ -315,7 +315,7 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
               {dgettext("admin", "Showing the last reported inventory.")}
             </p>
             <div class="overflow-x-auto" role="region" aria-label={dgettext("admin", "Available skills")} tabindex="0">
-              <.admin_data_grid id="host-skill-catalog" data={@skills} class="w-full" compact hover pagination={false} keyword_field="query" filter_event="filter" filter_target={@myself} filter_values={%{"query" => @query}}>
+              <.admin_data_grid id="host-skill-catalog" data={@skills} class="w-full" compact hover server_page keyword_field="query" filter_event="filter" filter_target={@myself} filter_values={%{"query" => @query}}>
                 <:col :if={@selection["mode"] == "selected"} :let={skill} label={dgettext("admin", "Deploy")} class="w-px">
                   <input
                     type="checkbox"

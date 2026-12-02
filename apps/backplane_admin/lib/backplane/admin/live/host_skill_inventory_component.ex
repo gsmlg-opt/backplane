@@ -377,7 +377,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
       <.control_feedback :if={@control_result} result={@control_result} />
 
       <div class="overflow-x-auto" role="region" aria-labelledby="host-skill-inventory-heading" tabindex="0">
-        <.admin_data_grid id="host-installed-skills" data={@rows} class="w-full" aria-labelledby="host-skill-inventory-heading" compact hover pagination={false} keyword_field="query" filter_event="filter" filter_target={@myself}
+        <.admin_data_grid id="host-installed-skills" data={@rows} class="w-full" aria-labelledby="host-skill-inventory-heading" compact hover server_page keyword_field="query" filter_event="filter" filter_target={@myself}
           filter_values={%{"query" => @query, "status" => if(@status != "all", do: @status)}}>
           <:col :let={skill} label={dgettext("admin", "Select")} header={selection_header(assigns)} class="w-px">
             <input id={checkbox_id(skill)} type="checkbox" class="checkbox checkbox-sm"

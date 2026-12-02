@@ -143,6 +143,11 @@ defmodule Backplane.Admin.SkillBrowseLive do
     {:noreply, push_patch(socket, to: browse_path(assigns))}
   end
 
+  def handle_event(event, _params, %{assigns: %{bulk_action: action}} = socket)
+      when event in ["toggle-select", "toggle-select-all", "clear-selection"] and
+             not is_nil(action),
+      do: {:noreply, socket}
+
   def handle_event("toggle-select", %{"id" => id}, socket) do
     selected = socket.assigns.selected
 
@@ -159,13 +164,18 @@ defmodule Backplane.Admin.SkillBrowseLive do
   end
 
   def handle_event("toggle-select-all", _params, socket) do
-    all_ids = selectable_ids(socket.assigns.skills)
+    page_ids = selectable_ids(socket.assigns.skills)
 
     selected =
-      if MapSet.equal?(socket.assigns.selected, all_ids) do
-        MapSet.new()
-      else
-        all_ids
+      cond do
+        MapSet.size(page_ids) == 0 ->
+          socket.assigns.selected
+
+        MapSet.subset?(page_ids, socket.assigns.selected) ->
+          MapSet.difference(socket.assigns.selected, page_ids)
+
+        true ->
+          MapSet.union(socket.assigns.selected, page_ids)
       end
 
     {:noreply, assign(socket, selected: selected)}
@@ -543,9 +553,13 @@ defmodule Backplane.Admin.SkillBrowseLive do
     %{q: assigns.q, rules: rules ++ assigns.size_filter, sorting: assigns.sorting}
   end
 
-  defp all_selected?(skills, selected) do
-    ids = selectable_ids(skills)
-    MapSet.size(ids) > 0 and MapSet.equal?(ids, selected)
+  defp page_selection_state(page_ids, selected) do
+    cond do
+      MapSet.size(page_ids) == 0 -> "false"
+      MapSet.disjoint?(page_ids, selected) -> "false"
+      MapSet.subset?(page_ids, selected) -> "true"
+      true -> "mixed"
+    end
   end
 
   defp selectable_ids(skills),
@@ -591,7 +605,13 @@ defmodule Backplane.Admin.SkillBrowseLive do
   def render(%{live_action: :show} = assigns), do: render_detail(assigns)
 
   def render(assigns) do
-    assigns = assign(assigns, :selectable?, MapSet.size(selectable_ids(assigns.skills)) > 0)
+    page_ids = selectable_ids(assigns.skills)
+
+    assigns =
+      assign(assigns,
+        selectable?: MapSet.size(page_ids) > 0,
+        selection_state: page_selection_state(page_ids, assigns.selected)
+      )
 
     ~H"""
     <div class="grid min-h-0 flex-1 grid-rows-[auto_minmax(4rem,1fr)_auto]">
@@ -659,7 +679,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
               type="button"
               size="xs"
               shape="circle"
-              disabled={MapSet.size(@selected) == 0}
+              disabled={MapSet.size(@selected) == 0 or @bulk_action != nil}
               variant="ghost"
               id="clear-skill-selection"
               aria-label={dgettext("admin", "Clear skill selection")}
@@ -701,11 +721,16 @@ defmodule Backplane.Admin.SkillBrowseLive do
               <tr role="row">
                 <th :if={@selectable?} role="columnheader" scope="col" class="w-px">
                   <input
+                    id="skill-browse-select-all"
                     type="checkbox"
-                    checked={all_selected?(@skills, @selected)}
+                    checked={@selection_state == "true"}
+                    aria-checked={@selection_state}
+                    aria-label={dgettext("admin", "Select all skills on this page")}
+                    disabled={@bulk_action != nil}
+                    phx-hook="SkillConfigSelection"
                     phx-click="toggle-select-all"
                     class="checkbox checkbox-sm"
-                    title={dgettext("admin", "Select all")}
+                    title={dgettext("admin", "Select all skills on this page")}
                   />
                 </th>
                 <th role="columnheader" scope="col">{dgettext("common", "Name")}</th>
@@ -725,6 +750,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
                     :if={skill.source_kind != "github"}
                     type="checkbox"
                     checked={MapSet.member?(@selected, skill.id)}
+                    disabled={@bulk_action != nil}
                     phx-click="toggle-select"
                     phx-value-id={skill.id}
                     class="checkbox checkbox-sm"

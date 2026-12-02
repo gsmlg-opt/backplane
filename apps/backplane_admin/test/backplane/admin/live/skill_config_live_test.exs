@@ -167,4 +167,47 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
     view |> form("#skill-search-categories-form", categories: "") |> render_submit()
     assert SearchCategories.list() == []
   end
+
+  test "uses server_page filtering across pages without local column filters", %{conn: conn} do
+    now = DateTime.utc_now()
+
+    entries =
+      for index <- 1..25 do
+        slug = "cfg-" <> String.pad_leading(Integer.to_string(index), 2, "0")
+
+        %{
+          id: "skill/#{slug}",
+          slug: slug,
+          name: slug,
+          content: "Body",
+          inserted_at: now,
+          updated_at: now
+        }
+      end
+
+    Repo.insert_all(Skill, entries)
+
+    {:ok, view, _html} = live(conn, "/skills/config")
+    assert_server_page_grid!(view, "#skill-config-table-grid", "q")
+
+    assert has_element?(view, "#skill-config-pagination-range", "1–20/25")
+    refute has_element?(view, "#skill-config-table tbody", "cfg-25")
+
+    render_hook(view, "filter", %{"q" => "cfg-25"})
+    assert has_element?(view, "#skill-config-pagination-range", "1–1/1")
+    assert has_element?(view, "#skill-config-table tbody", "cfg-25")
+    refute has_element?(view, "#skill-config-table tbody", "cfg-01")
+
+    view |> element("#skill-config-select-page") |> render_click()
+    assert has_element?(view, "#skill-config-pagination-selected", "1 selected")
+    view |> element("#set-selected-skill-always-return") |> render_click()
+    view |> element("#save-skill-config") |> render_click()
+
+    assert {:ok, %{always_return: true}} = Backplane.Skills.get("skill/cfg-25")
+
+    for index <- 1..24 do
+      slug = "cfg-" <> String.pad_leading(Integer.to_string(index), 2, "0")
+      assert {:ok, %{always_return: false}} = Backplane.Skills.get("skill/#{slug}")
+    end
+  end
 end

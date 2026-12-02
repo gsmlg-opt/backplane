@@ -498,6 +498,119 @@ defmodule Backplane.Admin.SkillLiveTest do
       assert has_element?(view, "#skill-markdown h2", "Legacy body")
       refute has_element?(view, "#skill-detail [phx-click=view-skill-file]")
     end
+
+    test "header select-all toggles only current-page eligible skills and preserves off-page selections",
+         %{conn: conn} do
+      now = DateTime.utc_now()
+
+      entries =
+        for index <- 1..25 do
+          slug = "sel-" <> String.pad_leading(Integer.to_string(index), 2, "0")
+          source_kind = if index >= 23, do: "github", else: "database"
+
+          %{
+            id: "#{source_kind}/#{slug}",
+            slug: slug,
+            name: slug,
+            content: "Body",
+            source_kind: source_kind,
+            inserted_at: now,
+            updated_at: now
+          }
+        end
+
+      Repo.insert_all(Skill, entries)
+
+      {:ok, view, _html} = live(conn, "/skills/browse?q=sel-")
+      header = "#skill-browse-select-all"
+      selected_label = "#skill-browse-pagination-selected"
+      row_box = fn id -> ~s(input[phx-click="toggle-select"][phx-value-id="#{id}"]) end
+
+      view |> element(row_box.("database/sel-01")) |> render_click()
+      assert has_element?(view, selected_label, "1 selected")
+      assert has_element?(view, header <> "[aria-checked=mixed]:not([checked])")
+
+      view |> element(~s(#skill-browse-pagination [aria-label="Page 2"])) |> render_click()
+      assert has_element?(view, selected_label, "1 selected")
+      assert has_element?(view, header <> "[aria-checked=false]:not([checked])")
+
+      for index <- 23..25 do
+        slug = "sel-" <> Integer.to_string(index)
+        refute has_element?(view, row_box.("github/#{slug}"))
+      end
+
+      view |> element(header) |> render_click()
+      assert has_element?(view, selected_label, "3 selected")
+      assert has_element?(view, header <> "[aria-checked=true][checked]")
+      assert has_element?(view, row_box.("database/sel-21") <> "[checked]")
+      assert has_element?(view, row_box.("database/sel-22") <> "[checked]")
+
+      view |> element(header) |> render_click()
+      assert has_element?(view, selected_label, "1 selected")
+      assert has_element?(view, header <> "[aria-checked=false]:not([checked])")
+      refute has_element?(view, row_box.("database/sel-21") <> "[checked]")
+      refute has_element?(view, row_box.("database/sel-22") <> "[checked]")
+
+      view |> element(row_box.("database/sel-21")) |> render_click()
+      assert has_element?(view, selected_label, "2 selected")
+      assert has_element?(view, header <> "[aria-checked=mixed]:not([checked])")
+
+      view |> element(row_box.("database/sel-22")) |> render_click()
+      assert has_element?(view, selected_label, "3 selected")
+      assert has_element?(view, header <> "[aria-checked=true][checked]")
+
+      view |> element(header) |> render_click()
+      assert has_element?(view, selected_label, "1 selected")
+      assert has_element?(view, header <> "[aria-checked=false]:not([checked])")
+
+      render_hook(view, "filter", %{"q" => "nonexistent-skill-xyz"})
+      assert has_element?(view, "#skill-browse-pagination-range", "0–0/0")
+      assert has_element?(view, selected_label, "1 selected")
+      refute has_element?(view, header)
+      render_click(view, "toggle-select-all", %{})
+      assert has_element?(view, selected_label, "1 selected")
+
+      render_hook(view, "filter", %{"q" => "sel-", "source_kind" => "github"})
+      assert has_element?(view, "#skills-browse-table tbody", "sel-23")
+      assert has_element?(view, selected_label, "1 selected")
+      refute has_element?(view, header)
+      render_click(view, "toggle-select-all", %{})
+      assert has_element?(view, selected_label, "1 selected")
+
+      render_hook(view, "filter", %{"q" => "sel-"})
+      view |> element(~s(#skill-browse-pagination [aria-label="Page 2"])) |> render_click()
+      view |> element(header) |> render_click()
+      assert has_element?(view, selected_label, "3 selected")
+
+      view |> element("#clear-skill-selection") |> render_click()
+      assert has_element?(view, selected_label, "0 selected")
+      assert has_element?(view, header <> "[aria-checked=false]:not([checked])")
+
+      view |> element(~s(#skill-browse-pagination [aria-label="Page 1"])) |> render_click()
+      view |> element(row_box.("database/sel-01")) |> render_click()
+      view |> element(~s(#skill-browse-pagination [aria-label="Page 2"])) |> render_click()
+      view |> element(header) |> render_click()
+      assert has_element?(view, selected_label, "3 selected")
+
+      view |> element("#set-selected-skill-category") |> render_click()
+      assert has_element?(view, header <> "[disabled]")
+      assert has_element?(view, row_box.("database/sel-21") <> "[disabled]")
+      assert has_element?(view, "#clear-skill-selection[disabled]")
+      render_click(view, "toggle-select", %{"id" => "database/sel-21"})
+      render_click(view, "toggle-select-all", %{})
+      render_click(view, "clear-selection", %{})
+      assert has_element?(view, selected_label, "3 selected")
+
+      view |> form("#skill-browse-bulk-form", %{"category" => "CrossPage"}) |> render_submit()
+      assert has_element?(view, selected_label, "0 selected")
+
+      for id <- ["database/sel-01", "database/sel-21", "database/sel-22"] do
+        assert {:ok, %{category: "CrossPage"}} = Skills.get(id)
+      end
+
+      assert {:ok, %{category: nil}} = Skills.get("database/sel-02")
+      assert {:ok, %{category: nil}} = Skills.get("github/sel-23")
+    end
   end
 
   test "configuration saves only changed rows, including selections hidden by a filter", %{

@@ -1365,4 +1365,110 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     refute Hosts.get_auth_token(auth_token.id)
     assert :error = Hosts.verify_token(token)
   end
+
+  test "deployment catalog uses server_page filtering across pages without implicit column filters",
+       %{conn: conn} do
+    {:ok, host} = Hosts.create_agent(%{name: "server-page-deployment-catalog"})
+
+    for index <- 1..25 do
+      suffix = index |> Integer.to_string() |> String.pad_leading(2, "0")
+      insert_catalog_skill("deploy-#{suffix}")
+    end
+
+    {:ok, view, _html} = live(conn, "/system/host-agents/#{host.id}/skills")
+    view |> element("#configure-host-skills") |> render_click()
+
+    grid = "#host-skill-catalog-grid"
+    assert_server_page_grid!(view, grid, "query")
+
+    assert has_element?(view, "#host-skill-pagination-range", "1–20/25")
+    refute has_element?(view, "#host-skill-catalog tbody", "deploy-25")
+
+    view |> element(grid) |> render_hook("filter", %{query: "deploy-25"})
+    assert has_element?(view, "#host-skill-pagination-range", "1–1/1")
+    assert has_element?(view, "#host-skill-catalog tbody", "deploy-25")
+    refute has_element?(view, "#host-skill-catalog tbody", "deploy-01")
+  end
+
+  test "installed skills use server_page filtering and select only visible filtered rows", %{
+    conn: conn
+  } do
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{name: "server-page-inventory-host"})
+    :ok = AgentManage.register_connection(host, token, self(), %{skill_actions_supported: true})
+
+    local =
+      for index <- 1..24 do
+        suffix = index |> Integer.to_string() |> String.pad_leading(2, "0")
+        %{"name" => "inv-#{suffix}", "managed" => false}
+      end
+
+    inventory = %{
+      "directories" => [
+        %{"path" => "/first", "status" => "available", "skills" => local},
+        %{
+          "path" => "/second",
+          "status" => "available",
+          "skills" => [%{"name" => "inv-25", "managed" => true}]
+        }
+      ],
+      "truncated" => false
+    }
+
+    :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
+    {:ok, view, _html} = live(conn, "/system/host-agents/#{host.id}/skills")
+
+    grid = "#host-installed-skills-grid"
+    assert_server_page_grid!(view, grid, "query", ["status"])
+
+    assert has_element?(view, "#host-skill-inventory-pages-range", "1–20/25")
+    refute has_element?(view, "#host-installed-skills tbody", "inv-25")
+
+    view |> element("#host-skill-inventory-pages button.pagination-next") |> render_click()
+    assert has_element?(view, "#host-installed-skills tbody", "inv-25")
+
+    view |> element(grid) |> render_hook("filter", %{query: "inv-25"})
+    assert has_element?(view, "#host-skill-inventory-pages-range", "1–1/1")
+    assert has_element?(view, "#host-skill-inventory-pages [aria-current=page]", "1")
+    assert has_element?(view, "#host-installed-skills tbody", "inv-25")
+    refute has_element?(view, "#host-installed-skills tbody", "inv-01")
+
+    view |> element(grid) |> render_hook("filter", %{query: ""})
+    assert has_element?(view, "#host-skill-inventory-pages-range", "1–20/25")
+    view |> element("#host-skill-inventory-pages button.pagination-next") |> render_click()
+    assert has_element?(view, "#host-installed-skills tbody", "inv-25")
+
+    view |> element(grid) |> render_hook("filter", %{query: "", status: "synced"})
+    assert has_element?(view, "#host-skill-inventory-pages-range", "1–1/1")
+    assert has_element?(view, "#host-skill-inventory-pages [aria-current=page]", "1")
+    assert has_element?(view, "#host-installed-skills tbody", "inv-25")
+    refute has_element?(view, "#host-installed-skills tbody", "inv-01")
+
+    view |> element("#host-skill-select-page") |> render_click()
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "1 selected")
+
+    view |> element("#host-skill-delete-selected") |> render_click()
+    assert has_element?(view, "#host-skill-delete-modal", "/second/inv-25")
+    refute has_element?(view, "#host-skill-delete-modal", "/first/inv-01")
+
+    view |> element("#confirm-host-skill-delete") |> render_click()
+
+    assert_receive {:agent_push, "skill_action_request",
+                    %{
+                      "operation" => "delete",
+                      "path" => "/second",
+                      "name" => "inv-25",
+                      "call_id" => call_id
+                    }},
+                   1_000
+
+    :ok =
+      AgentManage.complete_skill_action(host.id, call_id, %{
+        "ok" => true,
+        "result" => %{"removed" => [%{"path" => "/second", "name" => "inv-25"}]}
+      })
+
+    render_async(view)
+    refute_received {:agent_push, "skill_action_request", _}
+    assert has_element?(view, "#host-skill-action-result", "Deleted 1.")
+  end
 end

@@ -333,7 +333,7 @@ defmodule Backplane.Admin.SkillConfigLive do
           else: dgettext("admin", "Loading tags: %{tags}", tags: Enum.join(@loading_tags, ", "))}
       </p>
       <div class="overflow-x-auto" role="region" aria-label={dgettext("admin", "Skill configuration table")} tabindex="0">
-        <.admin_data_grid id="skill-config-table" data={@skills} class="w-full" compact hover pagination={false} keyword_field="q" filter_event="filter" filter_values={%{"q" => @q}}>
+        <.admin_data_grid id="skill-config-table" data={@skills} class="w-full" compact hover server_page keyword_field="q" filter_event="filter" filter_values={%{"q" => @q}}>
           <:col :if={is_nil(@loading_tags)} :let={skill} label={dgettext("admin", "Select")} header={selection_header(assigns)} class="w-px">
             <input
               type="checkbox"
