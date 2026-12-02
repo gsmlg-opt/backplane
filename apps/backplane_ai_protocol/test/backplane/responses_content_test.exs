@@ -90,6 +90,53 @@ defmodule Backplane.AiProtocol.ResponsesContentTest do
              Codec.decode_response(:openai_responses, 200, [], document)
   end
 
+  test "rejects non-object token details with a structured error" do
+    for {key, value} <- [
+          {"input_tokens_details", 7},
+          {"output_tokens_details", "bad"},
+          {"input_tokens_details", []}
+        ] do
+      json = response() |> put_in(["usage", key], value) |> Formata.JSON.encode!()
+
+      assert {:error, %Error{kind: :invalid_request, message: message}} =
+               Codec.decode_response(:openai_responses, 200, [], json)
+
+      assert message == "Responses usage #{key} must be an object"
+    end
+  end
+
+  test "preserves optional token details and usage completeness" do
+    document = put_in(response(), ["usage", "input_tokens_details"], %{"cached_tokens" => 0})
+
+    assert {:ok,
+            %{
+              usage: %{
+                input_tokens: 1,
+                output_tokens: 3,
+                native_total: 4,
+                cache_read_tokens: 0,
+                reasoning_tokens: 2,
+                status: :complete
+              }
+            }} = Codec.decode_response(:openai_responses, 200, [], document)
+
+    document = %{document | "usage" => %{"input_tokens" => 1, "output_tokens_details" => nil}}
+
+    assert {:ok,
+            %{
+              usage: %{
+                input_tokens: 1,
+                cache_read_tokens: nil,
+                reasoning_tokens: nil,
+                status: :partial
+              }
+            }} =
+             Codec.decode_response(:openai_responses, 200, [], document)
+
+    assert {:ok, %{usage: nil}} =
+             Codec.decode_response(:openai_responses, 200, [], Map.delete(document, "usage"))
+  end
+
   defp user_image_request(image) do
     {:ok, request} =
       Request.new(%{

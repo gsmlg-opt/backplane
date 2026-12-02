@@ -6,23 +6,35 @@ defmodule Backplane.LLM.Titles do
   alias Backplane.LLM.Titles.{Config, Executor, Observation, Policy}
   alias Backplane.Observability.Context
 
+  @doc "Generates a title for a caller that only needs the result."
   def generate(conn, params) do
+    # Only the HTTP entry point can return bytes buffered by a socket probe.
+    {result, _conn} = generate(conn, params, Observation.safe_conn(conn))
+    result
+  end
+
+  @doc "Generates a title and returns the connection updated by downstream polling."
+  def generate_with_conn(conn, params), do: generate(conn, params, conn)
+
+  defp generate(conn, params, downstream) do
     access = access(conn)
 
     case Config.get() do
       {:ok, config} ->
-        generate_configured(conn, params, config, access)
+        generate_configured(conn, params, config, access, downstream)
 
       {:error, _} ->
         error = Policy.error(503, "unconfigured", "The title service is unconfigured")
-        reject_with_access(access, conn, error, metadata(conn, generation_id(params), nil))
+
+        {reject_with_access(access, conn, error, metadata(conn, generation_id(params), nil)),
+         conn}
     end
   end
 
   def reject(conn, error),
     do: reject_with_access(access(conn), conn, error, metadata(conn, nil, nil))
 
-  defp generate_configured(conn, params, config, access) do
+  defp generate_configured(conn, params, config, access, downstream) do
     access = %{
       AccessEvent.put_requested_model(access, config.model)
       | api_surface: to_string(config.protocol)
@@ -33,9 +45,9 @@ defmodule Backplane.LLM.Titles do
     with :ok <- enabled(config),
          {:ok, request} <- Policy.validate_request(params, config),
          :ok <- authorize_model(conn, config) do
-      Executor.run(access, safe_conn(conn), config, request, metadata)
+      Executor.run(access, downstream, config, request, metadata)
     else
-      {:error, error} -> reject_with_access(access, conn, error, metadata)
+      {:error, error} -> {reject_with_access(access, conn, error, metadata), conn}
     end
   end
 
@@ -56,7 +68,14 @@ defmodule Backplane.LLM.Titles do
 
   defp reject_with_access(access, conn, error, metadata) do
     result = {:error, error}
-    Observation.finalize(access, safe_conn(conn), result, Observation.usage(nil, %{}, metadata))
+
+    Observation.finalize(
+      access,
+      Observation.safe_conn(conn),
+      result,
+      Observation.usage(nil, %{}, metadata)
+    )
+
     result
   end
 
@@ -75,15 +94,6 @@ defmodule Backplane.LLM.Titles do
       | attempt_count: 0,
         request_bytes: nil,
         path: conn.private[:backplane_title_path] || conn.request_path
-    }
-  end
-
-  defp safe_conn(conn) do
-    %Plug.Conn{
-      method: conn.method,
-      request_path: conn.request_path,
-      remote_ip: conn.remote_ip,
-      status: nil
     }
   end
 

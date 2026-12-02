@@ -396,7 +396,29 @@ defmodule Backplane.LLM.UsageAccumulator do
 
   defp merge_json_body_usage(base, state) do
     body = state.body_chunks |> Enum.reverse() |> IO.iodata_to_binary()
+    usage = json_body_usage(body)
 
+    Map.merge(base, %{
+      input_tokens: usage.input_tokens,
+      output_tokens: usage.output_tokens,
+      cached_tokens: usage.cached_tokens,
+      reasoning_tokens: usage.reasoning_tokens,
+      finish_reason: usage.finish_reason,
+      provider_request_id: usage.provider_request_id,
+      observation_status: if(state.body_truncated, do: :incomplete, else: :complete),
+      partial: state.body_truncated,
+      usage_complete:
+        not state.body_truncated and complete_counters?(usage.input_tokens, usage.output_tokens),
+      metadata:
+        if(state.body_truncated,
+          do: %{observation: %{body_truncated: true, bytes_seen: state.body_bytes}},
+          else: %{}
+        )
+    })
+  end
+
+  @doc false
+  def json_body_usage(body) do
     decoded =
       case Formata.JSON.decode(body) do
         {:ok, data} when is_map(data) -> data
@@ -405,31 +427,23 @@ defmodule Backplane.LLM.UsageAccumulator do
 
     usage = if is_map(decoded["usage"]), do: decoded["usage"], else: %{}
 
-    input = usage["input_tokens"] || usage["prompt_tokens"]
-    output = usage["output_tokens"] || usage["completion_tokens"]
-
     %{
-      base
-      | input_tokens: input,
-        output_tokens: output,
-        cached_tokens:
-          get_in(usage, ["prompt_tokens_details", "cached_tokens"]) ||
-            usage["cache_read_input_tokens"],
-        reasoning_tokens:
-          get_in(usage, ["completion_tokens_details", "reasoning_tokens"]) ||
-            usage["reasoning_tokens"],
-        finish_reason: json_finish_reason(decoded),
-        provider_request_id: decoded["id"],
-        observation_status: if(state.body_truncated, do: :incomplete, else: :complete),
-        partial: state.body_truncated,
-        usage_complete: not state.body_truncated and complete_counters?(input, output),
-        metadata:
-          if(state.body_truncated,
-            do: %{observation: %{body_truncated: true, bytes_seen: state.body_bytes}},
-            else: %{}
-          )
+      input_tokens: usage["input_tokens"] || usage["prompt_tokens"],
+      output_tokens: usage["output_tokens"] || usage["completion_tokens"],
+      native_total: usage["total_tokens"],
+      cached_tokens:
+        detail_counter(usage["prompt_tokens_details"], "cached_tokens") ||
+          usage["cache_read_input_tokens"],
+      reasoning_tokens:
+        detail_counter(usage["completion_tokens_details"], "reasoning_tokens") ||
+          usage["reasoning_tokens"],
+      finish_reason: json_finish_reason(decoded),
+      provider_request_id: decoded["id"]
     }
   end
+
+  defp detail_counter(details, key) when is_map(details), do: Map.get(details, key)
+  defp detail_counter(_, _), do: nil
 
   defp json_finish_reason(%{"choices" => [%{"finish_reason" => reason} | _]}), do: reason
   defp json_finish_reason(%{"stop_reason" => reason}), do: reason

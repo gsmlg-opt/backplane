@@ -46,9 +46,10 @@ defmodule Backplane.Api.TitlePlug do
          {:ok, body, conn} <- read_body(conn, length: @body_limit, read_length: @body_limit),
          true <- byte_size(body) <= @body_limit,
          {:ok, params} <- Formata.JSON.decode(body) do
-      case Titles.generate(conn, params) do
-        {:ok, result} -> reply(conn, 200, result)
-        {:error, error} -> error_reply(conn, error)
+      case Titles.generate_with_conn(conn, params) do
+        {_, %{halted: true} = conn} -> conn
+        {{:ok, result}, conn} -> reply(conn, 200, result)
+        {{:error, error}, conn} -> error_reply(conn, error)
       end
     else
       :unsupported -> reject(conn, 415, "unsupported_media_type", "Use application/json")

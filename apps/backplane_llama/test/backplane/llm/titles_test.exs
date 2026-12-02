@@ -251,6 +251,84 @@ defmodule Backplane.LLM.TitlesTest do
     refute inspect(log) =~ "private-title-sentinel"
   end
 
+  for {protocol, details_field, malformed_value} <- [
+        {:openai_responses, :input_tokens_details, 7},
+        {:openai_responses, :output_tokens_details, "invalid details"},
+        {:openai_chat_completions, :prompt_tokens_details, 7}
+      ] do
+    @malformed_protocol protocol
+    @details_field details_field
+    @malformed_value malformed_value
+
+    test "#{protocol} rejects malformed #{details_field} in isolation without disclosing payloads" do
+      prompt = "private-prompt-sentinel"
+      input = "private-input-sentinel"
+      output = "private-response-sentinel"
+      configure(@malformed_protocol, "https://titles.example/v1", %{prompt: prompt})
+
+      owner = self()
+      valid = native_response(@malformed_protocol, "Concurrent title")
+      malformed = native_response(@malformed_protocol, output)
+      malformed = update_in(malformed.usage, &Map.put(&1, @details_field, @malformed_value))
+
+      HTTP.Test.expect(__MODULE__, fn _ ->
+        HTTP.Test.stream([{:gate, owner, :concurrent_title}, Formata.JSON.encode!(valid)])
+      end)
+
+      HTTP.Test.expect(__MODULE__, fn request ->
+        assert request.body =~ prompt
+        assert request.body =~ input
+        HTTP.Test.json(malformed)
+      end)
+
+      Application.put_env(:backplane_llama, :titles_http_options,
+        adapter: {HTTP.Test, __MODULE__}
+      )
+
+      caller_conn = connection()
+      [request_id] = get_resp_header(caller_conn, "x-request-id")
+      executor = Process.whereis(Titles.Executor)
+      previous_level = Logger.level()
+      on_exit(fn -> Logger.configure(level: previous_level) end)
+      Logger.configure(level: :debug)
+
+      logs =
+        ExUnit.CaptureLog.capture_log(fn ->
+          concurrent = Task.async(fn -> Titles.generate(connection(), request()) end)
+          assert_receive {:http_test_gate, :concurrent_title, producer, gate}, 1_000
+
+          assert {:error, %{status: 502, code: "upstream_failed"} = error} =
+                   Titles.generate(caller_conn, request(input))
+
+          assert Process.whereis(Titles.Executor) == executor
+
+          send(producer, {:http_test_release, gate})
+
+          assert {:ok, %{title: "Concurrent title", request_id: concurrent_id}} =
+                   Task.await(concurrent)
+
+          flush_logs!()
+          assert Repo.aggregate(ProxyRequest, :count) == 2
+
+          failed_log = log_for_request(request_id)
+
+          assert %{input_tokens: 11, output_tokens: 4, total_tokens: 15, attempt_count: 1} =
+                   failed_log
+
+          assert %{outcome: "success"} = log_for_request(concurrent_id)
+          assert failed_log.raw_request == nil
+          assert failed_log.raw_response == nil
+
+          for sentinel <- [prompt, input, output] do
+            refute inspect(error) =~ sentinel
+            refute inspect(failed_log) =~ sentinel
+          end
+        end)
+
+      for sentinel <- [prompt, input, output, "title-secret"], do: refute(logs =~ sentinel)
+    end
+  end
+
   test "configuration and authorization failures never dispatch upstream" do
     mock(fn _ -> flunk("unexpected provider request") end)
     connection = connection()
@@ -363,6 +441,23 @@ defmodule Backplane.LLM.TitlesTest do
     assert_receive {:http_test_gate, :held, producer, gate}, 1_000
     send(producer, {:http_test_release, gate})
     assert {:ok, _} = Task.await(second)
+  end
+
+  test "waiting for admission cannot extend the caller's absolute deadline" do
+    configure(:openai_responses, "https://titles.example/v1", %{timeout_ms: 1_000})
+    mock(fn _ -> flunk("expired admission dispatched a provider request") end)
+    :sys.suspend(Titles.Executor)
+
+    try do
+      task = Task.async(fn -> Titles.generate(connection(), request()) end)
+      assert {:error, %{status: 504, code: "deadline_exceeded"}} = Task.await(task, 2_000)
+    after
+      :sys.resume(Titles.Executor)
+    end
+
+    assert :sys.get_state(Titles.Executor) == %{}
+    flush_logs!()
+    assert [%{attempt_count: 0, error_code: "deadline_exceeded"}] = Repo.all(ProxyRequest)
   end
 
   test "deadline aborts HTTP stream and releases admission without retry" do

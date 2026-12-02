@@ -10,17 +10,92 @@ defmodule Backplane.LLM.Titles.Executor do
   alias Backplane.LLM.{AccessEvent, CredentialPlug, RateLimiter}
   alias Backplane.LLM.Titles.{Config, Observation, Policy}
 
+  @poll_interval 50
+
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   def run(access, conn, config, request, metadata) do
     deadline = access.started_at_mono + config.timeout_ms
+    ref = make_ref()
+    callers = [self() | Process.get(:"$callers", [])]
 
-    GenServer.call(
-      __MODULE__,
-      {:run, access, conn, config, request, metadata, deadline, Process.get(:"$callers", [])},
-      :infinity
-    )
+    context = %{
+      protocol: config.protocol,
+      max_length: request.max_length,
+      metadata: metadata,
+      request_id: access.context.request_id
+    }
+
+    work = fn manager, controller ->
+      try do
+        Process.put(:"$callers", callers)
+
+        manager
+        |> execute(ref, config, request, controller, deadline)
+        |> decode(context)
+      catch
+        _, _ -> {invalid_response(), Observation.usage(nil, %{}, metadata), nil}
+      end
+    end
+
+    message =
+      {:run, ref, access, Observation.safe_conn(conn), config.max_concurrency, metadata, deadline,
+       work}
+
+    pending = :gen_server.send_request(__MODULE__, message)
+    await(conn, pending, ref, deadline)
   end
+
+  # Only the request owner may poll the socket. Polls can consume pipelined
+  # input, so even an idle probe's returned adapter must reach the next operation.
+  defp await(%{adapter: {Gaoxy.PlugAdapter, _}} = conn, pending, ref, deadline) do
+    case :gen_server.wait_response(pending, min(@poll_interval, remaining(deadline))) do
+      :timeout -> poll(conn, pending, ref, deadline)
+      response -> terminal(response, conn)
+    end
+  end
+
+  defp await(conn, pending, ref, deadline), do: await_terminal(conn, pending, ref, deadline)
+
+  defp poll(conn, pending, ref, deadline) do
+    if remaining(deadline) == 0 do
+      await_terminal(conn, pending, ref, deadline)
+    else
+      case Gaoxy.HTTP.poll_connection(conn, 0) do
+        {:pending, next} ->
+          await(next, pending, ref, deadline)
+
+        {:more, next} ->
+          poll(next, pending, ref, deadline)
+
+        {:error, _reason, next} ->
+          GenServer.cast(__MODULE__, {:cancel, ref})
+
+          conn =
+            case Gaoxy.HTTP.abort(next) do
+              {:ok, aborted} -> aborted
+              {:error, _} -> next
+            end
+
+          await_terminal(Plug.Conn.halt(conn), pending, ref, deadline)
+      end
+    end
+  end
+
+  defp await_terminal(conn, pending, ref, deadline) do
+    case :gen_server.receive_response(pending, {:abs, deadline}) do
+      :timeout ->
+        # Abandon the reply alias and order expiry before any later caller DOWN.
+        GenServer.cast(__MODULE__, {:deadline, ref})
+        {{:error, timeout_error()}, conn}
+
+      response ->
+        terminal(response, conn)
+    end
+  end
+
+  defp terminal({:reply, result}, conn), do: {result, conn}
+  defp terminal({:error, _}, conn), do: {invalid_response(), conn}
 
   @impl true
   def init(_opts) do
@@ -66,33 +141,29 @@ defmodule Backplane.LLM.Titles.Executor do
   end
 
   def handle_call(
-        {:run, access, conn, config, request, metadata, deadline, callers},
+        {:run, ref, access, conn, limit, metadata, deadline, work},
         {caller, _} = from,
         state
       ) do
-    case admit(state, config, deadline) do
+    case admit(state, limit, deadline) do
       :ok ->
-        ref = make_ref()
         controller = HTTP.AbortController.new()
         manager = self()
 
         task =
           Task.Supervisor.async_nolink(Backplane.LLM.Titles.TaskSupervisor, fn ->
-            Process.put(:"$callers", [caller | callers])
-            execute(manager, ref, config, request, controller, deadline)
+            work.(manager, controller)
           end)
 
         job = %{
           access: access,
           conn: conn,
-          config: config,
-          request: Map.drop(request, [:input]),
           metadata: metadata,
           from: from,
           caller_monitor: Process.monitor(caller),
           task: task,
           controller: controller,
-          timer: Process.send_after(self(), {:deadline, ref}, remaining(deadline)),
+          timer: Process.send_after(self(), {:deadline, ref}, deadline, abs: true),
           deadline: deadline
         }
 
@@ -106,11 +177,16 @@ defmodule Backplane.LLM.Titles.Executor do
   end
 
   @impl true
-  def handle_info({task_ref, result}, state) when is_reference(task_ref) do
+  def handle_cast({:cancel, ref}, state), do: {:noreply, cancel_job(state, ref, cancelled())}
+
+  def handle_cast({:deadline, ref}, state),
+    do: {:noreply, cancel_job(state, ref, timeout_error())}
+
+  @impl true
+  def handle_info({task_ref, {result, usage, bytes}}, state) when is_reference(task_ref) do
     case find_job(state, &(&1.task.ref == task_ref)) do
       {ref, job} ->
         Process.demonitor(task_ref, [:flush])
-        {result, usage, bytes} = decode(result, job)
         {:noreply, finish(state, ref, job, check_deadline(result, job), usage, bytes)}
 
       nil ->
@@ -119,28 +195,18 @@ defmodule Backplane.LLM.Titles.Executor do
   end
 
   def handle_info({:deadline, ref}, state) do
-    case Map.fetch(state, ref) do
-      {:ok, job} ->
-        {usage, bytes} = cancel_observation(job)
-        result = {:error, Policy.error(504, "deadline_exceeded", "Title generation timed out")}
-        {:noreply, finish(state, ref, job, result, usage, bytes)}
-
-      :error ->
-        {:noreply, state}
-    end
+    {:noreply, cancel_job(state, ref, timeout_error())}
   end
 
   def handle_info({:DOWN, monitor, :process, _pid, _reason}, state) do
     case find_job(state, &(&1.caller_monitor == monitor or &1.task.ref == monitor)) do
       {ref, job} ->
-        {usage, bytes} = cancel_observation(job)
-
         error =
           if monitor == job.caller_monitor,
-            do: Policy.error(499, "cancelled", "Title generation was cancelled"),
+            do: cancelled(),
             else: Policy.error(502, "upstream_failed", "Title generation failed")
 
-        {:noreply, finish(state, ref, job, {:error, error}, usage, bytes)}
+        {:noreply, cancel_job(state, ref, error)}
 
       nil ->
         {:noreply, state}
@@ -151,20 +217,20 @@ defmodule Backplane.LLM.Titles.Executor do
 
   @impl true
   def terminate(_reason, state) do
-    Enum.each(state, fn {_ref, job} ->
-      {usage, bytes} = cancel_observation(job)
-      result = {:error, cancelled()}
-      Observation.finalize(job.access, job.conn, result, usage, bytes)
-      stop_controller(job.controller)
-    end)
+    Enum.each(Map.keys(state), &cancel_job(state, &1, cancelled()))
+  end
+
+  @impl true
+  def format_status(status) do
+    Map.merge(status, %{state: :redacted, message: :redacted, reason: :redacted, log: []})
   end
 
   defp execute(manager, ref, config, request, controller, deadline) do
     with {:ok, target} <- target(config),
-         :ok <- GenServer.call(manager, {:resolved, ref, target}),
+         :ok <- GenServer.call(manager, {:resolved, ref, target}, :infinity),
          {:ok, headers} <- auth_headers(target),
          {:ok, body} <- encode(config, request, target),
-         :ok <- GenServer.call(manager, {:dispatch, ref}) do
+         :ok <- GenServer.call(manager, {:dispatch, ref}, :infinity) do
       http(target, config.protocol, headers, body, controller, deadline)
     end
   end
@@ -176,25 +242,34 @@ defmodule Backplane.LLM.Titles.Executor do
       {:ok, target} ->
         {:ok, target}
 
-      {:error, reason} ->
+      {:error, reason} when reason in [:unsupported_transport, :unsupported_credential] ->
         {:error, Policy.error(503, to_string(reason), "The title model is unavailable")}
+
+      {:error, _} ->
+        {:error, Policy.error(503, "target_unavailable", "The title model is unavailable")}
     end
   end
 
   defp within_deadline(deadline) do
     if remaining(deadline) > 0,
       do: :ok,
-      else: {:error, Policy.error(504, "deadline_exceeded", "Title generation timed out")}
+      else: {:error, timeout_error()}
   end
 
   defp cancelled, do: Policy.error(499, "cancelled", "Title generation was cancelled")
+  defp timeout_error, do: Policy.error(504, "deadline_exceeded", "Title generation timed out")
 
-  defp admit(state, config, deadline) do
+  defp invalid_response,
+    do:
+      {:error,
+       Policy.error(502, "upstream_failed", "The title provider returned an invalid response")}
+
+  defp admit(state, limit, deadline) do
     cond do
       remaining(deadline) == 0 ->
-        {:error, Policy.error(504, "deadline_exceeded", "Title generation timed out")}
+        {:error, timeout_error()}
 
-      map_size(state) >= config.max_concurrency ->
+      map_size(state) >= limit ->
         {:error, Policy.error(429, "concurrency_limit", "The title service is busy", 1)}
 
       true ->
@@ -322,44 +397,45 @@ defmodule Backplane.LLM.Titles.Executor do
     end
   end
 
-  defp decode({:ok, response}, job) do
+  defp decode({:ok, response}, context) do
     bytes = if is_binary(response.body), do: byte_size(response.body)
 
-    case Codec.decode_response(
-           codec(job.config.protocol),
-           response.status,
-           response.headers,
-           response.body
-         ) do
-      {:ok, decoded} ->
-        usage = Observation.usage(decoded, response.headers, job.metadata)
-        result = candidate(decoded, job)
-        {check_deadline(result, job), usage, bytes}
+    try do
+      case Codec.decode_response(
+             codec(context.protocol),
+             response.status,
+             response.headers,
+             response.body
+           ) do
+        {:ok, decoded} ->
+          usage = Observation.usage(decoded, response.headers, context.metadata)
+          {candidate(decoded, context), usage, bytes}
 
-      {:error, _} ->
-        error =
-          if response.status == 429,
-            do: Policy.error(429, "provider_rate_limit", "The title provider is busy", 1),
-            else:
-              Policy.error(
-                502,
-                "upstream_failed",
-                "The title provider returned an invalid response"
-              )
+        {:error, _} ->
+          result =
+            if response.status == 429,
+              do:
+                {:error,
+                 Policy.error(429, "provider_rate_limit", "The title provider is busy", 1)},
+              else: invalid_response()
 
-        {{:error, error}, Observation.failed_usage(job.config.protocol, response, job.metadata),
-         bytes}
+          {result, Observation.failed_usage(context.protocol, response, context.metadata), bytes}
+      end
+    catch
+      _, _ ->
+        {invalid_response(),
+         Observation.failed_usage(context.protocol, response, context.metadata), bytes}
     end
   end
 
-  defp decode({:error, %{reason: reason}}, job) do
+  defp decode({:error, %{reason: reason}}, context) do
     error =
       case reason do
         :timeout ->
-          Policy.error(504, "deadline_exceeded", "Title generation timed out")
+          timeout_error()
 
         :aborted ->
-          Policy.error(499, "cancelled", "Title generation was cancelled")
+          cancelled()
 
         :response_too_large ->
           Policy.error(502, "response_too_large", "The title provider response is too large")
@@ -368,23 +444,23 @@ defmodule Backplane.LLM.Titles.Executor do
           Policy.error(502, "upstream_failed", "The title provider request failed")
       end
 
-    {{:error, error}, Observation.usage(nil, %{}, job.metadata), nil}
+    {{:error, error}, Observation.usage(nil, %{}, context.metadata), nil}
   end
 
-  defp decode({:error, error}, job),
-    do: {{:error, error}, Observation.usage(nil, %{}, job.metadata), nil}
+  defp decode({:error, %{status: _, code: _, message: _} = error}, context),
+    do: {{:error, error}, Observation.usage(nil, %{}, context.metadata), nil}
 
-  defp candidate(response, job) do
+  defp candidate(response, context) do
     if response.stop_reason in [:stop, :max_output_tokens] and
          response.output != [] and Enum.all?(response.output, &(&1.type == :text)) do
       text = Enum.map_join(response.output, "", & &1.text)
 
-      with {:ok, title} <- Policy.normalize_title(text, job.request.max_length) do
+      with {:ok, title} <- Policy.normalize_title(text, context.max_length) do
         candidate = %{
           title: title,
-          generation_id: job.request.generation_id,
-          request_id: job.access.context.request_id,
-          policy_version: job.config.policy_version
+          request_id: context.request_id,
+          generation_id: context.metadata.generation_id,
+          policy_version: context.metadata.policy_version
         }
 
         if byte_size(Formata.JSON.encode!(candidate)) <= 8 * 1024,
@@ -399,7 +475,7 @@ defmodule Backplane.LLM.Titles.Executor do
 
   defp check_deadline(result, job) do
     if remaining(job.deadline) == 0,
-      do: {:error, Policy.error(504, "deadline_exceeded", "Title generation timed out")},
+      do: {:error, timeout_error()},
       else: result
   end
 
@@ -412,24 +488,34 @@ defmodule Backplane.LLM.Titles.Executor do
     Map.delete(state, ref)
   end
 
-  defp cancel(job) do
-    HTTP.AbortController.abort(job.controller)
-    Task.shutdown(job.task, :brutal_kill)
-  end
+  defp cancel_job(state, ref, error) do
+    case state do
+      %{^ref => job} ->
+        abort_controller(job.controller)
 
-  defp cancel_observation(job) do
-    case cancel(job) do
-      {:ok, response} ->
-        {_result, usage, bytes} = decode(response, job)
-        {usage, bytes}
+        {usage, bytes} =
+          case Task.shutdown(job.task, :brutal_kill) do
+            {:ok, {_result, usage, bytes}} -> {usage, bytes}
+            _ -> {Observation.usage(nil, %{}, job.metadata), nil}
+          end
+
+        finish(state, ref, job, {:error, error}, usage, bytes)
 
       _ ->
-        {Observation.usage(nil, %{}, job.metadata), nil}
+        state
     end
   end
 
+  defp abort_controller(controller) do
+    HTTP.AbortController.abort(controller)
+  catch
+    :exit, {:noproc, _} -> :ok
+  end
+
   defp stop_controller(controller) do
-    if Process.alive?(controller), do: Agent.stop(controller)
+    Agent.stop(controller)
+  catch
+    :exit, {:noproc, _} -> :ok
   end
 
   defp find_job(state, predicate), do: Enum.find(state, fn {_ref, job} -> predicate.(job) end)

@@ -891,23 +891,35 @@ defmodule Backplane.AiProtocol.Codec.OpenAIResponses do
   defp usage(nil), do: {:ok, nil}
 
   defp usage(value) when is_map(value) do
-    Usage.new(%{
-      mode: :snapshot,
-      status:
-        if(is_integer(value["input_tokens"]) and is_integer(value["output_tokens"]),
-          do: :complete,
-          else: :partial
-        ),
-      source: "openai_responses",
-      input_tokens: value["input_tokens"],
-      output_tokens: value["output_tokens"],
-      native_total: value["total_tokens"],
-      cache_read_tokens: get_in(value, ["input_tokens_details", "cached_tokens"]),
-      reasoning_tokens: get_in(value, ["output_tokens_details", "reasoning_tokens"])
-    })
+    with {:ok, cached} <- usage_detail(value, "input_tokens_details", "cached_tokens"),
+         {:ok, reasoning} <- usage_detail(value, "output_tokens_details", "reasoning_tokens") do
+      Usage.new(%{
+        mode: :snapshot,
+        status:
+          if(is_integer(value["input_tokens"]) and is_integer(value["output_tokens"]),
+            do: :complete,
+            else: :partial
+          ),
+        source: "openai_responses",
+        input_tokens: value["input_tokens"],
+        output_tokens: value["output_tokens"],
+        native_total: value["total_tokens"],
+        cache_read_tokens: cached,
+        reasoning_tokens: reasoning
+      })
+    end
   end
 
   defp usage(_), do: invalid("Responses usage must be an object")
+
+  defp usage_detail(usage, details_key, counter_key) do
+    case Map.get(usage, details_key) do
+      nil -> {:ok, nil}
+      details when is_map(details) -> {:ok, Map.get(details, counter_key)}
+      _ -> invalid("Responses usage #{details_key} must be an object")
+    end
+  end
+
   defp stop_reason(%{"status" => "incomplete"}, _output), do: :max_output_tokens
 
   defp stop_reason(_document, output) do
