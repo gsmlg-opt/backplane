@@ -1,5 +1,8 @@
 defmodule Backplane.Plugins.Git do
-  @moduledoc "Fetches one pinned Git snapshot without checking out or executing its content."
+  @moduledoc """
+  Fetches one pinned Git snapshot without checking out or executing its content.
+  Symlinks and submodules are omitted and never followed.
+  """
 
   def snapshot(url, ref, opts \\ []) do
     with {:ok, commit, files, _modes} <- snapshot_with_metadata(url, ref, opts),
@@ -29,7 +32,7 @@ defmodule Backplane.Plugins.Git do
   end
 
   defp with_snapshot(url, ref, opts, callback) do
-    with :ok <- validate_url(url, opts), {:ok, env} <- credential_env(opts) do
+    with :ok <- validate_url(url, opts), {:ok, env} <- credential_env(url, opts) do
       env = proxy_env(env, Keyword.get(opts, :proxy_url))
 
       temporary(fn directory ->
@@ -66,24 +69,17 @@ defmodule Backplane.Plugins.Git do
     end
   end
 
-  def credential_env(opts) do
+  def credential_env(url, opts) do
     base = [{"GIT_TERMINAL_PROMPT", "0"}, {"GIT_CONFIG_NOSYSTEM", "1"}]
 
     case Keyword.get(opts, :credential_name) do
-      nil ->
+      name when name in [nil, ""] ->
         {:ok, base}
 
       name ->
-        with {:ok, token} <- Backplane.Settings.Credentials.fetch(name) do
-          header = "Authorization: Basic " <> Base.encode64("x-access-token:" <> token)
-
-          {:ok,
-           base ++
-             [
-               {"GIT_CONFIG_COUNT", "1"},
-               {"GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader"},
-               {"GIT_CONFIG_VALUE_0", header}
-             ]}
+        with :ok <- validate_url(url, opts),
+             {:ok, headers} <- authenticated_headers(url, name) do
+          {:ok, base ++ git_config_env([{"http.followRedirects", "false"} | headers])}
         end
     end
   end
@@ -107,20 +103,24 @@ defmodule Backplane.Plugins.Git do
       ]
   end
 
+  @doc """
+  Accept an HTTPS Git repository URL for GitHub, GitLab, Gitea, and other hosts.
+  Embedded credentials, query strings, and fragments are rejected.
+  """
   def validate_url(url, opts) when is_binary(url) do
     cond do
       Keyword.get(opts, :allow_local, false) and Path.type(url) == :absolute ->
         :ok
 
-      Regex.match?(~r/\Ahttps:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\.git)?\z/, url) ->
+      https_git_repository?(url) ->
         :ok
 
       true ->
-        {:error, :invalid_github_url}
+        {:error, :invalid_git_url}
     end
   end
 
-  def validate_url(_, _), do: {:error, :invalid_github_url}
+  def validate_url(_, _), do: {:error, :invalid_git_url}
 
   @doc "Accept HTTPS publishing targets without embedded credentials, query or fragment."
   def validate_publish_url(url, opts \\ [])
@@ -158,25 +158,16 @@ defmodule Backplane.Plugins.Git do
   def publish_env(url, opts \\ []) do
     with :ok <- validate_publish_url(url, opts),
          {:ok, headers} <- publish_headers(url, Keyword.get(opts, :credential_name)) do
-      settings = [{"http.followRedirects", "false"} | headers]
-
-      env =
-        [
-          {"GIT_TERMINAL_PROMPT", "0"},
-          {"GIT_CONFIG_NOSYSTEM", "1"},
-          {"GIT_CONFIG_COUNT", Integer.to_string(length(settings))}
-        ] ++
-          Enum.flat_map(Enum.with_index(settings), fn {{key, value}, index} ->
-            [{"GIT_CONFIG_KEY_#{index}", key}, {"GIT_CONFIG_VALUE_#{index}", value}]
-          end)
-
-      {:ok, env}
+      {:ok,
+       [{"GIT_TERMINAL_PROMPT", "0"}, {"GIT_CONFIG_NOSYSTEM", "1"}] ++
+         git_config_env([{"http.followRedirects", "false"} | headers])}
     end
   end
 
   defp publish_headers(_url, name) when name in [nil, ""], do: {:ok, []}
+  defp publish_headers(url, name), do: authenticated_headers(url, name)
 
-  defp publish_headers(url, name) do
+  defp authenticated_headers(url, name) do
     with {:ok, token, meta} <- Backplane.Settings.Credentials.fetch_with_meta(name),
          true <- meta.auth_type in [nil, "api_key"],
          username <- Map.get(meta.metadata, "git_username", "x-access-token"),
@@ -191,6 +182,44 @@ defmodule Backplane.Plugins.Git do
       error -> error
     end
   end
+
+  defp git_config_env(settings) do
+    [{"GIT_CONFIG_COUNT", Integer.to_string(length(settings))}] ++
+      Enum.flat_map(Enum.with_index(settings), fn {{key, value}, index} ->
+        [{"GIT_CONFIG_KEY_#{index}", key}, {"GIT_CONFIG_VALUE_#{index}", value}]
+      end)
+  end
+
+  defp https_git_repository?(url) do
+    with false <- Regex.match?(~r/[[:space:][:cntrl:]\\]/, url),
+         {:ok,
+          %URI{
+            scheme: "https",
+            host: host,
+            port: port,
+            path: path,
+            userinfo: nil,
+            query: nil,
+            fragment: nil
+          }} <- URI.new(url),
+         true <- valid_host?(host) and is_integer(port) and port in 1..65535 do
+      repository_path?(path)
+    else
+      _ -> false
+    end
+  end
+
+  defp repository_path?("/" <> _ = path) do
+    case String.split(String.trim_trailing(path, "/"), "/") do
+      ["" | segments] when segments != [] ->
+        Enum.all?(segments, &(&1 not in ["", ".", ".."]))
+
+      _ ->
+        false
+    end
+  end
+
+  defp repository_path?(_), do: false
 
   defp valid_host?(host) when is_binary(host) and host != "" do
     Regex.match?(~r/\A[A-Za-z0-9.-]+\z/, host) or
@@ -230,6 +259,12 @@ defmodule Backplane.Plugins.Git do
 
       case {included?(path, opts), String.split(metadata, " ")} do
         {false, _} ->
+          {:cont, {:ok, files, modes, total}}
+
+        {true, ["120000", "blob", _oid]} ->
+          {:cont, {:ok, files, modes, total}}
+
+        {true, ["160000", "commit", _oid]} ->
           {:cont, {:ok, files, modes, total}}
 
         {true, [mode, "blob", oid]} when mode in ["100644", "100755"] ->

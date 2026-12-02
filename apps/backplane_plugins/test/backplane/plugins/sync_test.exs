@@ -192,6 +192,47 @@ defmodule Backplane.Plugins.SyncTest do
     assert git!(remote, ["show", commit <> ":README.md"]) == "Fixture remains available"
   end
 
+  test "marketplace import omits symlinks and submodules without reading their targets", %{
+    directory: directory
+  } do
+    write_plugin(directory, "", "real")
+    outside = directory <> "-outside"
+    File.mkdir_p!(outside)
+    on_exit(fn -> File.rm_rf!(outside) end)
+    File.write!(Path.join(outside, "secret.txt"), "secret")
+    File.ln_s!(Path.join(outside, "secret.txt"), Path.join(directory, "linked.txt"))
+    File.mkdir_p!(Path.join(directory, ".opencode"))
+    File.ln_s!("../assets", Path.join(directory, ".opencode/skills"))
+
+    write_marketplace(directory, [
+      %{"name" => "example", "source" => %{"source" => "local", "path" => "./"}}
+    ])
+
+    git!(directory, ["add", "--force", "."])
+
+    git!(directory, [
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      "160000,0123456789abcdef0123456789abcdef01234567,vendor/lib"
+    ])
+
+    git!(directory, ["commit", "--quiet", "-m", "fixture"])
+
+    {:ok, source} =
+      Plugins.create_source(%{name: "linked", url: directory, kind: "marketplace"})
+
+    assert {:ok, %{releases: [release], diagnostics: []}} =
+             Plugins.sync_source(source.id, allow_local: true)
+
+    assert {:ok, files} = Archive.unpack(release.artifact)
+    assert files["assets/resource.txt"] == "real"
+    refute Map.has_key?(files, "linked.txt")
+    refute Map.has_key?(files, ".opencode/skills")
+    refute Map.has_key?(files, "vendor/lib")
+    refute Enum.any?(files, fn {_path, bytes} -> bytes == "secret" end)
+  end
+
   test "Git marketplace publishing rejects tracked symlink ancestors", %{directory: directory} do
     File.ln_s!(System.tmp_dir!(), Path.join(directory, "plugins"))
     commit!(directory)

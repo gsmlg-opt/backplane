@@ -262,7 +262,7 @@ defmodule Backplane.Admin.PluginsLiveTest do
     assert has_element?(view, "#sync-source-#{source.id}[disabled]")
     view |> element("#toggle-source-#{source.id}") |> render_click()
     view |> element("#plugin-source-#{source.id} [phx-click=sync-source]") |> render_click()
-    assert render_async(view) =~ "invalid_github_url"
+    assert render_async(view) =~ "invalid_git_url"
     assert Plugins.get_source(source.id).status == "failed"
     view |> element("#edit-source-#{source.id}") |> render_click()
 

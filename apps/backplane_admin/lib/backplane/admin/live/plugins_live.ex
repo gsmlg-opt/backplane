@@ -750,7 +750,7 @@ defmodule Backplane.Admin.PluginsLive do
           <p :if={@form_error} id="plugin-form-error" role="alert" class="mb-4 text-sm text-error">{@form_error}</p>
           <.form for={@source_form} id="plugin-source-form" phx-submit="save-source" phx-change="change-source" class="space-y-4">
             <.dm_input field={@source_form[:name]} label={dgettext("common", "Name")} required autofocus />
-            <.dm_input field={@source_form[:url]} label={dgettext("admin", "GitHub repository URL")} required />
+            <.dm_input field={@source_form[:url]} label={dgettext("admin", "Git repository URL")} helper={dgettext("admin", "HTTPS URL for GitHub, GitLab, Gitea, or another Git host. For a private repository, choose a vault API key and set its git_username when the host does not expect x-access-token.")} required />
             <.outbound_proxy_select field={@source_form[:outbound_proxy_id]} />
             <.dm_input field={@source_form[:ref]} label={dgettext("admin", "Branch, tag or commit")} value={@source_form[:ref].value || "HEAD"} required />
             <.dm_input field={@source_form[:path]} label={dgettext("admin", "Marketplace manifest path (optional)")} helper={dgettext("admin", "Leave empty to discover the marketplace manifest. For a plugin repository, enter its plugin directory.")} />

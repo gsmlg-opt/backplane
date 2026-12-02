@@ -4,20 +4,61 @@ defmodule Backplane.Plugins.GitTest do
   alias Backplane.Settings.{Credential, Encryption}
   alias Backplane.Settings.Credentials.Vault
 
-  test "publishing accepts HTTPS Git hosts while synchronization stays GitHub-only" do
+  test "publishing and synchronization accept the same HTTPS Git hosts" do
     for url <- [
           "https://github.com/team/plugins.git",
+          "https://gitlab.com/group/subgroup/plugins.git",
+          "https://gitlab.example.test:8443/group/plugins",
           "https://gitea.example.test/team/plugins.git",
           "https://git.example.test:8443/team/plugins",
           "https://[::1]:8443/plugins.git"
         ] do
       assert :ok = Git.validate_publish_url(url)
+      assert :ok = Git.validate_url(url, [])
     end
+  end
 
-    assert :ok = Git.validate_url("https://github.com/team/plugins.git", [])
+  test "synchronization scopes basic credentials to the selected repository" do
+    name = "plugin-gitlab-" <> Ecto.UUID.generate()
+    url = "https://gitlab.example.test/group/subgroup/plugins.git"
+    put_credential(name, "fixture-token", %{"git_username" => "oauth2"})
+    assert {:ok, env} = Git.credential_env(url, credential_name: name)
+    expected = "Authorization: Basic " <> Base.encode64("oauth2:fixture-token")
 
-    assert {:error, :invalid_github_url} =
-             Git.validate_url("https://gitea.example.test/team/plugins.git", [])
+    assert {"false\n", 0} = git_config(env, ["--get", "http.followRedirects"])
+    assert {expected <> "\n", 0} == git_config(env, ["--get-urlmatch", "http.extraheader", url])
+
+    assert {"", 1} =
+             git_config(env, [
+               "--get-urlmatch",
+               "http.extraheader",
+               "https://github.com/team/plugins.git"
+             ])
+
+    assert {"", 1} =
+             git_config(env, [
+               "--get-urlmatch",
+               "http.extraheader",
+               "https://gitlab.example.test/other/plugins.git"
+             ])
+  end
+
+  test "synchronization rejects credentials, query, fragment, traversal and non-HTTPS targets" do
+    for url <- [
+          nil,
+          "https://gitlab.example.test",
+          "https://gitlab.example.test/",
+          "https://gitlab.example.test/group/../plugins.git",
+          "https://user:token@gitlab.example.test/group/plugins.git",
+          "https://user@gitea.example.test/team/plugins.git",
+          "https://gitea.example.test/team/plugins.git?token=secret",
+          "https://gitea.example.test/team/plugins.git#main",
+          "http://gitlab.example.test/group/plugins.git",
+          "ssh://git@gitlab.example.test/group/plugins.git",
+          "git@gitlab.example.test:group/plugins.git"
+        ] do
+      assert {:error, :invalid_git_url} = Git.validate_url(url, [])
+    end
   end
 
   test "publishing rejects credentials, query, fragment and non-HTTPS targets" do

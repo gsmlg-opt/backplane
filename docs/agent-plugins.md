@@ -53,7 +53,7 @@
 
 在 **Plugins → Upstreams**（`/plugins/upstreams`）选择内置的 **OpenAI Plugins** 或 **Cursor Plugins**，点击 **Sync all plugins**。Backplane 会添加或复用该来源，并同步索引中的全部插件。调研时的 OpenAI 索引包含 Superpowers、Figma、Notion、Linear 等 65 项，Cursor 索引包含 Playwright 等 160 项。实际同步以配置的 ref 为准。[OpenAI 索引快照](https://github.com/openai/plugins/blob/981b02c0c44058b595f3b4180002c3ae3c806d40/.agents/plugins/marketplace.json) · [Cursor 索引快照](https://github.com/cursor/plugins/blob/4d5593ed7f5d978ab643800443aad3d8c131d289/.cursor-plugin/marketplace.json)
 
-自定义市场使用 **Add upstream**，填写 GitHub 仓库、ref 和可选索引路径。首次保存市场来源即开始同步。来源也可以是独立插件仓库或仓库中的插件目录。导入默认产生候选版本；开启来源的自动发布后，有效版本会发布到默认 channel。手动和定时同步都会读取最新索引、尝试导入所有条目，包括上游新增的插件。单个包失败时，其他有效包继续导入，诊断显示在来源列表。要控制具体 agent 可获取哪些插件，在 Marketplace 配置表中选择。
+自定义市场使用 **Add upstream**，填写 HTTPS Git 仓库、ref 和可选索引路径。支持 GitHub、GitLab、自建 GitLab 和 Gitea。首次保存市场来源即开始同步。来源也可以是独立插件仓库或仓库中的插件目录。导入默认产生候选版本；开启来源的自动发布后，有效版本会发布到默认 channel。手动和定时同步都会读取最新索引、尝试导入所有条目，包括上游新增的插件。单个包失败时，其他有效包继续导入，诊断显示在来源列表。要控制具体 agent 可获取哪些插件，在 Marketplace 配置表中选择。
 
 Backplane 默认从 `.agents/plugins/marketplace.json` 发现 Codex 市场，同时支持 Cursor 和 `.claude-plugin/marketplace.json` 兼容索引。索引条目的 `source.path: "./"` 表示插件在仓库根目录。插件可提供根 `plugin.json`、Codex、Cursor 或 Claude 兼容清单。Codex 和 Claude 清单可用 `skills` 声明包内的技能目录或目录列表；导入会把这些技能连同资源和执行权限复制到标准的 `skills/<名称>/`，保留原文件。同名目标冲突会返回导入错误。远端 MCP 的 OAuth 发现参数保留在原生配置，使用 portable 配置的宿主负责鉴权。遇到 Cursor 的无 schema 根 `mcp.json` 时，Backplane 把原始字节保存在 `.backplane/native/mcp.json`，并在根目录生成标准配置。该保留路径已占用、存在未知 schema 或自定义 skill 根目录时，导入会返回诊断。[Cursor 团队市场文档](https://cursor.com/docs/plugins#add-a-team-marketplace)
 
@@ -138,7 +138,7 @@ manifest 越界拒绝插件，skill/MCP 越界仅影响对应组件，其他资�
 Git 来源先把 ref 解析为 commit。同步市场时，从该 commit 读取索引和索引引用的本地目录，跨仓库条目各自固定 commit。每个版本的 provenance 同时记录市场 commit 和插件仓库。一个条目导入失败时会按索引位置记录诊断，其他有效条目继续导入。来源重新同步会保留已有版本；从上游索引移除插件也不会删除已导入的版本。已有来源升级后会在下次同步时读取整个市场。
 
 `Scheduler` 每 30 秒检查到期来源，每个来源配置自己的间隔，最短 60 秒；停用来源不参与定时同步。
-手动同步仍可使用。GitHub HTTPS 来源可引用 vault 凭证；Git 命令关闭交互认证和 hooks，
+手动同步仍可使用。HTTPS Git 来源可引用 vault 凭证；Git 命令关闭交互认证和 hooks，
 错误记录不包含原始输出或凭证。导入不会启动 MCP 或修改全局 gateway ToolRegistry。
 
 ## API 与认证
@@ -237,9 +237,9 @@ stdio 的 cwd 限制在插件或其 data 目录，两个保留环境变量由宿
 `Plugins.Codex.export/2` 导出新目录；`snapshot/1` 可取得文件和 release 映射；
 `publish_git/2` 显式生成、提交并推送指定 HTTPS Git repository/branch，使用 vault credential。
 只清理上次映射中属于本导出的插件目录，保留其他仓库内容。
-目标支持 GitHub/Gitea 等 HTTPS Git 服务，来源同步仍限制为 GitHub。
-凭证使用 HTTP Basic token，metadata `git_username` 默认为 `x-access-token`；目标服务须支持
-此认证方式。header 限定到该目标 URL，发布关闭 HTTP redirects；不接受 URL 内嵌凭证、
+发布和来源同步都支持 GitHub、GitLab、自建 GitLab、Gitea 等 HTTPS Git 服务。
+凭证使用 HTTP Basic token，metadata `git_username` 默认为 `x-access-token`（GitLab 常用 `oauth2`）；目标服务须支持
+此认证方式。header 限定到该目标 URL。携带凭证时关闭 HTTP redirects；不接受 URL 内嵌凭证、
 query、fragment 或 SSH。测试的本地 bare repository 通过显式 fixture 选项启用。
 
 输出包含 `.agents/plugins/marketplace.json`、`plugins/<plugin UUID>/...` 和
@@ -279,7 +279,7 @@ marker 资源和 MCP。真实 Codex CLI/app-server 在隔离配置/缓存下安�
 这份初版验收使用独立测试端口 4421 和数据库 sandbox，覆盖当时的渠道回退、来源与分发页面及桌面和窄屏布局。当前操作入口见本文开头的四个管理菜单。
 测试数据不代表生产安装状态。
 
-明确限制：GitHub 真正的远端凭证/推送未执行；所选插件目录中的 symlink/submodule 会使该包导入失败。自动源同步尚无远端生产运行证明。
+明确限制：GitHub 真正的远端凭证/推送未执行；所选插件目录中的 symlink/submodule 会被跳过且不会被跟随，其余普通文件仍可导入。自动源同步尚无远端生产运行证明。
 Gitea 的实际认证未验收；Git 子进程尚无独立的硬性超时，停滞的网络命令可能占用同步任务与数据库连接。
 初版验收没有覆盖发布、部署或 Sigma/Synapsis 接入；后续消费端兼容情况见本文开头的配置表。初版独立 Host Agent 的 WebSocket 同步循环不会
 自动调用新安装 API。未运行全仓库测试、全仓库 Dialyzer 或发布 CI。

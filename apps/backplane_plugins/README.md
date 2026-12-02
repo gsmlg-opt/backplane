@@ -17,7 +17,7 @@ upgrade while the plugin is enabled. `catalog/1`, `resolve/3`, and
 selections, additional files, and import attributes. It copies every file from the
 selected immutable skill archives. It never follows a moving skill revision.
 
-Sources store a GitHub repository URL, `ref`, `path`, `kind` (`plugin` or
+Sources store an HTTPS Git repository URL, `ref`, `path`, `kind` (`plugin` or
 `marketplace`), optional vault `credential_name`, `auto_publish`, `enabled`, and
 `interval_seconds`. `sync_source/2` resolves one Git commit before reading files.
 Every sync processes the whole marketplace index, including new entries. Local
@@ -49,17 +49,20 @@ side-effecting operation: clone the configured HTTPS Git repository/branch, use 
 credential, replace the previous managed snapshot, commit and push. Export alone
 never pushes. This does not prove Codex has installed or activated an update.
 
-Publishing accepts HTTPS Git hosts such as GitHub and Gitea, without URL userinfo,
-query or fragment. Source synchronization remains GitHub-only. Publishing vault
-credentials use the `api_key` contract: HTTP Basic with metadata `git_username`
-(default `x-access-token`) as username and the stored token as password. The target
-must support this method; live Gitea authentication has not been verified. The
-authorization header matches only the selected target URL, and publishing disables
-HTTP redirects to prevent forwarding it to another origin. SSH and local targets
+Publishing and source synchronization accept HTTPS Git hosts such as GitHub,
+GitLab, and Gitea, including nested group paths and non-default ports, without URL
+userinfo, query, or fragment. Vault credentials use the `api_key` contract: HTTP
+Basic with metadata `git_username` (default `x-access-token`; GitLab commonly uses
+`oauth2`) as username and the stored token as password. The target must support
+this method; live GitLab and Gitea authentication has not been verified. The
+authorization header matches only the selected target URL. Publishing always
+disables HTTP redirects. Synchronization disables them while a credential is
+attached, so the token is not forwarded to another origin. SSH and local targets
 are unsupported except for explicit local test fixtures.
 
 Source snapshots use Git with hooks disabled and never check out source content.
-Regular Git files are supported; symlinks/submodules are rejected. Local repository
+Regular Git files are supported. Symlinks and submodules are omitted and never
+followed, so the remaining package can still import. Local repository
 URLs are supported only through the explicit `allow_local: true` test option.
 
 The admin offers four Plugins menus. Plugin tables default to 20 rows per page and use the shared admin page size selector. The Catalog header checkbox selects or clears the current page. The marketplace configuration header checkbox selects or clears eligible plugins across all pages. Both tables retain selections when changing pages.
