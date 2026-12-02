@@ -256,7 +256,9 @@ defmodule Backplane.Diagnostics.Projector do
       end
 
     Findings.project(event.id, findings, occurrence, selected && selected.rule)
-    Resolutions.observe(event, run, issue_id)
+    epoch = source_epoch(event.source_id, event.producer_epoch)
+
+    Resolutions.observe(event, run, issue_id, source_gap: is_nil(epoch) or epoch.missing > 0)
   end
 
   defp reevaluate_contracts(

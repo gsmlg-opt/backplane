@@ -7,6 +7,7 @@ defmodule Backplane.Diagnostics.Resolutions do
   alias Backplane.Diagnostics.Events.Event
   alias Backplane.Diagnostics.Issues
   alias Backplane.Diagnostics.Issues.Issue
+  alias Backplane.Diagnostics.Reports
   alias Backplane.Diagnostics.Runs.Run
   alias Backplane.DiagnosticsClient.Redaction
   alias Backplane.Repo
@@ -15,6 +16,7 @@ defmodule Backplane.Diagnostics.Resolutions do
   @implementation_states ~w(proposed implemented merged)
   @issue_states ~w(open triaged fixing observing muted duplicate)
   @terminal_outcomes ~w(success failure cancelled rejected unknown_outcome)
+  @coverage_invalidated "resolution_run_coverage_invalidated"
 
   defmodule Resolution do
     @moduledoc false
@@ -26,6 +28,8 @@ defmodule Backplane.Diagnostics.Resolutions do
       field :fix_sha, :string
       field :fix_reference, :string
       field :change_identity, :string
+      field :config_digest, :string
+      field :supersedes_id, :id
       field :releases, {:array, :string}
       field :source_ids, {:array, :string}
       field :workload, :string
@@ -87,6 +91,12 @@ defmodule Backplane.Diagnostics.Resolutions do
   def get(id) when is_integer(id), do: Repo.get(Resolution, id)
   def for_issue(issue_id), do: Repo.get_by(Resolution, issue_id: issue_id, active: true)
 
+  def history(issue_id) do
+    Repo.all(
+      from r in Resolution, where: r.issue_id == ^issue_id, order_by: [desc: r.id], limit: 100
+    )
+  end
+
   def list do
     Repo.all(from r in Resolution, where: r.active, order_by: [desc: r.updated_at], limit: 50)
   end
@@ -97,10 +107,45 @@ defmodule Backplane.Diagnostics.Resolutions do
         with %Issue{} <- lock_issue(issue_id),
              {:ok, resolution} <- changeset(issue_id, attrs) |> Repo.insert(log: false) do
           audit!(issue_id, "resolution_proposed", actor, resolution.id)
+          refresh_report!(issue_id)
           {:ok, resolution}
         else
           nil -> {:error, :not_found}
           {:error, _} = error -> error
+        end
+      end,
+      log: false
+    )
+  end
+
+  @doc "Replaces the expected active revision atomically and preserves all of its evidence."
+  def replace(id, attrs, actor) do
+    Repo.transact(
+      fn ->
+        with %Resolution{} = previous <- get(id),
+             %Issue{} = issue <- lock_issue(previous.issue_id),
+             %Resolution{active: true} = current <- lock_resolution(id) do
+          candidate = changeset(current.issue_id, attrs)
+
+          if candidate.valid? do
+            current |> change(active: false) |> Repo.update!(log: false)
+
+            with {:ok, resolution} <-
+                   candidate |> put_change(:supersedes_id, current.id) |> Repo.insert(log: false) do
+              if issue.status not in ~w(muted duplicate),
+                do: issue |> change(status: "fixing") |> Repo.update!(log: false)
+
+              audit!(current.issue_id, "resolution_superseded", actor, current.id)
+              audit!(current.issue_id, "resolution_proposed", actor, resolution.id)
+              refresh_report!(current.issue_id)
+              {:ok, resolution}
+            end
+          else
+            {:error, candidate}
+          end
+        else
+          %Resolution{active: false} -> {:error, :superseded}
+          nil -> {:error, :not_found}
         end
       end,
       log: false
@@ -145,6 +190,7 @@ defmodule Backplane.Diagnostics.Resolutions do
           issue ->
             next = issue |> change(status: status) |> Repo.update!(log: false)
             audit!(issue_id, "issue_" <> status, actor, nil)
+            refresh_report!(issue_id)
             {:ok, next}
         end
       end,
@@ -155,16 +201,32 @@ defmodule Backplane.Diagnostics.Resolutions do
   def set_issue_state(_, _, _), do: {:error, :invalid_state}
 
   @doc "Records the actual terminal run and explicit occurrence identity in the projection transaction."
-  def observe(%Event{} = event, run, issue_id) do
-    if coverage_fact?(event, run), do: observe_coverage(event, run)
-    if is_integer(issue_id), do: observe_recurrence(event, issue_id)
+  def observe(%Event{} = event, run, issue_id, opts \\ []) do
+    if incomplete_run?(run, opts), do: invalidate_coverage(run)
+
+    if not is_integer(issue_id) and not Keyword.get(opts, :source_gap, false) and
+         coverage_fact?(event, run),
+       do: observe_coverage(event, run)
+
+    if is_integer(issue_id), do: observe_recurrence(event, run, issue_id)
     :ok
   end
 
   def coverage(id) do
     Repo.one!(
       from row in Observation,
-        where: row.resolution_id == ^id,
+        join: resolution in Resolution,
+        on: resolution.id == row.resolution_id,
+        left_join: run in Run,
+        on: run.source_id == row.source_id and run.run_id == row.run_id,
+        left_join: invalidation in ManagementAction,
+        on:
+          invalidation.issue_id == resolution.issue_id and
+            invalidation.action == @coverage_invalidated and invalidation.entity_id == run.id,
+        where:
+          row.resolution_id == ^id and
+            (is_nil(resolution.activation_at) or row.observed_at >= resolution.activation_at) and
+            is_nil(invalidation.id),
         select: %{
           runs: count(row.run_id),
           first: min(row.observed_at),
@@ -195,6 +257,7 @@ defmodule Backplane.Diagnostics.Resolutions do
       :fix_sha,
       :fix_reference,
       :change_identity,
+      :config_digest,
       :releases,
       :source_ids,
       :workload,
@@ -205,6 +268,7 @@ defmodule Backplane.Diagnostics.Resolutions do
     |> validate_length(:repository, max: 256, count: :bytes)
     |> validate_length(:fix_reference, max: 256, count: :bytes)
     |> validate_length(:change_identity, max: 128, count: :bytes)
+    |> validate_format(:config_digest, ~r/\A[0-9a-f]{64}\z/)
     |> validate_length(:workload, max: 128, count: :bytes)
     |> validate_format(:fix_sha, ~r/\A[0-9a-f]{40}(?:[0-9a-f]{24})?\z/)
     |> validate_list(:releases)
@@ -236,6 +300,7 @@ defmodule Backplane.Diagnostics.Resolutions do
              %Resolution{active: true} = current <- lock_resolution(id) do
           next = update.(issue, current)
           audit!(issue.id, action, actor, id)
+          refresh_report!(issue.id)
           {:ok, next}
         else
           _ -> {:error, :not_found}
@@ -249,28 +314,29 @@ defmodule Backplane.Diagnostics.Resolutions do
     updated = struct(resolution, delta)
     ready = eligible?(issue.category, updated)
 
+    observation_state =
+      if resolution.recurrence_event_key, do: "recurred", else: "insufficient_coverage"
+
     fields =
       cond do
         ready and is_nil(resolution.activation_at) ->
-          Map.put(delta, :activation_at, DateTime.utc_now())
+          Map.merge(delta, %{
+            activation_at: DateTime.utc_now(),
+            observation_state: observation_state
+          })
 
         not ready ->
           Map.merge(delta, %{
             activation_at: nil,
-            deployment_state: "not_observed",
-            observation_state: "insufficient_coverage",
-            deployed_at: nil
+            observation_state: observation_state
           })
 
         true ->
           delta
       end
 
-    if not ready,
-      do:
-        Repo.delete_all(from(row in Observation, where: row.resolution_id == ^resolution.id),
-          log: false
-        )
+    if not ready and issue.status == "resolved",
+      do: issue |> change(status: "observing") |> Repo.update!(log: false)
 
     resolution |> change(fields) |> Repo.update!(log: false)
   end
@@ -282,19 +348,29 @@ defmodule Backplane.Diagnostics.Resolutions do
        when state in ["implemented", "merged"] do
     case category do
       "software_defect" -> is_binary(resolution.fix_sha)
-      _ -> is_binary(resolution.change_identity) or is_binary(resolution.fix_sha)
+      "configuration_or_compatibility" -> is_binary(resolution.config_digest)
+      category when category in ~w(environment_failure upstream_failure) -> false
+      _ -> is_binary(resolution.config_digest) or is_binary(resolution.fix_sha)
     end
   end
 
   defp eligible?(_, _), do: false
 
   defp coverage_fact?(
-         %Event{id: key, event_type: "run_finished", release: release, body: %{} = body},
+         %Event{
+           id: key,
+           event_type: "run_finished",
+           historical: false,
+           release: release,
+           body: %{} = body
+         },
          %Run{
            run_id: run_id,
            workload: workload,
            state_event_key: key,
            source_gap: false,
+           sampled: false,
+           truncated: false,
            clock_skew: false
          }
        )
@@ -302,10 +378,69 @@ defmodule Backplane.Diagnostics.Resolutions do
     quality = body["quality"] || %{}
 
     body["result"]["outcome"] in @terminal_outcomes and
-      not (quality["sampled"] == true or quality["source_gap"] != nil)
+      not (quality["sampled"] == true or quality["truncated"] == true or
+             quality["source_gap"] != nil)
   end
 
   defp coverage_fact?(_, _), do: false
+
+  defp incomplete_run?(%Run{} = run, opts),
+    do:
+      run.source_gap or run.sampled or run.truncated or run.clock_skew or
+        Keyword.get(opts, :source_gap, false)
+
+  defp incomplete_run?(_, _), do: false
+
+  defp invalidate_coverage(run) do
+    candidates =
+      Repo.all(
+        from resolution in Resolution,
+          join: observation in Observation,
+          on: observation.resolution_id == resolution.id,
+          where:
+            resolution.active and observation.source_id == ^run.source_id and
+              observation.run_id == ^run.run_id,
+          order_by: resolution.issue_id,
+          limit: 100,
+          select: resolution
+      )
+
+    Enum.each(candidates, fn candidate ->
+      issue = lock_issue(candidate.issue_id)
+      resolution = lock_resolution(candidate.id)
+
+      invalidated =
+        Repo.exists?(
+          from action in ManagementAction,
+            where:
+              action.issue_id == ^issue.id and action.action == @coverage_invalidated and
+                action.entity_id == ^run.id
+        )
+
+      if resolution.active and not invalidated do
+        # This action's entity is the native Run. Keep the original terminal observation intact.
+        audit!(issue.id, @coverage_invalidated, "diagnostics-projector", run.id)
+
+        if resolution.observation_state != "recurred" do
+          healthy =
+            eligible?(issue.category, resolution) and not is_nil(resolution.activation_at) and
+              healthy_observation?(coverage(resolution.id), resolution)
+
+          resolution
+          |> change(
+            observation_state:
+              if(healthy, do: "healthy_observation", else: "insufficient_coverage")
+          )
+          |> Repo.update!(log: false)
+
+          if not healthy and issue.status == "resolved",
+            do: issue |> change(status: "observing") |> Repo.update!(log: false)
+        end
+
+        refresh_report!(issue.id)
+      end
+    end)
+  end
 
   defp observe_coverage(event, run) do
     candidates =
@@ -323,7 +458,9 @@ defmodule Backplane.Diagnostics.Resolutions do
       issue = lock_issue(candidate.issue_id)
       resolution = lock_resolution(candidate.id)
 
-      if applicable?(resolution, event) and resolution.observation_state != "recurred" do
+      if eligible?(issue.category, resolution) and applicable?(resolution, event, run) and
+           DateTime.compare(run.first_seen_at, resolution.activation_at) != :lt and
+           resolution.observation_state != "recurred" do
         outcome = get_in(event.body, ["result", "outcome"])
         track_run(resolution, issue, event, run.run_id, outcome)
       end
@@ -351,9 +488,7 @@ defmodule Backplane.Diagnostics.Resolutions do
     if inserted == 1 do
       coverage = coverage(resolution.id)
 
-      healthy =
-        coverage.healthy >= resolution.min_runs and coverage.runs == coverage.healthy and
-          DateTime.diff(coverage.last, coverage.first, :second) >= resolution.min_seconds
+      healthy = healthy_observation?(coverage, resolution)
 
       resolution
       |> change(
@@ -368,14 +503,22 @@ defmodule Backplane.Diagnostics.Resolutions do
         |> change(status: if(healthy, do: "resolved", else: "observing"))
         |> Repo.update!(log: false)
       end
+
+      refresh_report!(issue.id)
     end
   end
 
-  defp observe_recurrence(event, issue_id) do
+  defp healthy_observation?(coverage, resolution) do
+    coverage.healthy >= resolution.min_runs and coverage.runs == coverage.healthy and
+      DateTime.diff(coverage.last, coverage.first, :second) >= resolution.min_seconds
+  end
+
+  defp observe_recurrence(event, run, issue_id) do
     with %Issue{} = issue <- lock_issue(issue_id),
          %Resolution{} = current <- for_issue(issue_id),
          %Resolution{} = resolution <- lock_resolution(current.id),
-         true <- applicable?(resolution, event),
+         true <- eligible?(issue.category, resolution),
+         true <- applicable?(resolution, event, run),
          true <- resolution.observation_state != "recurred" do
       resolution
       |> change(
@@ -388,22 +531,51 @@ defmodule Backplane.Diagnostics.Resolutions do
 
       issue |> change(status: "reopened") |> Repo.update!(log: false)
       queue_recurrence(issue_id, event)
+      refresh_report!(issue_id)
     end
   end
 
   defp applicable?(
          %Resolution{active: true, activation_at: %DateTime{} = activated} = resolution,
-         event
+         event,
+         run
        ) do
+    workload = get_in(event.body, ["result", "workload"]) || Map.get(run || %{}, :workload)
+
     event.release in resolution.releases and event.source_id in resolution.source_ids and
+      get_in(event.body, ["version", "repository"]) == resolution.repository and
+      workload == resolution.workload and
       (is_nil(resolution.fix_sha) or event.git_sha == resolution.fix_sha) and
-      DateTime.compare(event.occurred_at, activated) != :lt
+      (is_nil(resolution.config_digest) or
+         get_in(event.body, ["version", "config_digest"]) == resolution.config_digest) and
+      DateTime.compare(event.occurred_at, activated) != :lt and
+      not covered_by_prior_revision?(resolution, run)
   end
 
-  defp applicable?(_, _), do: false
+  defp applicable?(_, _, _), do: false
+
+  defp covered_by_prior_revision?(resolution, %Run{} = run) do
+    Repo.exists?(
+      from observation in Observation,
+        join: prior in Resolution,
+        on: prior.id == observation.resolution_id,
+        where:
+          prior.issue_id == ^resolution.issue_id and prior.id != ^resolution.id and
+            observation.source_id == ^run.source_id and observation.run_id == ^run.run_id
+    )
+  end
+
+  defp covered_by_prior_revision?(_, _), do: false
 
   defp queue_recurrence(issue_id, event) do
     Issues.enqueue_change(issue_id, event.id, "reopened", DateTime.utc_now())
+  end
+
+  defp refresh_report!(issue_id) do
+    case Reports.refresh_current(issue_id, "verification_changed") do
+      {:ok, _} -> :ok
+      {:error, reason} -> Repo.rollback(reason)
+    end
   end
 
   defp lock_issue(id),

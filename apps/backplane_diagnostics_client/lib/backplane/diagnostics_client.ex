@@ -30,6 +30,14 @@ defmodule Backplane.DiagnosticsClient do
             ~r/\A[^\x00-\x1f]{1,128}\z/
           )
 
+        version =
+          put_version(
+            version,
+            "config_digest",
+            System.get_env("BACKPLANE_DIAGNOSTICS_CONFIG_DIGEST"),
+            ~r/\A[0-9a-f]{64}\z/
+          )
+
         instance = System.get_env("BACKPLANE_DIAGNOSTICS_SERVICE_INSTANCE")
 
         opts =

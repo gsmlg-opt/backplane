@@ -3,7 +3,7 @@ defmodule Backplane.Diagnostics.ReportScheduler do
   use GenServer
   import Ecto.Query
 
-  alias Backplane.Diagnostics.{Issues, Reports}
+  alias Backplane.Diagnostics.Reports
   alias Backplane.Diagnostics.Issues.Change
   alias Backplane.Repo
 
@@ -53,23 +53,7 @@ defmodule Backplane.Diagnostics.ReportScheduler do
   end
 
   defp refresh_change(change, now) do
-    issue = Issues.get(change.issue_id)
-    previous = Reports.get(issue.id)
-    revision = if previous, do: previous.revision + 1, else: 1
-
-    snapshot = %{
-      id: issue.id,
-      status: issue.status,
-      category: issue.category,
-      severity: issue.severity,
-      counts: Issues.counts(issue.id),
-      events: Issues.events(issue.id, limit: 8),
-      occurrence_ids: Enum.map(Issues.occurrences(issue.id, limit: 8), & &1.id),
-      confirmed_contract_violation:
-        issue.category == "agent_quality" and issue.severity in ["high", "critical"]
-    }
-
-    case Reports.refresh(snapshot, change: change.kind, revision: revision, now: now) do
+    case Reports.refresh_current(change.issue_id, change.kind, now: now) do
       {:ok, _} ->
         Repo.delete!(change, log: false)
         {:ok, :refreshed}

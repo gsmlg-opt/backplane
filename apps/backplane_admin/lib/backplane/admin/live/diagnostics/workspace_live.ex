@@ -36,7 +36,7 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    {:ok, assign(socket, evidence: nil, selected_issue: nil)}
+    {:ok, assign(socket, evidence: nil, selected_issue: nil, resolution_errors: [])}
   end
 
   @impl true
@@ -180,12 +180,34 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
         %{assigns: %{selected_issue: id}} = socket
       )
       when is_integer(id) do
+    socket = assign(socket, :resolution_values, attrs)
+
     attrs =
       attrs
       |> Map.update("releases", [], &split_list/1)
       |> Map.update("source_ids", [], &split_list/1)
 
-    action_feedback(socket, Resolutions.propose(id, attrs, "admin"), "Fix scope recorded")
+    save_resolution(socket, Resolutions.propose(id, attrs, "admin"), "Fix scope recorded")
+  end
+
+  def handle_event(
+        "replace-fix",
+        %{"resolution" => attrs, "previous" => previous},
+        %{assigns: %{selected_issue: issue_id, resolution: %{id: id}}} = socket
+      )
+      when is_integer(issue_id) do
+    if previous == to_string(id) do
+      socket = assign(socket, :resolution_values, attrs)
+
+      attrs =
+        attrs
+        |> Map.update("releases", [], &split_list/1)
+        |> Map.update("source_ids", [], &split_list/1)
+
+      save_resolution(socket, Resolutions.replace(id, attrs, "admin"), "Fix scope replaced")
+    else
+      {:noreply, put_flash(socket, :error, "The active fix changed. Reload the issue and retry.")}
+    end
   end
 
   def handle_event(
@@ -232,6 +254,16 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
   end
 
   def handle_event(_, _, socket), do: {:noreply, socket}
+
+  defp save_resolution(socket, {:error, %Ecto.Changeset{} = changeset}, _) do
+    errors =
+      for {field, {message, _}} <- changeset.errors,
+          do: "#{state_label(field)} #{message}"
+
+    {:noreply, assign(socket, :resolution_errors, errors)}
+  end
+
+  defp save_resolution(socket, result, message), do: action_feedback(socket, result, message)
 
   defp action_feedback(socket, {:ok, _}, message) do
     id = socket.assigns.selected_issue
@@ -284,6 +316,9 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
         analysis: Analyses.latest(id),
         repair: RepairTasks.get(id),
         resolution: resolution,
+        resolution_history: Resolutions.history(id),
+        resolution_values: resolution_values(resolution),
+        resolution_errors: [],
         occurrences: Issues.occurrences(id, limit: 10),
         coverage: if(resolution, do: Resolutions.coverage(resolution.id))
       )
@@ -357,6 +392,26 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
   end
 
   defp setting_value(_, _), do: :error
+
+  defp resolution_values(nil), do: %{"min_runs" => 10, "min_seconds" => 3600}
+
+  defp resolution_values(resolution) do
+    resolution
+    |> Map.take([
+      :repository,
+      :fix_sha,
+      :change_identity,
+      :config_digest,
+      :releases,
+      :source_ids,
+      :workload,
+      :min_runs,
+      :min_seconds
+    ])
+    |> Map.new(fn {key, value} ->
+      {Atom.to_string(key), if(is_list(value), do: Enum.join(value, ", "), else: value)}
+    end)
+  end
 
   defp state_label(nil), do: "Unavailable"
 

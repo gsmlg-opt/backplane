@@ -1,7 +1,7 @@
 defmodule Backplane.Diagnostics.Reports do
   @moduledoc "Deterministic per-issue reports, analysis trigger policy and internal notifications."
 
-  alias Backplane.Diagnostics.{Analyses, Evidence}
+  alias Backplane.Diagnostics.{Analyses, Evidence, Issues, Resolutions}
   alias Backplane.Diagnostics.Events.Event
   alias Backplane.DiagnosticsClient.Redaction
   alias Backplane.Repo
@@ -58,6 +58,38 @@ defmodule Backplane.Diagnostics.Reports do
     end
   end
 
+  @doc "Refreshes current issue and verification facts under the report serialization lock."
+  def refresh_current(issue_id, change, opts \\ []) do
+    Repo.transact(
+      fn ->
+        lock_report(issue_id)
+        issue = Issues.get(issue_id)
+        prior = get(issue_id)
+
+        snapshot = %{
+          id: issue.id,
+          status: issue.status,
+          category: issue.category,
+          severity: issue.severity,
+          counts: Issues.counts(issue.id),
+          events: Issues.events(issue.id, limit: 8),
+          occurrence_ids: Enum.map(Issues.occurrences(issue.id, limit: 8), & &1.id),
+          confirmed_contract_violation:
+            issue.category == "agent_quality" and issue.severity in ["high", "critical"]
+        }
+
+        refresh(
+          snapshot,
+          Keyword.merge(opts,
+            change: change,
+            revision: if(prior, do: prior.revision + 1, else: 1)
+          )
+        )
+      end,
+      log: false
+    )
+  end
+
   @doc "Refreshes a trusted projection snapshot and preserves its monotonic report revision."
   def refresh(%{id: issue_id} = issue, opts \\ []) when is_integer(issue_id) and issue_id > 0 do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
@@ -77,11 +109,7 @@ defmodule Backplane.Diagnostics.Reports do
   defp upsert(issue, revision, change, now, opts) do
     Repo.transact(
       fn ->
-        Repo.query!(
-          "SELECT pg_advisory_xact_lock(hashtextextended('diagnostics-report:' || $1::bigint::text, 0))",
-          [issue.id],
-          log: false
-        )
+        lock_report(issue.id)
 
         prior = Repo.get(Report, issue.id, log: false)
 
@@ -154,10 +182,47 @@ defmodule Backplane.Diagnostics.Reports do
       "occurrences" => count(counts[:occurrences]),
       "affected_runs" => count(counts[:runs]),
       "evidence_ids" => (bundle && Enum.map(bundle.payload["references"], & &1["id"])) || [],
-      "quality" => quality(issue.events, bundle)
+      "quality" => quality(issue.events, bundle),
+      "resolution" => resolution_snapshot(issue.id)
     }
 
     if summary = issue[:summary], do: Map.put(body, "summary", bounded_text(summary)), else: body
+  end
+
+  defp resolution_snapshot(issue_id) do
+    case Resolutions.for_issue(issue_id) do
+      nil ->
+        nil
+
+      resolution ->
+        scope =
+          Map.take(resolution, [
+            :id,
+            :supersedes_id,
+            :repository,
+            :fix_sha,
+            :config_digest,
+            :releases,
+            :source_ids,
+            :workload,
+            :test_state,
+            :implementation_state,
+            :deployment_state,
+            :observation_state
+          ])
+
+        scope
+        |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
+        |> Map.put("coverage", Map.take(Resolutions.coverage(resolution.id), [:runs, :healthy]))
+    end
+  end
+
+  defp lock_report(issue_id) do
+    Repo.query!(
+      "SELECT pg_advisory_xact_lock(hashtextextended('diagnostics-report:' || $1::bigint::text, 0))",
+      [issue_id],
+      log: false
+    )
   end
 
   defp quality(events, bundle) do

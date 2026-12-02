@@ -4,12 +4,18 @@ defmodule Backplane.Admin.LayoutsTest do
   alias Backplane.Admin.Layouts
 
   test "desktop grouping keeps standalone links before the separate System groups" do
-    assert [links, monitor, logs] = Layouts.left_nav_groups("/system/monitor/plans")
+    assert [links, monitor, diagnostics, logs] = Layouts.left_nav_groups("/system/monitor/plans")
 
-    assert [links.id, monitor.id, logs.id] == ["links-system-config", "monitor", "log"]
+    assert [links.id, monitor.id, diagnostics.id, logs.id] == [
+             "links-system-config",
+             "monitor",
+             "diagnostics",
+             "log"
+           ]
 
     assert Enum.map(links.items, & &1.to) == [
              "/system/config",
+             "/system/proxies",
              "/system/appearance",
              "/system/clients",
              "/system/endpoints",
@@ -20,6 +26,13 @@ defmodule Backplane.Admin.LayoutsTest do
     assert Enum.map(monitor.items, & &1.to) == [
              "/system/monitor/plans",
              "/system/monitor/api-usage"
+           ]
+
+    assert Enum.map(diagnostics.items, & &1.to) == [
+             "/system/diagnostics",
+             "/system/diagnostics/health",
+             "/system/diagnostics/settings",
+             "/system/diagnostics/resolutions"
            ]
 
     assert hd(logs.items).to == "/system/logs/llm"
@@ -77,6 +90,27 @@ defmodule Backplane.Admin.LayoutsTest do
           {"/system/credentials/new", "system-credentials"}
         ] do
       assert Layouts.active_left_nav_id(path) == expected_id
+    end
+  end
+
+  test "Diagnostics siblings and issue details each have one navigation owner" do
+    for {path, expected_id} <- [
+          {"/system/diagnostics", "system-diagnostics"},
+          {"/system/diagnostics/issues/123", "system-diagnostics"},
+          {"/system/diagnostics/runs/source/run", "system-diagnostics"},
+          {"/system/diagnostics/health", "system-diagnostics-health"},
+          {"/system/diagnostics/settings", "system-diagnostics-settings"},
+          {"/system/diagnostics/resolutions", "system-diagnostics-resolutions"}
+        ] do
+      assert Layouts.active_left_nav_id(path) == expected_id
+
+      matches =
+        path
+        |> Layouts.left_nav_items()
+        |> Enum.flat_map(fn group -> Map.get(group, :items, [group]) end)
+        |> Enum.filter(&Layouts.active_left_nav?(path, &1))
+
+      assert length(matches) == 1
     end
   end
 

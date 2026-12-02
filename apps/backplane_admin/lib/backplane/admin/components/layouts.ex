@@ -382,6 +382,15 @@ defmodule Backplane.Admin.Layouts do
               %{
                 label: dgettext("navigation", "Issues"),
                 path: "/system/diagnostics",
+                match:
+                  if(
+                    String.starts_with?(current_path, [
+                      "/system/diagnostics/issues/",
+                      "/system/diagnostics/runs/"
+                    ]),
+                    do: :prefix,
+                    else: :exact
+                  ),
                 icon: "alert-circle-outline"
               },
               %{

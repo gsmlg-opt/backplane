@@ -3,7 +3,16 @@ defmodule Backplane.Admin.DiagnosticsTest do
 
   import Phoenix.LiveViewTest
 
-  alias Backplane.Diagnostics.{Events, Issues, Projector, ReportScheduler, Sources}
+  alias Backplane.Diagnostics.{
+    Events,
+    Issues,
+    Projector,
+    ReportScheduler,
+    Reports,
+    Resolutions,
+    Sources
+  }
+
   alias Backplane.DiagnosticsClient.{Envelope, Receipt}
   alias Backplane.Repo
 
@@ -103,6 +112,55 @@ defmodule Backplane.Admin.DiagnosticsTest do
 
     assert {:ok, _, html} = live(conn, "/system/diagnostics/issues/#{split.id}")
     assert html =~ "Merged into"
+  end
+
+  test "records and corrects a fix with retained history and current report feedback", %{
+    conn: conn
+  } do
+    {issue, source} = sample_issue()
+    {:ok, view, _} = live(conn, "/system/diagnostics/issues/#{issue.id}")
+
+    attrs = %{
+      "repository" => "fixture/app",
+      "fix_sha" => String.duplicate("a", 40),
+      "change_identity" => "",
+      "config_digest" => "",
+      "releases" => "wrong-release",
+      "source_ids" => source,
+      "workload" => "fixture",
+      "min_runs" => "2",
+      "min_seconds" => "0"
+    }
+
+    assert view |> form("#diagnostic-propose-fix", %{"resolution" => attrs}) |> render_submit() =~
+             "Fix scope recorded"
+
+    previous = Resolutions.for_issue(issue.id)
+    assert has_element?(view, "#diagnostics-fix-scope summary", "Replace or correct fix scope")
+
+    assert view
+           |> form("#diagnostic-propose-fix", %{
+             "resolution" => %{attrs | "fix_sha" => "incorrect"}
+           })
+           |> render_submit() =~ "Fix sha has invalid format"
+
+    assert Resolutions.for_issue(issue.id).id == previous.id
+    assert has_element?(view, "#diagnostics-fix-scope[open]")
+
+    corrected = %{attrs | "fix_sha" => String.duplicate("b", 40), "releases" => "correct-release"}
+
+    assert view
+           |> form("#diagnostic-propose-fix", %{"resolution" => corrected})
+           |> render_submit() =~ "Fix scope replaced"
+
+    current = Resolutions.for_issue(issue.id)
+    assert current.supersedes_id == previous.id
+    assert has_element?(view, "#diagnostics-fix-history")
+    assert has_element?(view, "#diagnostics-fix-#{previous.id}", "Superseded")
+    assert has_element?(view, "#diagnostics-fix-#{current.id}", "Active")
+    assert Resolutions.get(previous.id).releases == ["wrong-release"]
+    assert Reports.get(issue.id).body["resolution"]["id"] == current.id
+    assert Reports.get(issue.id).body["status"] == Issues.get(issue.id).status
   end
 
   defp sample_issue(copies \\ 1) do

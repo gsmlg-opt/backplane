@@ -104,21 +104,27 @@
 
         <section class="space-y-3" aria-labelledby="diagnostics-resolution-heading">
           <h2 id="diagnostics-resolution-heading" class="text-xl font-semibold">Fix verification</h2>
-          <details :if={!@resolution} class="space-y-2">
-            <summary class="cursor-pointer font-medium">Record fix scope</summary>
-            <form id="diagnostic-propose-fix" phx-submit="propose-fix" class="grid gap-3 sm:grid-cols-2">
-              <.dm_input name="resolution[repository]" id="fix-repository" label="Repository" required />
-              <.dm_input name="resolution[fix_sha]" id="fix-sha" label="Fix Git SHA" />
-              <.dm_input name="resolution[change_identity]" id="fix-change" label="Configuration or provider change" />
-              <.dm_input name="resolution[releases]" id="fix-releases" label="Applicable builds (comma separated)" required />
-              <.dm_input name="resolution[source_ids]" id="fix-sources" label="Sources (comma separated)" required />
-              <.dm_input name="resolution[workload]" id="fix-workload" label="Workload" required />
-              <.dm_input name="resolution[min_runs]" id="fix-runs" label="Minimum healthy runs" type="number" value="10" min="1" required />
-              <.dm_input name="resolution[min_seconds]" id="fix-window" label="Minimum observation window in seconds" type="number" value="3600" min="0" required />
-              <div><.dm_btn type="submit" variant="primary">Save fix scope</.dm_btn></div>
+          <details id="diagnostics-fix-scope" open={@resolution_errors != []} class="space-y-2">
+            <summary class="cursor-pointer font-medium">{if @resolution, do: "Replace or correct fix scope", else: "Record fix scope"}</summary>
+            <p :if={@resolution} class="text-sm text-on-surface-variant">A replacement starts new verification and coverage. The current fix and its evidence remain in history.</p>
+            <p :for={error <- @resolution_errors} role="alert" class="text-error">{error}</p>
+            <form id="diagnostic-propose-fix" phx-submit={if @resolution, do: "replace-fix", else: "propose-fix"} class="grid gap-3 sm:grid-cols-2">
+              <input :if={@resolution} type="hidden" name="previous" value={@resolution.id} />
+              <.dm_input name="resolution[repository]" value={@resolution_values["repository"]} id="fix-repository" label="Repository" required />
+              <.dm_input name="resolution[fix_sha]" value={@resolution_values["fix_sha"]} id="fix-sha" label="Fix Git SHA" />
+              <.dm_input name="resolution[change_identity]" value={@resolution_values["change_identity"]} id="fix-change" label="Change description" />
+              <.dm_input name="resolution[config_digest]" value={@resolution_values["config_digest"]} id="fix-config-digest" label="Deployed configuration digest" />
+              <p class="text-sm text-on-surface-variant sm:col-span-2">Use the 64-character digest of a non-secret configuration or deployment manifest emitted as version.config_digest. Descriptions alone do not verify deployment.</p>
+              <.dm_input name="resolution[releases]" value={@resolution_values["releases"]} id="fix-releases" label="Applicable builds (comma separated)" required />
+              <.dm_input name="resolution[source_ids]" value={@resolution_values["source_ids"]} id="fix-sources" label="Sources (comma separated)" required />
+              <.dm_input name="resolution[workload]" value={@resolution_values["workload"]} id="fix-workload" label="Workload" required />
+              <.dm_input name="resolution[min_runs]" id="fix-runs" label="Minimum healthy runs" type="number" value={@resolution_values["min_runs"]} min="1" required />
+              <.dm_input name="resolution[min_seconds]" id="fix-window" label="Minimum observation window in seconds" type="number" value={@resolution_values["min_seconds"]} min="0" required />
+              <div><.dm_btn type="submit" variant="primary" phx-disable-with="Saving…">{if @resolution, do: "Replace fix scope", else: "Save fix scope"}</.dm_btn></div>
             </form>
           </details>
           <div :if={@resolution} class="space-y-3">
+            <p>Active fix #{@resolution.id}<span :if={@resolution.supersedes_id}> · Replaces fix #{@resolution.supersedes_id}</span></p>
             <p>{state_label(@resolution.test_state)} · {state_label(@resolution.implementation_state)} · {state_label(@resolution.deployment_state)} · {state_label(@resolution.observation_state)}</p>
             <p>Healthy runs {@coverage.healthy} / {@coverage.runs}. Required {@resolution.min_runs}.</p>
             <form id="diagnostic-record-check" phx-submit="record-check" class="flex flex-wrap items-end gap-2">
@@ -131,6 +137,19 @@
               <.dm_btn type="submit" variant="outline">Save implementation state</.dm_btn>
             </form>
           </div>
+          <details :if={length(@resolution_history) > 1} id="diagnostics-fix-history" class="space-y-2">
+            <summary class="cursor-pointer font-medium">Recent fix history</summary>
+            <ul class="space-y-3">
+              <li :for={fix <- @resolution_history} id={"diagnostics-fix-#{fix.id}"} class="break-all text-sm">
+                Fix #{fix.id} · {if fix.active, do: "Active", else: "Superseded"}
+                <span :if={fix.supersedes_id}> · Replaces fix #{fix.supersedes_id}</span>
+                <p>{fix.repository} · {fix.fix_sha || fix.config_digest || "Deployment identity unavailable"}</p>
+                <p>{Enum.join(fix.releases, ", ")} · {Enum.join(fix.source_ids, ", ")} · {fix.workload}</p>
+                <p :if={fix.recurrence_event_key}>Recurrence event #{fix.recurrence_event_key}</p>
+                <p>{state_label(fix.test_state)} · {state_label(fix.deployment_state)} · {state_label(fix.observation_state)}</p>
+              </li>
+            </ul>
+          </details>
         </section>
       <% {:error, _} -> %>
         <p role="status">Diagnostic issue could not be located.</p>
