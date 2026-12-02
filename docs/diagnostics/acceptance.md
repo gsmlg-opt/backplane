@@ -2,7 +2,57 @@
 
 This record covers the [design](backplane-diagnostics-design.md), the [implementation plan](../superpowers/plans/2026-11-28-backplane-diagnostics.md), and the [operating procedure](operations.md).
 
-## Candidate and test environment
+## December 2 diagnostics review
+
+The review compared `0cb154bbe90ae394fbf4c9d422bf2896fc90db36` with local `main` at `61dfd473733df8077ca347e44b969b3bbb7116a3` (32 later commits). The initial checkout was clean. Relevant intervening changes included the Admin workspace, issue regrouping and query pagination, Host Channel additions, and release packaging. All seven failure paths still existed at the start of this repair. The evidence below applies to the local, uncommitted changes on that HEAD.
+
+| Finding | Evidence at the start of the review | Local regression and observable outcome |
+| --- | --- | --- |
+| F1 | `Detectors.exception/1` excluded `process_exit`. Empty findings only sought existing corroboration. | `projector_test.exs` ingests a Host-only exit and projects an Issue with unknown cause and unavailable stack. The report scheduler and controlled analysis client exercise the real queue. Process/service exit, log and artifact evidence retain a single Occurrence. Normal exits, cancellation and missing heartbeat are covered separately. |
+| F2 | Both managed-handler rescue clauses in `MCP.Dispatch` converted exceptions to public strings before observation. | `diagnostics_dispatch_test.exs` registers both real handler arities and drives Dispatch → Reporter → ingest → Projector → report. It checks exception type, nonempty original stack, tool identity, exact counts, ordinary errors, MCP error results, success and recursion protection. |
+| F3 | `Spool.settle` cleared confirmed bodies while retaining every key. Sealing and checkpointing left the keys allocated. | `spool_lifecycle_test.exs` drives the real Turso owner and uploader across 24 epochs and 2,400 events under a 2 MiB disk budget. The fixture asserts cumulative canonical bytes exceed four times that budget, successful new admission, and bounded physical usage. All 24 contiguous closures fit in one durable range. Separate cases cover a missing ordinal, restart, and resuming admission from a quota-saturated database with zero body bytes. Other cases interrupt the owner's maintenance transaction, replay closed epochs and upgrade a previous-format spool. `diagnostics_delivery_test.exs` exercises bound closure and replay across real HTTP, WebSocket, PostgreSQL and a Host restart. |
+| F4 | `Resolutions.applicable?` compared release, source and optional SHA. A free-text change description could activate observation. | `resolutions_test.exs` runs actual ingest and projection with mismatched repository, source, workload, configuration digest and old or incomplete runs. Matching evidence advances the new scope. Late sampling, truncation or source-gap evidence withdraws the run’s coverage and updates an already resolved Issue without recording a recurrence. External provider/environment recovery lacks an independent v1 identity and stays unobserved. |
+| F5 | The unique active Resolution had no replacement operation. Admin hid creation once it existed. | The resolution and Admin tests cover A → verified → recurred → B → verified, correction of an identity, stale writes, distinct-connection contenders and rollback of a failed audit. `diagnostics_resolution_identity_test.exs` upgrades seeded prior conclusions while retaining their historical checks and runs. |
+| F6 | `Runner.emit_records` required every item to succeed before clearing the batch. An expired or dead-letter retry returned a generic failure. | `runner_recovery_test.exs` stops the worker after local acceptance and before cursor completion, changes disposition and restarts. New sampling resumes, mixed acknowledgements advance individually, and the cursor retains the terminal loss. Frozen pending content and source identity survive recovery. |
+| F7 | The original projection migration created, referenced and dropped an unqualified sequence. Replaying the unmodified HEAD migration against a populated default schema reproduced PostgreSQL's `diagnostics_issue_change_revisions already exists`. | `diagnostics_revision_sequence_test.exs` exercises two prefixes, their defaults, rollback and a legacy cross-schema binding with existing revisions. A forward migration changes only the misbound default and preserves the old sequence for other users. |
+
+Use a disposable PostgreSQL 17/pgvector cluster with its own Unix socket, `MIX_ENV=test`, `PGHOST` pointing at that socket, and a dedicated `MIX_TEST_PARTITION`. Apply migrations to the corresponding `backplane_test<partition>` database first. Tests use local tools, sources and model stubs. The cumulative spool load uses a controlled remote receiver. The separate two-hop fixture uses the actual gateway.
+
+### Reproduce the December review
+
+The local run used the repository Nix profile with Elixir 1.18.5, OTP 28, PostgreSQL 17.11, pgvector 0.8.2 and the locked `ex_turso` 3.2.0. On this Apple Silicon machine the system linker produced an unloadable native library. Relinking the locked crate in the temporary build with Nix LLVM 21.1.8 and the Nix macOS SDK 14.4 allowed the Turso owner and recovery tests to run. The repository lockfile and release configuration were preserved.
+
+```sh
+# In the repo Nix environment, with PGHOST and MIX_TEST_PARTITION set to the disposable database
+export MIX_ENV=test
+export BACKPLANE_DIAGNOSTICS_PREVIOUS_REF=9334ba6a8c02c5483b001a85d076b967495ffcea
+mix test apps/backplane_diagnostics_client/test apps/backplane_diagnostics/test \
+  apps/backplane_host_agent/test/backplane/host_agent/diagnostics \
+  apps/backplane_host_agent/test/backplane/host_agent/{application,memory_router}_test.exs \
+  apps/backplane_api/test/backplane/api/{diagnostics_delivery,channels/host_agent_channel}_test.exs \
+  apps/backplane_admin/test/backplane/admin/{live/diagnostics,layouts,route_boundary,endpoint}_test.exs \
+  apps/backplane_mcp/test/backplane/{mcp/dispatch,mcp/diagnostics_dispatch,services/diagnostics}_test.exs \
+  apps/backplane_system/test/backplane/repo/migrations/{diagnostics_resolution_identity,diagnostics_revision_sequence}_test.exs
+(cd apps/backplane_system && mix test test/backplane/repo/migrations/{reconcile_indexed_client_credentials,diagnostics_revision_sequence}_test.exs)
+bash scripts/verify_diagnostics_client_package.sh
+mix compile --warnings-as-errors
+mix format --check-formatted
+mix credo --strict
+mix dialyzer --force-check
+mix run --no-start test/ci_workflow_test.exs
+mix run --no-start -e 'Enum.each(~w(test/release_config_test.exs test/hex_release_dependencies_test.exs test/release_workflow_split_test.exs), &Code.require_file/1)'
+```
+
+### Results and remaining checks
+
+- The final scope command passed **297 tests, 0 failures**. Counts by app were Client 19, System migrations 4, Diagnostics 47, MCP 42, Admin 35, Host 97 and API 53. The Host suite included targeted operator seal retries before and after compaction, a full older schema upgrade and collector recovery with two independently rotating sources. The earlier gateway capability fixture ran against the pinned Git revision above. Sigma, Synapsis and Samgita were outside this review run.
+- The isolated package consumer compiled and delivered an event. The workflow contract passed 9 tests and the release contracts passed 57. Warnings-as-errors compilation, repository formatting and explicit changed-file formatting passed.
+- Chrome DevTools verified Fix Verification in the real Admin LiveView at 1440 × 1000 and 390 × 844. Invalid input retained the previous active fix. A corrected submission changed the active revision and displayed predecessor history. The Issue, Run, Collection Health, Analysis Settings and Fix Verification pages each selected the expected navigation item. Moonlight and Sunshine showed no horizontal overflow. Assets were built in a temporary directory from the declared dependencies because the existing local assets were stale.
+- The broader System migration command completed 19 tests with one failure. The unchanged public-first fresh-install test now reaches `20261130000002_create_canonical_auth_identities.exs` and fails on `auth_identity_cutovers_pkey`. Both Diagnostics prefix tests passed, including complete installs with the schema-specific search path required by the later migrations.
+- Repository-wide strict Credo reported one existing finding in `backplane_auth/lib/backplane/auth/oauth.ex:500`. Strict Credo on the changed Elixir sources and tests passed. Test-environment Dialyzer emitted 19 unsuppressed diagnostics in unchanged files, including `backplane_diagnostics/lib/backplane/diagnostics/analyses.ex:327` at `Task.yield/2`. These warnings point to files unchanged by these repairs. CI also reported a Dialyzer failure for the unmodified HEAD in its separate development environment. [Current HEAD Dialyzer job](https://github.com/gsmlg-opt/backplane/actions/runs/46670143862/job/142722805624)
+- The named historical Test run reports success for its Memory app job. On the unmodified current HEAD, the remote Memory app job failed downloading Ubuntu’s `build-essential` before tests began. This review has no current performance measurement for Memory. [Historical Test run](https://github.com/gsmlg-opt/backplane/actions/runs/46181045340) · [Current HEAD Memory job](https://github.com/gsmlg-opt/backplane/actions/runs/46670143953/job/142722806902)
+
+## Historical candidate and test environment
 
 | Component | Checked-out base plus diagnostics changes |
 | --- | --- |
@@ -12,15 +62,15 @@ This record covers the [design](backplane-diagnostics-design.md), the [implement
 | Synapsis | `a90555cf2564da400c11a993cfdc3c399f4b2bcc` |
 | Samgita | `df4d76958b3eac7db600af3dcedce9898ec712e7` |
 
-The integration fixtures used local synthetic data on Darwin arm64 with Elixir 1.20.4, OTP 28, PostgreSQL 17.12 with pgvector, and `ex_turso` 3.1.18. The focused integration suite and the browser/model trials used disposable database instances. The source versions above identify the starting commits, with the diagnostics implementation still in each working tree.
+The integration fixtures used local synthetic data on Darwin arm64 with Elixir 1.20.4, OTP 28, PostgreSQL 17.12 with pgvector, and `ex_turso` 3.1.18. The focused integration suite and the browser/model trials used disposable database instances. The source versions above identify the historical starting commits, with the diagnostics implementation still in each working tree. Product pilot results below are historical candidate evidence. This repair run exercised only Backplane and its packaged client.
 
 The SDK has its own process-local context and closed event schema. Existing Observability Context informed correlation, while Event and Redaction needed stricter wire rules. Buffer and RuntimeSink admission, TraceStore's asynchronous writes, and LLM LogWriter enqueue are observations rather than durable confirmations. Memory CaptureUploader supplied retry and partial-receipt patterns. Diagnostics uses its own storage, receipt identities, and acknowledgement levels. Independently generated fixture bytes and SHA-256 are in [protocol/v1](protocol/v1/README.md).
 
 A separate BEAM opened Turso with WAL and `synchronous=FULL`. Its owner reported a 4,096-byte database and 82,432-byte WAL after committing a 65,536-byte row. Killing that BEAM during a second uncommitted insert and reopening the database recovered exactly the committed row. This tests process interruption under the stated storage settings. Power loss has a separate hardware and filesystem durability boundary.
 
-## Reproduction commands
+## Historical candidate reproduction commands
 
-Use the project development database configuration and run from the Backplane root. Test paths in the matrix are relative to their owning app's `test` directory. Product checks run from the named product root with the local candidate SDK path and again with SDK integration disabled.
+Use a disposable test database configuration and run from the Backplane root. Test paths in the matrix are relative to their owning app's `test` directory. Product checks run from the named product root with the local candidate SDK path and again with SDK integration disabled.
 
 ```sh
 mix test apps/backplane_diagnostics_client/test apps/backplane_diagnostics/test
@@ -39,7 +89,7 @@ mix test apps/backplane_agent_runtime/test/backplane/agent_runtime/codex_settled
 bash scripts/verify_diagnostics_client_package.sh
 ```
 
-## Failure and recovery matrix
+## Historical failure and recovery matrix
 
 | Case | Evidence |
 | --- | --- |
@@ -85,7 +135,7 @@ bash scripts/verify_diagnostics_client_package.sh
 | A40 | A restarted spool with reclaimed bodies still recognized original identity and refused unseen events from a sealed epoch. |
 | A41 | Disposable PostgreSQL tests used distinct connections to exercise simultaneous projector work and exact issue counts. An injected transaction failure rolled back and was retried. |
 
-## Product and platform checks
+## Historical product and platform checks
 
 - **Backplane and Host Agent.** The protocol fixture, autonomous OTP capture, and real two-hop loopback use the same candidate SDK. Chrome connected to the Admin LiveView and loaded hashed CSS and JavaScript over HTTP 200. Keyboard focus opened the issue and navigated to the run. The state form displayed its confirmation and updated the visible status. At 390 px the workspace had no horizontal document overflow in Moonlight or Sunshine. The checked views had no console errors.
 - **Sigma.** Four adapter tests passed with the SDK and three passed in the default build. They exercised a handled provider failure before DTO conversion, a typed 429, a tool identity, and a committed child run. The single-source loopback pilot delivered three committed provider/turn facts, with unknown usage preserved. The broader ChildIO suite had one existing fixture failure on `context_window_unavailable`, reproduced with the checked-in Provider and ChildIO modules from the base commit.
@@ -94,10 +144,10 @@ bash scripts/verify_diagnostics_client_package.sh
 - **Collectors.** macOS used the full collector runner with an actual launchd job. The Linux probe was run against actual systemd in a disposable Ubuntu 24.04 ARM64 VM using the checked-in collector module source, Elixir 1.18.4, and OTP 25. This checks platform evidence. A full Linux OTP 28 Host release was outside that probe.
 - **Packaging.** The SDK tarball was extracted into a fresh stand-alone Mix consumer. Its production compilation and Reporter smoke test passed, with no Backplane, Repo, Ecto SQL, Admin, or Host Agent app started. A local Host Agent release reported the SDK and no Backplane Repo module. No package was published, and the trials made no production changes.
 
-## Live local model trial
+## Historical local model trial
 
 Run `python -m mlx_lm server --host 127.0.0.1 --port <port> --model mlx-community/Qwen2.5-7B-Instruct-4bit`. The trial used MLX 0.32.5, MLX LM 0.32.2, and a loopback OpenAI Chat Completions provider registered in a disposable Backplane database. Apply the normal Backplane configuration and start the diagnostics workers. Register a fixture source, emit one synthetic `FixtureError`, and inspect `Analyses.latest(issue_id)`, `Reports.get(issue_id)`, and `RepairTasks.get(issue_id)` after projection and report scheduling. The trial retained only the validator's status, structured result, and reported usage. Monetary cost was unavailable, and private reasoning was discarded.
 
-## Repository checks
+## Historical repository checks
 
 The integrated Backplane suite passed 252 focused tests with the Sigma adapter and archived-channel trial enabled. Repository-wide formatting, warnings-as-errors compilation, strict Credo, and all nine CI workflow checks passed. Dialyzer ran and reported one unsuppressed `guard_fail` in the unchanged [Web X Search code](../../apps/backplane_mcp/lib/backplane/services/web_x_search.ex#L231). The test compiler also emitted an existing type warning in the MCP observability test helper.
