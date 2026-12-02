@@ -24,8 +24,11 @@ Every sync processes the whole marketplace index, including new entries. Local
 packages use that index commit and remote entries resolve their own commits. Each release records
 both the catalog commit and plugin origin. Failed entries retain diagnostics and
 leave old published releases available. Sources preserve their last successful
-sync time when attempts fail or are partial. A source deletion does not unpublish
-content or uninstall consumers. Scheduled work runs every thirty seconds and
+sync time when attempts fail or are partial. Disabling a source disables its Catalog
+plugins. Deleting it removes its plugins and their registry records. Both operations
+can finish while Git is fetching. Before writing any fetched releases, a sync checks
+that the source still exists, is enabled, and has not changed since the fetch began.
+Scheduled work runs every thirty seconds and
 respects each source's interval; disable it with
 `config :backplane_plugins, :sync_enabled, false` for tests. Manual and scheduled
 syncs serialize on the source ID.

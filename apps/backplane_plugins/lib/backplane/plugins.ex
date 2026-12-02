@@ -116,77 +116,78 @@ defmodule Backplane.Plugins do
   end
 
   def import_files(files, attrs \\ %{}) do
+    with {:ok, prepared} <- prepare_import(files, attrs), do: import_prepared(prepared)
+  end
+
+  @doc false
+  def prepare_import(files, attrs) do
     with {:ok, files, modes} <-
            Backplane.Plugins.Package.normalize(files, value(attrs, :file_modes, %{})),
          {:ok, package} <- PluginProtocol.load(files),
          {:ok, artifact} <- Archive.pack(files, modes: modes) do
       manifest = package.manifest
       publisher = value(attrs, :publisher, "local")
-      identity = value(attrs, :identity, publisher <> "/" <> manifest["name"])
-      digest = Archive.digest(artifact)
-      commit = value(attrs, :source_commit)
+      path = value(attrs, :source_path)
 
-      Repo.transact(fn ->
-        source_id = import_source_id(identity, value(attrs, :source_id))
-        lock_import_source(source_id)
-        lock("plugin:" <> identity)
-
-        existing_plugin = Repo.get_by(Plugin, identity: identity)
-
-        if existing_plugin && existing_plugin.source_id != source_id,
-          do: Repo.rollback(:source_mismatch)
-
-        if existing_plugin && value(attrs, :create_only, false), do: Repo.rollback(:plugin_exists)
-
-        plugin =
-          existing_plugin ||
-            unwrap(
-              Repo.insert(
-                Plugin.changeset(%Plugin{}, %{
-                  identity: identity,
-                  publisher: publisher,
-                  name: manifest["name"],
-                  source_id: source_id
-                })
-              )
-            )
-
-        query =
-          from r in Release, where: r.plugin_id == ^plugin.id and r.artifact_digest == ^digest
-
-        query =
-          if is_nil(commit),
-            do: where(query, [r], is_nil(r.source_commit)),
-            else: where(query, [r], r.source_commit == ^commit)
-
-        existing = Repo.one(query)
-
-        release =
-          existing ||
-            unwrap(
-              Repo.insert(
-                Release.changeset(%Release{}, %{
-                  plugin_id: plugin.id,
-                  manifest: manifest,
-                  raw_manifest: Map.fetch!(files, "plugin.json"),
-                  upstream_version: manifest["version"],
-                  artifact: artifact,
-                  artifact_digest: digest,
-                  source_commit: commit,
-                  source_path:
-                    if(value(attrs, :source_path) == "",
-                      do: ".",
-                      else: value(attrs, :source_path)
-                    ),
-                  provenance: value(attrs, :provenance, %{}),
-                  diagnostics: json(package.diagnostics)
-                })
-              )
-            )
-
-        {:ok, release}
-      end)
+      {:ok,
+       %{
+         plugin: %{
+           identity: value(attrs, :identity, publisher <> "/" <> manifest["name"]),
+           publisher: publisher,
+           name: manifest["name"],
+           source_id: value(attrs, :source_id)
+         },
+         create_only: value(attrs, :create_only, false),
+         release: %{
+           manifest: manifest,
+           raw_manifest: Map.fetch!(files, "plugin.json"),
+           upstream_version: manifest["version"],
+           artifact: artifact,
+           artifact_digest: Archive.digest(artifact),
+           source_commit: value(attrs, :source_commit),
+           source_path: if(path == "", do: ".", else: path),
+           provenance: value(attrs, :provenance, %{}),
+           diagnostics: json(package.diagnostics)
+         }
+       }}
     end
+  end
+
+  @doc false
+  def import_prepared(%{plugin: attrs, release: release_attrs, create_only: create_only}) do
+    Repo.transact(fn ->
+      source_id = import_source_id(attrs.identity, attrs.source_id)
+      lock_import_source(source_id)
+      lock("plugin:" <> attrs.identity)
+
+      existing = Repo.get_by(Plugin, identity: attrs.identity)
+
+      if existing && existing.source_id != source_id, do: Repo.rollback(:source_mismatch)
+      if existing && create_only, do: Repo.rollback(:plugin_exists)
+
+      plugin =
+        existing ||
+          unwrap(Repo.insert(Plugin.changeset(%Plugin{}, %{attrs | source_id: source_id})))
+
+      query =
+        from r in Release,
+          where: r.plugin_id == ^plugin.id and r.artifact_digest == ^release_attrs.artifact_digest
+
+      query =
+        if is_nil(release_attrs.source_commit),
+          do: where(query, [r], is_nil(r.source_commit)),
+          else: where(query, [r], r.source_commit == ^release_attrs.source_commit)
+
+      release =
+        Repo.one(query) ||
+          unwrap(
+            Repo.insert(
+              Release.changeset(%Release{}, Map.put(release_attrs, :plugin_id, plugin.id))
+            )
+          )
+
+      {:ok, release}
+    end)
   end
 
   defp import_source_id(identity, supplied_id) do

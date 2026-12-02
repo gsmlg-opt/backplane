@@ -6,6 +6,7 @@ defmodule Backplane.Plugins.Sync do
   alias Backplane.Plugins.{Git, Source}
   alias Backplane.Repo
 
+  @sync_timeout :timer.minutes(30)
   @marketplace_paths [
     ".agents/plugins/marketplace.json",
     ".cursor-plugin/marketplace.json",
@@ -14,17 +15,7 @@ defmodule Backplane.Plugins.Sync do
 
   def run(source_id, opts \\ []) do
     with {:ok, id} <- Ecto.UUID.cast(source_id) do
-      # Serialize manual and scheduled imports with edits to this source.
-      case Repo.transact(
-             fn ->
-               case Repo.one(from s in Source, where: s.id == ^id, lock: "FOR UPDATE") do
-                 nil -> {:error, :not_found}
-                 %Source{enabled: false} -> {:error, :source_disabled}
-                 source -> {:ok, sync(source, opts)}
-               end
-             end,
-             timeout: :timer.minutes(30)
-           ) do
+      case Repo.transact(fn -> sync(id, opts) end, timeout: @sync_timeout) do
         {:ok, result} -> result
         error -> error
       end
@@ -42,7 +33,7 @@ defmodule Backplane.Plugins.Sync do
          {:ok, entries} <- entries(source, files) do
       snapshots = local_snapshots(source, commit, entries, adapter, opts)
 
-      import_entries(
+      prepare_entries(
         source,
         commit,
         %{},
@@ -56,7 +47,7 @@ defmodule Backplane.Plugins.Sync do
 
   defp synchronize(source, adapter, opts) do
     with {:ok, commit, files, modes} <- fetch_snapshot(adapter, source.url, source.ref, opts) do
-      import_entries(source, commit, files, modes, [%{"path" => source.path}], adapter, opts)
+      prepare_entries(source, commit, files, modes, [%{"path" => source.path}], adapter, opts)
     end
   end
 
@@ -105,35 +96,67 @@ defmodule Backplane.Plugins.Sync do
   defp local_path(%{"type" => "local", "path" => path}), do: path
   defp local_path(_), do: nil
 
-  defp sync(source, opts) do
-    now = DateTime.utc_now()
-    Plugins.update_source(source, %{last_attempt_at: now})
-    opts = Keyword.put(opts, :credential_name, source.credential_name)
-    adapter = Keyword.get(opts, :adapter, Git)
+  defp sync(id, opts) do
+    # Only other syncs take this lock. Operators can edit or delete the source during Git I/O.
+    Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["plugin-sync:" <> id],
+      timeout: @sync_timeout
+    )
 
-    result =
-      with {:ok, proxy_url} <- OutboundProxies.url(source) do
-        synchronize(source, adapter, Keyword.put(opts, :proxy_url, proxy_url))
+    with {:ok, source} <- enabled_source(Repo.get(Source, id)) do
+      now = DateTime.utc_now()
+      adapter = Keyword.get(opts, :adapter, Git)
+
+      result =
+        with {:ok, proxy_url} <- OutboundProxies.url(source) do
+          synchronize(
+            source,
+            adapter,
+            Keyword.merge(opts, credential_name: source.credential_name, proxy_url: proxy_url)
+          )
+        end
+
+      with {:ok, current} <-
+             enabled_source(Repo.one(from s in Source, where: s.id == ^id, lock: "FOR UPDATE")) do
+        if current.updated_at == source.updated_at do
+          # Commit failure diagnostics too, while returning the fetch error to the caller.
+          {:ok, finish(current, now, result)}
+        else
+          {:error, :source_changed}
+        end
       end
-
-    case result do
-      {:ok, commit, releases, diagnostics} ->
-        status = if diagnostics == [], do: "synced", else: "partial"
-        attrs = %{status: status, diagnostics: diagnostics, source_commit: commit}
-        attrs = if diagnostics == [], do: Map.put(attrs, :last_success_at, now), else: attrs
-        {:ok, updated} = Plugins.update_source(source, attrs)
-        {:ok, %{source: updated, releases: releases, diagnostics: diagnostics}}
-
-      {:error, reason} ->
-        diagnostic = diagnostic(nil, reason)
-
-        Plugins.update_source(source, %{
-          status: "failed",
-          diagnostics: [diagnostic]
-        })
-
-        {:error, reason}
     end
+  end
+
+  defp enabled_source(nil), do: {:error, :not_found}
+  defp enabled_source(%Source{enabled: false}), do: {:error, :source_disabled}
+  defp enabled_source(source), do: {:ok, source}
+
+  defp finish(source, now, {:ok, commit, entries}) do
+    {releases, diagnostics} = import_entries(source, entries)
+    status = if diagnostics == [], do: "synced", else: "partial"
+
+    attrs = %{
+      last_attempt_at: now,
+      status: status,
+      diagnostics: diagnostics,
+      source_commit: commit
+    }
+
+    attrs = if diagnostics == [], do: Map.put(attrs, :last_success_at, now), else: attrs
+    updated = source |> Source.changeset(attrs) |> Repo.update!()
+    {:ok, %{source: updated, releases: releases, diagnostics: diagnostics}}
+  end
+
+  defp finish(source, now, {:error, reason}) do
+    source
+    |> Source.changeset(%{
+      last_attempt_at: now,
+      status: "failed",
+      diagnostics: [diagnostic(nil, reason)]
+    })
+    |> Repo.update!()
+
+    {:error, reason}
   end
 
   defp entries(source, files) do
@@ -158,7 +181,7 @@ defmodule Backplane.Plugins.Sync do
 
   defp marketplace_path(path, _files), do: path
 
-  defp import_entries(source, catalog_commit, files, modes, entries, adapter, opts) do
+  defp prepare_entries(source, catalog_commit, files, modes, entries, adapter, opts) do
     keys =
       for entry when is_map(entry) <- entries,
           key = entry["id"] || entry["name"],
@@ -167,48 +190,51 @@ defmodule Backplane.Plugins.Sync do
 
     duplicate_keys = keys |> Enum.frequencies() |> Map.filter(fn {_key, count} -> count > 1 end)
 
+    prepared =
+      Enum.map(entries, fn entry ->
+        with :ok <- validate_entry(entry, source.kind),
+             false <- Map.has_key?(duplicate_keys, entry["id"] || entry["name"]),
+             {:ok, commit, path, package, file_modes} <-
+               package(entry, source, catalog_commit, files, modes, adapter, opts) do
+          Plugins.prepare_import(package, %{
+            publisher: source.name,
+            file_modes: file_modes,
+            identity: "source:" <> source.id <> "/" <> (entry["id"] || entry["name"] || path),
+            source_id: source.id,
+            source_commit: commit,
+            source_path: path,
+            provenance: %{
+              "catalog_commit" => catalog_commit,
+              "source_url" => source.url,
+              "plugin_source_url" => plugin_url(entry, source)
+            }
+          })
+        else
+          true -> {:error, :ambiguous_marketplace_entry}
+          error -> error
+        end
+      end)
+
+    {:ok, catalog_commit, prepared}
+  end
+
+  defp import_entries(source, entries) do
     {releases, errors} =
       entries
       |> Enum.with_index()
       |> Enum.reduce({[], []}, fn {entry, index}, {releases, errors} ->
         result =
-          with :ok <- validate_entry(entry, source.kind),
-               false <- Map.has_key?(duplicate_keys, entry["id"] || entry["name"]),
-               {:ok, commit, path, package, file_modes} <-
-                 package(entry, source, catalog_commit, files, modes, adapter, opts),
-               {:ok, release} <-
-                 Plugins.import_files(package, %{
-                   publisher: source.name,
-                   file_modes: file_modes,
-                   identity:
-                     "source:" <>
-                       source.id <> "/" <> (entry["id"] || entry["name"] || path),
-                   source_id: source.id,
-                   source_commit: commit,
-                   source_path: path,
-                   provenance: %{
-                     "catalog_commit" => catalog_commit,
-                     "source_url" => source.url,
-                     "plugin_source_url" => plugin_url(entry, source)
-                   }
-                 }),
-               {:ok, release} <- maybe_publish(source, release) do
-            {:ok, release}
-          else
-            true -> {:error, :ambiguous_marketplace_entry}
-            error -> error
-          end
+          with {:ok, prepared} <- entry,
+               {:ok, release} <- Plugins.import_prepared(prepared),
+               do: maybe_publish(source, release)
 
         case result do
-          {:ok, release} ->
-            {[release | releases], errors}
-
-          {:error, reason} ->
-            {releases, [diagnostic("entry:#{index}", reason) | errors]}
+          {:ok, release} -> {[release | releases], errors}
+          {:error, reason} -> {releases, [diagnostic("entry:#{index}", reason) | errors]}
         end
       end)
 
-    {:ok, catalog_commit, Enum.reverse(releases), Enum.reverse(errors)}
+    {Enum.reverse(releases), Enum.reverse(errors)}
   end
 
   defp package(entry, source, commit, files, modes, adapter, opts) do
