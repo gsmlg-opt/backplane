@@ -120,9 +120,12 @@ defmodule Backplane.Repo.Migrations.CreateDiagnosticsProjections do
       add :inserted_at, :utc_datetime_usec, null: false
     end
 
+    sequence = revision_sequence(prefix())
+    regclass = String.replace(sequence, "'", "''")
+
     execute(
-      "CREATE SEQUENCE diagnostics_issue_change_revisions",
-      "DROP SEQUENCE diagnostics_issue_change_revisions"
+      "CREATE SEQUENCE #{sequence}",
+      "DROP SEQUENCE #{sequence}"
     )
 
     create table(:diagnostics_issue_changes, primary_key: false) do
@@ -132,7 +135,7 @@ defmodule Backplane.Repo.Migrations.CreateDiagnosticsProjections do
 
       add :revision, :bigint,
         null: false,
-        default: fragment("nextval('diagnostics_issue_change_revisions')")
+        default: fragment("nextval('#{regclass}'::regclass)")
 
       add :available_at, :utc_datetime_usec, null: false
     end
@@ -154,5 +157,15 @@ defmodule Backplane.Repo.Migrations.CreateDiagnosticsProjections do
     create index(:diagnostics_findings, [:occurrence_id])
     create index(:diagnostics_findings, [:rule, :status, :event_key])
     create index(:diagnostics_events, [:source_id, :event_type, :occurred_at])
+  end
+
+  defp revision_sequence(nil) do
+    [[schema]] = repo().query!("SELECT current_schema()").rows
+    revision_sequence(schema)
+  end
+
+  defp revision_sequence(schema) do
+    quoted_schema = String.replace(schema, "\"", "\"\"")
+    ~s("#{quoted_schema}".diagnostics_issue_change_revisions)
   end
 end
