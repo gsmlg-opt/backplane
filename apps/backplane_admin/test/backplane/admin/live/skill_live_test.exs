@@ -201,7 +201,13 @@ defmodule Backplane.Admin.SkillLiveTest do
 
       view |> form("#skill-browse-pagination-size", %{"page_size" => "10"}) |> render_change()
       assert has_element?(view, "#skill-browse-pagination-range", "1–10/20")
-      assert has_element?(view, "#skill-browse-pagination-size option[value='25']")
+
+      assert view
+             |> render()
+             |> Floki.parse_fragment!()
+             |> Floki.attribute("#skill-browse-pagination-size option", "value") ==
+               ~w(10 20 50 100 200 500 1000)
+
       view |> form("#skill-browse-pagination-jumper", %{"current" => "2"}) |> render_submit()
       assert has_element?(view, "#skill-browse-pagination-range", "11–20/20")
 
@@ -309,17 +315,17 @@ defmodule Backplane.Admin.SkillLiveTest do
             else: node |> Floki.text() |> String.trim()
         end)
 
-      assert page_range == ["1", :gap, "5", "6", "7", :gap, "11"]
+      assert page_range == ["1", :gap, "5", "6", "7", :gap, "13"]
       assert has_element?(view, nav <> " [aria-current=page]", "6")
 
-      view |> element(nav <> ~s( [aria-label="Page 11"])) |> render_click()
+      view |> element(nav <> ~s( [aria-label="Page 13"])) |> render_click()
 
       assert URI.decode_query(URI.parse(assert_patch(view)).query) == %{
-               "page" => "11",
+               "page" => "13",
                "tag" => "pagination"
              }
 
-      assert has_element?(view, nav <> " [aria-current=page]", "11")
+      assert has_element?(view, nav <> " [aria-current=page]", "13")
       assert has_element?(view, nav <> " .pagination-next[disabled]", "Next")
       assert has_element?(view, "#skills-browse-table tr", "paginated-251")
 
@@ -329,8 +335,50 @@ defmodule Backplane.Admin.SkillLiveTest do
       assert has_element?(view, nav <> " [aria-current=page]", "1")
 
       render_patch(view, "/skills/browse?page=99&tag=pagination")
-      assert has_element?(view, nav <> " [aria-current=page]", "11")
+      assert has_element?(view, nav <> " [aria-current=page]", "13")
       assert has_element?(view, "#skills-browse-table tr", "paginated-251")
+
+      view |> form(nav <> "-size", page_size: "200") |> render_change()
+      assert has_element?(view, nav <> "-range", "1–200/251")
+      view |> element(nav <> " .pagination-next") |> render_click()
+      assert has_element?(view, nav <> "-range", "201–251/251")
+      assert has_element?(view, "#skills-browse-table tr", "paginated-201")
+      refute has_element?(view, "#skills-browse-table tr", "paginated-200")
+    end
+
+    test "bulk metadata buttons open dialogs and apply only the selected skills", %{
+      conn: conn,
+      tmp_dir: tmp_dir
+    } do
+      edited = ingest_archive!(tmp_dir, "bulk-edit", name: "Bulk Edit")
+      other = ingest_archive!(tmp_dir, "bulk-other", name: "Bulk Other")
+      {:ok, view, _html} = live(conn, "/skills/browse")
+      toolbar = "#skill-browse-selection-actions"
+      selection = ~s(input[phx-value-id="#{edited.id}"])
+      modal = "#skill-browse-bulk-modal"
+
+      for {action, field, value} <- [
+            {"tags", "tags", "one, two"},
+            {"category", "category", "Operations"}
+          ] do
+        button = toolbar <> " #set-selected-skill-" <> action
+        assert has_element?(view, button <> "[disabled]")
+        view |> element(selection) |> render_click()
+        assert has_element?(view, button <> ":not([disabled])")
+        view |> element(button) |> render_click()
+        assert has_element?(view, modal <> " input[name=#{field}][autofocus]")
+        view |> element(modal <> " button[phx-click=cancel]") |> render_click()
+        refute has_element?(view, modal)
+        assert has_element?(view, selection <> "[checked]")
+        view |> element(button) |> render_click()
+        view |> form("#skill-browse-bulk-form", %{field => value}) |> render_submit()
+        refute has_element?(view, modal)
+        assert has_element?(view, button <> "[disabled]")
+      end
+
+      assert {:ok, %{tags: ["one", "two"], category: "Operations"}} = Skills.get(edited.id)
+      assert {:ok, unchanged} = Skills.get(other.id)
+      assert {unchanged.tags, unchanged.category} == {other.tags, other.category}
     end
 
     test "only the modal confirm action deletes the selected skills", %{
@@ -342,7 +390,7 @@ defmodule Backplane.Admin.SkillLiveTest do
       keep = ingest_archive!(tmp_dir, "keep-one", name: "Keep One")
 
       {:ok, view, _html} = live(conn, "/skills/browse")
-      refute has_element?(view, "#delete-selected-skills")
+      assert has_element?(view, "#delete-selected-skills[disabled]")
 
       for skill <- [first, second] do
         view |> element(~s(input[phx-value-id="#{skill.id}"])) |> render_click()
@@ -361,7 +409,7 @@ defmodule Backplane.Admin.SkillLiveTest do
       assert {:error, :not_found} = Skills.get(first.id)
       assert {:error, :not_found} = Skills.get(second.id)
       assert {:ok, _} = Skills.get(keep.id)
-      refute has_element?(view, "#delete-selected-skills")
+      assert has_element?(view, "#delete-selected-skills[disabled]")
       assert has_element?(view, "#skills-browse-table tr", "Keep One")
 
       assert Backplane.Admin.Audit.list(%{action: "skill.delete"})
@@ -466,7 +514,7 @@ defmodule Backplane.Admin.SkillLiveTest do
     |> render_click()
 
     render_hook(view, "filter", %{"q" => "Beta"})
-    refute has_element?(view, "button[phx-click=set-selected-loading]")
+    assert has_element?(view, "button[phx-click=set-selected-loading][disabled]")
     {:ok, _} = Skills.set_always_return(%{b.id => true})
     view |> element("#skill-config-selection-actions button[phx-click=save]") |> render_click()
     assert {:ok, %{always_return: true}} = Skills.get(a.id)
@@ -510,7 +558,8 @@ defmodule Backplane.Admin.SkillLiveTest do
     assert has_element?(view, ~s(td[data-label="Status"] .badge), "pending")
     assert has_element?(view, page_select <> "[aria-checked=false]")
     refute has_element?(view, "button[phx-click=bulk_select]")
-    refute has_element?(view, set_always)
+    assert has_element?(view, set_always <> "[disabled]")
+    assert has_element?(view, set_search <> "[disabled]")
     view |> element("#skill-config-table tbody tr:first-child input") |> render_click()
     assert has_element?(view, page_select <> "[aria-checked=mixed]")
     assert has_element?(view, save <> "[disabled]")
@@ -543,7 +592,7 @@ defmodule Backplane.Admin.SkillLiveTest do
     view |> element(save) |> render_click()
 
     assert Enum.count(ids, fn id -> match?({:ok, %{always_return: false}}, Skills.get(id)) end) ==
-             25
+             20
 
     assert {:ok, %{always_return: false}} = Skills.get(other.id)
     assert has_element?(view, save <> "[disabled]")
@@ -768,10 +817,12 @@ defmodule Backplane.Admin.SkillLiveTest do
       {third, third_skill} = create_upstream_with_skill("third")
 
       {:ok, view, _html} = live(conn, "/skills/upstream")
-      refute has_element?(view, "#delete-selected-sources")
+      assert has_element?(view, "#skill-upstream-actions #delete-selected-sources[disabled]")
+      assert has_element?(view, "#skill-upstream-actions #set-selected-source-category[disabled]")
       render_click(element(view, "#select-all-upstreams"))
       assert has_element?(view, "#select-source-#{third.id}[checked]")
       render_click(element(view, "#select-source-#{third.id}"))
+      assert has_element?(view, ~s(#skill-upstream-table-grid[data-selected-label="2 selected"]))
       render_click(element(view, "#set-selected-source-category"))
       assert has_element?(view, "#upstream-category-modal")
 
@@ -803,7 +854,7 @@ defmodule Backplane.Admin.SkillLiveTest do
       assert {:ok, _} = Skills.get(third_skill.id)
     end
 
-    test "upstream skills are viewable without bulk mutation controls", %{conn: conn} do
+    test "upstream skills are viewable with bulk mutation controls disabled", %{conn: conn} do
       {_source, skill} = create_upstream_with_skill("readonly")
       {:ok, view, _html} = live(conn, "/skills/browse?source_kind=github")
 
@@ -812,7 +863,7 @@ defmodule Backplane.Admin.SkillLiveTest do
       refute has_element?(view, "[phx-click='toggle-select-all']")
       assert has_element?(view, "#skills-browse-table thead th:first-child", "Name")
       render_click(view, "toggle-select", %{"id" => skill.id})
-      refute has_element?(view, "#delete-selected-skills")
+      assert has_element?(view, "#delete-selected-skills[disabled]")
     end
   end
 

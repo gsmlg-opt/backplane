@@ -6,7 +6,7 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
   alias Backplane.Skills
   alias Backplane.Skills.HostSkillSelection
 
-  @per_page 25
+  @per_page 20
 
   @impl true
   def update(assigns, socket) do
@@ -45,7 +45,6 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
     {:noreply,
      socket
      |> assign(
-       selection: selection,
        directory_options: directory_options(socket.assigns),
        directory_rows:
          Enum.with_index(directories, fn path, index -> {Integer.to_string(index), path} end),
@@ -59,6 +58,7 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
        form_error: nil,
        notice: nil
      )
+     |> assign_selection(selection)
      |> load()}
   end
 
@@ -157,7 +157,7 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
         {:noreply, socket}
 
       skill ->
-        {:noreply, assign(socket, selection: HostSkillSelection.toggle(selection, skill))}
+        {:noreply, assign_selection(socket, HostSkillSelection.toggle(selection, skill))}
     end
   end
 
@@ -171,7 +171,16 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
         {id, Map.get(paths, id, path)}
       end
 
-    assign(socket, selection: apply_fields(socket, params), directory_rows: rows)
+    socket |> assign(:directory_rows, rows) |> assign_selection(apply_fields(socket, params))
+  end
+
+  defp assign_selection(%{assigns: %{selection: selection}} = socket, selection), do: socket
+
+  defp assign_selection(socket, selection) do
+    assign(socket,
+      selection: selection,
+      selected_count: HostSkillSelection.selected_count(socket.assigns.host, selection)
+    )
   end
 
   defp directory_options(assigns) do
@@ -228,18 +237,11 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
     ~H"""
     <div id={@id}>
       <section id="host-skill-inventory" class="space-y-3" aria-labelledby="host-skill-inventory-heading">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <h2 id="host-skill-inventory-heading" class="text-xl font-semibold">{dgettext("admin", "Installed on this host")}</h2>
-          <.dm_btn id="configure-host-skills" type="button" variant="primary" aria-haspopup="dialog"
-            phx-click={JS.push("configure", target: @myself) |> JS.push_focus()}>
-            <.dm_mdi name="cog-outline" class="size-4" aria-hidden="true" />
-            {dgettext("admin", "Configure deployment")}
-          </.dm_btn>
-        </div>
-        <.dm_alert :if={@notice} variant="success" role="status" compact>{@notice}</.dm_alert>
         <.live_component
           module={Backplane.Admin.HostSkillInventoryComponent}
           id={"installed-skills-#{@host.id}"}
+          configure_target={@myself}
+          notice={@notice}
           host={@host}
           inventory={@inventory}
           online={@online}
@@ -345,14 +347,18 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
               </.admin_data_grid>
               <p :if={@skills == []}>{dgettext("admin", "No skills found.")}</p>
             </div>
-            <.pagination id="host-skill-pagination" page={@page} page_size={@page_size} total={@total} target={@myself} />
           </div>
         </:body>
         <:footer>
-          <.dm_btn type="button" variant="ghost" phx-target={@myself} phx-click="cancel">{dgettext("common", "Cancel")}</.dm_btn>
-          <.dm_btn type="submit" form="host-skill-selection" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>
-            {dgettext("common", "Save")}
-          </.dm_btn>
+          <div class="w-full min-w-0 space-y-2">
+            <.pagination id="host-skill-pagination" selected_count={@selected_count} page={@page} page_size={@page_size} total={@total} target={@myself} />
+            <div class="flex justify-end gap-2">
+              <.dm_btn type="button" variant="ghost" phx-target={@myself} phx-click="cancel">{dgettext("common", "Cancel")}</.dm_btn>
+              <.dm_btn type="submit" form="host-skill-selection" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>
+                {dgettext("common", "Save")}
+              </.dm_btn>
+            </div>
+          </div>
         </:footer>
       </.dm_modal>
     </div>

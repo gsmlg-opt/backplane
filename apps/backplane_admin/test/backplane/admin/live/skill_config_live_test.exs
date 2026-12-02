@@ -46,6 +46,9 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
     assert has_element?(view, "#skill-loading-tag-summary", "Loading tags: mobile")
     refute has_element?(view, ~s(input[phx-value-id="#{skill.id}"]))
     refute has_element?(view, "#skill-config-select-page")
+    assert has_element?(view, "#set-selected-skill-always-return[disabled]")
+    assert has_element?(view, "#set-selected-skill-search-only[disabled]")
+    assert has_element?(view, "#save-skill-config[disabled]")
     assert has_element?(view, ~s(td[data-label="Always return"] .badge), "Always return")
     refute Repo.get!(Skill, skill.id).always_return
     refute has_element?(view, "#skill-loading-tags-modal")

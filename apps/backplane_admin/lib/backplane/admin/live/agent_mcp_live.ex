@@ -392,18 +392,28 @@ defmodule Backplane.Admin.AgentMcpLive do
   def render(assigns) do
     ~H"""
     <div>
-      <div class="mb-6 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 class="text-3xl font-bold">{dgettext("admin", "Host Agent MCP")}</h1>
-          <p class="mt-1 text-sm text-on-surface-variant">
-            {dgettext("admin", "Host agents provide selected tools at their /mcp endpoint.")}
-            <.link navigate={~p"/system/host-agents"} class="text-primary underline">
-              {dgettext("admin", "Configure host agents")}
-            </.link>
-          </p>
-        </div>
+      <header class="mb-6 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1">
+        <h1 class="text-3xl font-bold">{dgettext("admin", "Host Agent MCP")}</h1>
         <.dm_btn :if={@live_action != :proxied} patch={~p"/mcp/agent/new"} variant="primary" size="sm" phx-click={JS.push_focus()}>{dgettext("admin", "Add MCP Server")}</.dm_btn>
-      </div>
+        <.form :if={@live_action == :proxied} for={%{}} as={:proxied} id="proxied-mcp-selection" phx-submit="update_proxied_mcp"
+          class="ms-auto flex items-center justify-end gap-2">
+          <.dm_tooltip :for={{operation, icon, label} <- [
+            {"enable", "play", dgettext("admin", "Enable selected MCP servers")},
+            {"disable", "pause", dgettext("admin", "Disable selected MCP servers")}
+          ]} :let={attrs} id={"#{operation}-proxied-selection-tip"} content={label} position="bottom">
+            <.dm_btn {attrs} id={"#{operation}-proxied-selection"} type="submit" name="proxied[operation]" value={operation}
+              variant="outline" size="xs" shape="circle" aria-label={label} disabled={MapSet.size(@proxied_selection) == 0}>
+              <.dm_mdi name={icon} class="size-4" aria-hidden="true" />
+            </.dm_btn>
+          </.dm_tooltip>
+        </.form>
+        <p class="col-span-2 text-sm text-on-surface-variant">
+          {dgettext("admin", "Host agents provide selected tools at their /mcp endpoint.")}
+          <.link navigate={~p"/system/host-agents"} class="text-primary underline">
+            {dgettext("admin", "Configure host agents")}
+          </.link>
+        </p>
+      </header>
 
       <nav aria-label={dgettext("admin", "Host Agent MCP")} class="mb-6 flex flex-wrap gap-2 border-b border-outline-variant pb-2">
         <.link
@@ -448,17 +458,7 @@ defmodule Backplane.Admin.AgentMcpLive do
       <p :if={@proxied_servers == []} class="text-sm text-on-surface-variant">
         {dgettext("admin", "No Backplane MCP servers are available.")}
       </p>
-      <.form :if={@proxied_servers != []} for={%{}} as={:proxied} id="proxied-mcp-selection" phx-submit="update_proxied_mcp" class="space-y-4">
-        <div class="flex flex-wrap gap-2">
-          <.dm_btn id="enable-proxied-selection" type="submit" name="proxied[operation]" value="enable" variant="primary" size="sm" phx-disable-with={dgettext("common", "Saving...")}>
-            {dgettext("admin", "Enable selected")}
-          </.dm_btn>
-          <.dm_btn id="disable-proxied-selection" type="submit" name="proxied[operation]" value="disable" variant="outline" size="sm" phx-disable-with={dgettext("common", "Saving...")}>
-            {dgettext("admin", "Disable selected")}
-          </.dm_btn>
-        </div>
-      </.form>
-      <.enhance_data_grid :if={@proxied_servers != []} id="proxied-mcp-grid" class="overflow-x-auto">
+      <.enhance_data_grid :if={@proxied_servers != []} id="proxied-mcp-grid" selected_count={MapSet.size(@proxied_selection)} class="overflow-x-auto">
         <table id="proxied-mcp-catalog" class="min-w-full text-sm">
           <thead class="bg-surface-container-high text-on-surface">
             <tr>

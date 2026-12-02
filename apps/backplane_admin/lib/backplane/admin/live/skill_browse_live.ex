@@ -15,7 +15,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
   alias Backplane.Skills
   alias Backplane.Skills.SkillSources
 
-  @per_page 25
+  @per_page 20
   @sort_fields ~w(name size_bytes)
   @enum_filters ~w(source_kind category tag)
   @size_operators ~w(range eq gt gte lt lte)
@@ -44,9 +44,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
        preview_file: nil,
        categories: [],
        tags: [],
-       bulk_action: nil,
-       bulk_tags: "",
-       bulk_category: ""
+       bulk_action: nil
      )}
   end
 
@@ -160,11 +158,6 @@ defmodule Backplane.Admin.SkillBrowseLive do
     end
   end
 
-  def handle_event("select-all", _params, socket) do
-    all_ids = selectable_ids(socket.assigns.skills)
-    {:noreply, assign(socket, selected: all_ids)}
-  end
-
   def handle_event("toggle-select-all", _params, socket) do
     all_ids = selectable_ids(socket.assigns.skills)
 
@@ -238,10 +231,12 @@ defmodule Backplane.Admin.SkillBrowseLive do
   end
 
   def handle_event("show-bulk", %{"action" => action}, socket) do
-    {:noreply, assign(socket, bulk_action: action)}
+    if action in ["tags", "category"] and MapSet.size(socket.assigns.selected) > 0,
+      do: {:noreply, assign(socket, bulk_action: action)},
+      else: {:noreply, socket}
   end
 
-  def handle_event("cancel-bulk", _params, socket) do
+  def handle_event("cancel", _params, socket) do
     {:noreply, assign(socket, bulk_action: nil)}
   end
 
@@ -599,36 +594,27 @@ defmodule Backplane.Admin.SkillBrowseLive do
     assigns = assign(assigns, :selectable?, MapSet.size(selectable_ids(assigns.skills)) > 0)
 
     ~H"""
-    <div class="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,auto)_minmax(4rem,1fr)_auto]">
-      <div class="mb-6 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-        <div>
-          <div class="flex items-center gap-3">
-            <h1 class="text-2xl font-bold">{dgettext("navigation", "Skills")}</h1>
-            <.dm_badge variant="neutral" size="sm">{dgettext("admin", "%{count} total", count: @total)}</.dm_badge>
-          </div>
-          <p class="mt-1 text-sm text-on-surface-variant">
-            {dgettext("admin", "Browse, search, and manage all skills across sources.")}
-          </p>
+    <div class="grid min-h-0 flex-1 grid-rows-[auto_minmax(4rem,1fr)_auto]">
+      <header class="mb-6 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1">
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h1 class="text-2xl font-bold">{dgettext("navigation", "Skills")}</h1>
+          <.dm_badge variant="neutral" size="sm">{dgettext("admin", "%{count} total", count: @total)}</.dm_badge>
         </div>
-      </div>
-
-      <div class="min-h-0 overflow-y-auto">
-        <%!-- Bulk actions bar --%>
-        <div
-          :if={MapSet.size(@selected) > 0}
-          class="mb-4 flex items-center gap-3 rounded-lg border border-primary/30 bg-primary/5 px-4 py-2"
-        >
-          <span class="text-sm font-medium">{dgettext("admin", "%{count} selected", count: MapSet.size(@selected))}</span>
+        <div id="skill-browse-selection-actions" class="ml-auto flex flex-wrap items-center justify-end gap-1">
           <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Set tags")} position="bottom">
             <.dm_btn {tooltip_attrs}
               type="button"
               size="xs"
               shape="circle"
+              disabled={MapSet.size(@selected) == 0}
+              id="set-selected-skill-tags"
+              variant="outline"
               aria-label={dgettext("admin", "Set tags on selected skills")}
-              phx-click="show-bulk"
+              aria-haspopup="dialog"
+              phx-click={JS.push("show-bulk") |> JS.push_focus()}
               phx-value-action="tags"
             >
-              <.dm_mdi name="tag-multiple" class="w-4 h-4" />
+              <.dm_mdi name="tag-multiple" class="w-4 h-4" aria-hidden="true" />
             </.dm_btn>
           </.dm_tooltip>
           <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Set category")} position="bottom">
@@ -636,11 +622,15 @@ defmodule Backplane.Admin.SkillBrowseLive do
               type="button"
               size="xs"
               shape="circle"
+              disabled={MapSet.size(@selected) == 0}
+              id="set-selected-skill-category"
+              variant="outline"
               aria-label={dgettext("admin", "Set category on selected skills")}
-              phx-click="show-bulk"
+              aria-haspopup="dialog"
+              phx-click={JS.push("show-bulk") |> JS.push_focus()}
               phx-value-action="category"
             >
-              <.dm_mdi name="shape" class="w-4 h-4" />
+              <.dm_mdi name="shape" class="w-4 h-4" aria-hidden="true" />
             </.dm_btn>
           </.dm_tooltip>
           <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Delete")} position="bottom">
@@ -650,6 +640,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
               type="button"
               size="xs"
               shape="circle"
+              disabled={MapSet.size(@selected) == 0}
               variant="error"
               aria-label={dgettext("admin", "Delete selected skills")}
               confirm_title={dgettext("admin", "Delete selected skills")}
@@ -660,7 +651,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
               phx-click="bulk-delete"
               phx-disable-with={dgettext("common", "Deleting…")}
             >
-              <.dm_mdi name="delete" class="w-4 h-4" />
+              <.dm_mdi name="delete" class="w-4 h-4" aria-hidden="true" />
             </.dm_btn>
           </.dm_tooltip>
           <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Clear selection")} position="bottom">
@@ -668,53 +659,20 @@ defmodule Backplane.Admin.SkillBrowseLive do
               type="button"
               size="xs"
               shape="circle"
+              disabled={MapSet.size(@selected) == 0}
               variant="ghost"
+              id="clear-skill-selection"
               aria-label={dgettext("admin", "Clear skill selection")}
               phx-click="clear-selection"
             >
-              <.dm_mdi name="close" class="w-4 h-4" />
+              <.dm_mdi name="close" class="w-4 h-4" aria-hidden="true" />
             </.dm_btn>
           </.dm_tooltip>
         </div>
-
-        <%!-- Bulk tag modal --%>
-        <.dm_card :if={@bulk_action == "tags"} variant="bordered" class="mb-4">
-          <:title>{dgettext("admin", "Bulk Set Tags")}</:title>
-          <.form for={%{}} as={:bulk} phx-submit="bulk-set-tags" class="flex items-end gap-3">
-            <div class="flex-1">
-              <label class="block text-xs font-medium mb-1">{dgettext("admin", "Tags (comma-separated)")}</label>
-              <input
-                type="text"
-                name="tags"
-                value={@bulk_tags}
-                placeholder="tag1, tag2, tag3"
-                class="input input-bordered w-full"
-              />
-            </div>
-            <.dm_btn type="submit" variant="primary" size="sm">{dgettext("common", "Apply")}</.dm_btn>
-            <.dm_btn type="button" size="sm" phx-click="cancel-bulk">{dgettext("common", "Cancel")}</.dm_btn>
-          </.form>
-        </.dm_card>
-
-        <%!-- Bulk category modal --%>
-        <.dm_card :if={@bulk_action == "category"} variant="bordered" class="mb-4">
-          <:title>{dgettext("admin", "Bulk Set Category")}</:title>
-          <.form for={%{}} as={:bulk} phx-submit="bulk-set-category" class="flex items-end gap-3">
-            <div class="flex-1">
-              <label class="block text-xs font-medium mb-1">{dgettext("admin", "Category")}</label>
-              <input
-                type="text"
-                name="category"
-                value={@bulk_category}
-                placeholder={dgettext("admin", "Enter category")}
-                class="input input-bordered w-full"
-              />
-            </div>
-            <.dm_btn type="submit" variant="primary" size="sm">{dgettext("common", "Apply")}</.dm_btn>
-            <.dm_btn type="button" size="sm" phx-click="cancel-bulk">{dgettext("common", "Cancel")}</.dm_btn>
-          </.form>
-        </.dm_card>
-      </div>
+        <p class="col-span-full text-sm text-on-surface-variant">
+          {dgettext("admin", "Browse, search, and manage all skills across sources.")}
+        </p>
+      </header>
 
       <%!-- Skills table --%>
       <div
@@ -849,21 +807,30 @@ defmodule Backplane.Admin.SkillBrowseLive do
         </.enhance_data_grid>
       </div>
 
-      <div :if={@total > 0} class="mt-4 space-y-2">
-        <.dm_tooltip :if={MapSet.size(@selected) == 0 && MapSet.size(selectable_ids(@skills)) > 0} :let={tooltip_attrs} content={dgettext("admin", "Select page")} position="bottom">
-          <.dm_btn {tooltip_attrs}
-            type="button"
-            size="xs"
-            shape="circle"
-            aria-label={dgettext("admin", "Select all skills on this page")}
-            phx-click="select-all"
-          >
-            <.dm_mdi name="checkbox-multiple-marked-outline" class="w-4 h-4" />
-          </.dm_btn>
-        </.dm_tooltip>
-        <.pagination id="skill-browse-pagination" page={@page} page_size={@page_size} total={@total} />
+      <div class="mt-4">
+        <.pagination id="skill-browse-pagination" selected_count={MapSet.size(@selected)} page={@page} page_size={@page_size} total={@total} />
       </div>
 
+      <.dm_modal
+        :if={@bulk_action}
+        id="skill-browse-bulk-modal"
+        size="sm"
+        phx-hook="OpenAIServiceModal"
+        phx-remove={JS.pop_focus()}
+        close_label={dgettext("common", "Close")}
+      >
+        <:title>{if @bulk_action == "tags", do: dgettext("admin", "Set tags on selected skills"), else: dgettext("admin", "Set category on selected skills")}</:title>
+        <:body>
+          <.form id="skill-browse-bulk-form" for={%{}} phx-submit={"bulk-set-" <> @bulk_action}>
+            <.dm_input :if={@bulk_action == "tags"} id="bulk-skill-tags" name="tags" value="" label={dgettext("admin", "Tags (comma-separated)")} autofocus />
+            <.dm_input :if={@bulk_action == "category"} id="bulk-skill-category" name="category" value="" label={dgettext("admin", "Category")} autofocus />
+          </.form>
+        </:body>
+        <:footer>
+          <.dm_btn type="button" variant="ghost" phx-click="cancel">{dgettext("common", "Cancel")}</.dm_btn>
+          <.dm_btn type="submit" form="skill-browse-bulk-form" variant="primary" phx-disable-with={dgettext("admin", "Saving...")}>{dgettext("common", "Apply")}</.dm_btn>
+        </:footer>
+      </.dm_modal>
     </div>
     """
   end

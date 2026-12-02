@@ -149,6 +149,10 @@ defmodule Backplane.Skills.HostSkillSelection do
     host |> deployment_query() |> order_by([skill: s], s.slug) |> Repo.all()
   end
 
+  def selected_count(%Host{} = host, selection) do
+    host |> available() |> apply_selection(selection) |> Repo.aggregate(:count, :id)
+  end
+
   def deployment(%Host{} = host, id_or_slug) do
     query = deployment_query(host)
 

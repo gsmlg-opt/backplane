@@ -329,12 +329,12 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     header = "#host-installed-skills thead tr th:first-child #host-skill-select-page"
     assert has_element?(view, header <> "[aria-checked=false]")
     view |> element("#host-skill-select-page") |> render_click()
-    assert has_element?(view, "#host-skill-selected-count", "25 selected")
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "20 selected")
     view |> element("#host-skill-inventory-pages button.pagination-next") |> render_click()
     refute has_element?(view, "input[phx-value-path='/second'][checked]")
     view |> element("input[phx-value-path='/second'][phx-value-name='entry-1']") |> render_click()
     assert has_element?(view, header <> "[aria-checked=mixed]")
-    assert has_element?(view, "#host-skill-selected-count", "26 selected")
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "21 selected")
     assert has_element?(view, "#host-skill-delete-selected[disabled]")
     assert has_element?(view, "#host-skill-upload-selected[disabled]")
     assert has_element?(view, "#host-skill-inventory", "does not support")
@@ -343,11 +343,12 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, "#host-skill-inventory-pages-jumper input[value='1'][max='3']")
     assert has_element?(view, "input[phx-value-name='entry-10'][checked]")
     refute has_element?(view, "input[phx-value-name='entry-11']")
-    assert has_element?(view, "#host-skill-selected-count", "26 selected")
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "21 selected")
 
     view |> form("#host-skill-inventory-pages-jumper", current: "3") |> render_submit()
     assert has_element?(view, "#host-skill-inventory-pages-jumper input[value='3']")
-    assert has_element?(view, "input[phx-value-name='entry-25'][checked]")
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "21 selected")
+    refute has_element?(view, "input[phx-value-name='entry-25'][checked]")
     assert has_element?(view, "input[phx-value-path='/second'][checked]")
 
     search = "#host-installed-skills-grid"
@@ -356,16 +357,16 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, "input[phx-value-path='/second'][checked]")
     assert has_element?(view, header <> "[aria-checked=true]")
     view |> element("#host-skill-select-page") |> render_click()
-    assert has_element?(view, "#host-skill-selected-count", "25 selected")
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "20 selected")
 
-    view |> element(search) |> render_hook("filter", %{status: "local", query: "entry-25"})
-    assert has_element?(view, "input[phx-value-name='entry-25'][checked]")
+    view |> element(search) |> render_hook("filter", %{status: "local", query: "entry-20"})
+    assert has_element?(view, "input[phx-value-name='entry-20'][checked]")
     refute has_element?(view, "input[phx-value-name='entry-1']")
     :ok = AgentManage.disconnect(host.id)
     assert has_element?(view, "#host-skill-inventory", "Connect this Host Agent")
     assert has_element?(view, "#host-skill-upload-selected[disabled]")
     view |> element("#host-skill-clear-selection") |> render_click()
-    assert has_element?(view, "#host-skill-selected-count", "0 selected")
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "0 selected")
   end
 
   test "refresh awaits the first inventory and cloud sync reports conflicts and failures", %{
@@ -467,6 +468,14 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
 
     :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
     {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/skills")
+
+    for action <- ~w(clear-selection upload-selected delete-selected) do
+      assert has_element?(
+               view,
+               "#host-skill-inventory header button#host-skill-#{action}[aria-label][disabled] svg"
+             )
+    end
+
     view |> element("#host-skill-select-page") |> render_click()
     view |> element("#host-skill-delete-selected") |> render_click()
     assert has_element?(view, "#host-skill-delete-modal", host.name)
@@ -505,7 +514,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, "#host-skill-action-result li", ~r|/second/shared.*Unsafe path|s)
     refute has_element?(view, "input[phx-value-path='/first']")
     assert has_element?(view, "input[phx-value-path='/second'][checked]")
-    assert has_element?(view, "#host-skill-selected-count", "1 selected")
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "1 selected")
 
     view |> element("#host-skill-upload-selected") |> render_click()
 
@@ -519,7 +528,12 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     render_async(view)
     assert has_element?(view, "#host-skill-action-result a[href='/skills/upload']")
     assert has_element?(view, "#host-skill-action-result li", "The skill changed on the host.")
-    assert has_element?(view, "#host-skill-upload-selected", "Upload (1)")
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "1 selected")
+
+    assert has_element?(
+             view,
+             ~s|#host-skill-upload-selected[aria-label="Upload selected skills"]:not([disabled])|
+           )
   end
 
   test "the host Skills tab saves groups and individual exceptions for one host", %{conn: conn} do
@@ -535,13 +549,16 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     view |> element("#configure-host-skills") |> render_click()
     assert has_element?(view, "#host-skill-directory-0[value='~/.agents/skills']")
     assert has_element?(view, "#host-skill-mode option[value=all][selected]")
+    assert has_element?(view, "#host-skill-pagination-selected", "3 selected")
 
     view |> form("#host-skill-selection", selection: %{mode: "selected"}) |> render_change()
     params = %{mode: "selected", groups: "true", tags: ["mobile"], categories: ["Debugging"]}
     view |> form("#host-skill-selection", selection: params) |> render_change()
     assert has_element?(view, ~s(input[phx-value-id="android"][checked]))
     assert has_element?(view, ~s(input[phx-value-id="ios"][checked]))
+    assert has_element?(view, "#host-skill-pagination-selected", "2 selected")
     view |> element(~s(input[phx-value-id="android"])) |> render_click()
+    assert has_element?(view, "#host-skill-pagination-selected", "1 selected")
     view |> element(~s(input[phx-value-id="helper"])) |> render_click()
     view |> form("#host-skill-selection", selection: params) |> render_submit()
 
@@ -642,10 +659,11 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     first_skill = "#host-skill-catalog input[phx-value-id='paginated-01']"
     last_skill = "#host-skill-catalog input[phx-value-id='paginated-26']"
 
-    assert has_element?(view, size_picker <> " option[value='25'][selected]")
+    assert has_element?(view, size_picker <> " option[value='20'][selected]")
     view |> element(first_skill) |> render_click()
     view |> element("#host-skill-pagination button.pagination-next") |> render_click()
     assert has_element?(view, last_skill)
+    assert has_element?(view, "#host-skill-pagination-selected", "1 selected")
 
     view |> form(size_picker, page_size: "10") |> render_change()
     assert has_element?(view, first_skill <> "[checked]")
@@ -770,11 +788,21 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, "#proxied-mcp-catalog")
     refute has_element?(view, "#proxied-mcp-host")
 
+    for operation <- ~w(enable disable) do
+      assert has_element?(
+               view,
+               "header #proxied-mcp-selection button##{operation}-proxied-selection[aria-label][disabled] svg"
+             )
+    end
+
     header = "#select-all-proxied-mcp"
     assert has_element?(view, header <> ~s([aria-checked="false"]))
 
     view |> element(~s(input[value="managed:proxy_fixture"])) |> render_click()
     assert has_element?(view, header <> ~s([aria-checked="mixed"]))
+    assert has_element?(view, ~s(#proxied-mcp-grid[data-selected-label="1 selected"]))
+    refute has_element?(view, "#enable-proxied-selection[disabled]")
+    refute has_element?(view, "#disable-proxied-selection[disabled]")
 
     view |> element(header) |> render_click()
     assert has_element?(view, header <> ~s([aria-checked="true"][checked]))
@@ -783,6 +811,9 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     view |> element(header) |> render_click()
     assert has_element?(view, header <> ~s([aria-checked="false"]))
     refute has_element?(view, ~s(input[value="managed:other_fixture"][checked]))
+    assert has_element?(view, "#enable-proxied-selection[disabled]")
+
+    for id <- ids, do: view |> element(~s(input[value="#{id}"])) |> render_click()
 
     view
     |> form("#proxied-mcp-selection", proxied: %{selection: ids})

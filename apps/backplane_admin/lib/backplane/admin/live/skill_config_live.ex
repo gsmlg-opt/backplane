@@ -6,7 +6,7 @@ defmodule Backplane.Admin.SkillConfigLive do
   alias Backplane.Skills
   alias Backplane.Skills.{LoadingTags, SearchCategories}
 
-  @page_size 25
+  @page_size 20
 
   @impl true
   def mount(_params, _session, socket) do
@@ -283,8 +283,30 @@ defmodule Backplane.Admin.SkillConfigLive do
   def render(assigns) do
     ~H"""
     <section class="space-y-4">
-      <h1 class="text-2xl font-bold">{dgettext("admin", "Skill configuration")}</h1>
-      <p>{dgettext("admin", "Choose the skills to return when a session starts. Other published skills remain searchable.")}</p>
+      <header class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1">
+        <h1 class="text-2xl font-bold">{dgettext("admin", "Skill configuration")}</h1>
+        <div id="skill-config-selection-actions" class="ml-auto flex flex-wrap items-center justify-end gap-1">
+          <.dm_tooltip :let={attrs} content={dgettext("admin", "Set Always return")} position="bottom">
+            <.dm_btn {attrs} id="set-selected-skill-always-return" type="button" size="xs" shape="circle" variant="outline"
+              aria-label={dgettext("admin", "Set Always return")} phx-click="set-selected-loading" phx-value-always="true" disabled={MapSet.size(@selected) == 0 or @loading_tags != nil}>
+              <.dm_mdi name="pin" class="size-4" aria-hidden="true" />
+            </.dm_btn>
+          </.dm_tooltip>
+          <.dm_tooltip :let={attrs} content={dgettext("admin", "Set Search only")} position="bottom">
+            <.dm_btn {attrs} id="set-selected-skill-search-only" type="button" size="xs" shape="circle" variant="outline"
+              aria-label={dgettext("admin", "Set Search only")} phx-click="set-selected-loading" phx-value-always="false" disabled={MapSet.size(@selected) == 0 or @loading_tags != nil}>
+              <.dm_mdi name="magnify" class="size-4" aria-hidden="true" />
+            </.dm_btn>
+          </.dm_tooltip>
+          <.dm_tooltip :let={attrs} content={dgettext("common", "Save")} position="bottom">
+            <.dm_btn {attrs} id="save-skill-config" type="button" size="xs" shape="circle" variant="primary" aria-label={dgettext("common", "Save")}
+              phx-click="save" disabled={map_size(@changes) == 0 or @loading_tags != nil}>
+              <.dm_mdi name="content-save-outline" class="size-4" aria-hidden="true" />
+            </.dm_btn>
+          </.dm_tooltip>
+        </div>
+        <p class="col-span-full">{dgettext("admin", "Choose the skills to return when a session starts. Other published skills remain searchable.")}</p>
+      </header>
       <div class="flex flex-wrap gap-2">
         <.dm_btn
           id="edit-skill-loading-tags"
@@ -310,19 +332,6 @@ defmodule Backplane.Admin.SkillConfigLive do
           do: dgettext("admin", "All published skills are search-only."),
           else: dgettext("admin", "Loading tags: %{tags}", tags: Enum.join(@loading_tags, ", "))}
       </p>
-      <div :if={is_nil(@loading_tags)} id="skill-config-selection-actions" class="flex flex-wrap items-center gap-3">
-        <div :if={MapSet.size(@selected) > 0} class="flex flex-wrap items-center gap-2">
-          <.dm_btn type="button" variant="outline" phx-click="set-selected-loading" phx-value-always="true">
-            {dgettext("admin", "Set Always return")}
-          </.dm_btn>
-          <.dm_btn type="button" variant="outline" phx-click="set-selected-loading" phx-value-always="false">
-            {dgettext("admin", "Set Search only")}
-          </.dm_btn>
-        </div>
-        <.dm_btn type="button" variant="primary" phx-click="save" disabled={map_size(@changes) == 0}>
-          {dgettext("admin", "Save")}
-        </.dm_btn>
-      </div>
       <div class="overflow-x-auto" role="region" aria-label={dgettext("admin", "Skill configuration table")} tabindex="0">
         <.admin_data_grid id="skill-config-table" data={@skills} class="w-full" compact hover pagination={false} keyword_field="q" filter_event="filter" filter_values={%{"q" => @q}}>
           <:col :if={is_nil(@loading_tags)} :let={skill} label={dgettext("admin", "Select")} header={selection_header(assigns)} class="w-px">
@@ -358,7 +367,7 @@ defmodule Backplane.Admin.SkillConfigLive do
         </.admin_data_grid>
         <p :if={@skills == []}>{dgettext("admin", "No skills found.")}</p>
       </div>
-      <.pagination id="skill-config-pagination" page={@page} page_size={@page_size} total={@total} />
+      <.pagination id="skill-config-pagination" selected_count={MapSet.size(@selected)} page={@page} page_size={@page_size} total={@total} />
 
       <.dm_modal
         :if={@loading_tag_options != nil}

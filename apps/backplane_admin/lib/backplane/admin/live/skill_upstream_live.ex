@@ -205,7 +205,9 @@ defmodule Backplane.Admin.SkillUpstreamLive do
   end
 
   def handle_event("open-bulk-category", _params, socket) do
-    {:noreply, assign(socket, category_form: to_form(%{"category" => ""}))}
+    if MapSet.size(socket.assigns.selected) > 0,
+      do: {:noreply, assign(socket, category_form: to_form(%{"category" => ""}))},
+      else: {:noreply, socket}
   end
 
   def handle_event("cancel", _params, socket) do
@@ -553,20 +555,51 @@ defmodule Backplane.Admin.SkillUpstreamLive do
 
   defp render_index(assigns) do
     ~H"""
-    <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 id="skill-upstream-heading" class="text-2xl font-bold">{dgettext("admin", "Upstream Sources")}</h1>
-        <p class="text-sm text-on-surface-variant mt-1">
-          {dgettext("admin", "Configure GitHub repositories to sync skills from.")}
-        </p>
-      </div>
-      <div class="flex items-center gap-1">
-        <.dm_tooltip :let={tooltip_attrs} :if={@sources != []} content={dgettext("admin", "Export")} position="bottom">
+    <header class="mb-6 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1">
+      <h1 id="skill-upstream-heading" class="text-2xl font-bold">{dgettext("admin", "Upstream Sources")}</h1>
+      <div id="skill-upstream-actions" class="ml-auto flex flex-wrap items-start justify-end gap-1">
+        <.dm_tooltip :let={attrs} content={dgettext("admin", "Set category")} position="bottom">
+          <.dm_btn {attrs}
+            id="set-selected-source-category"
+            type="button"
+            size="xs"
+            shape="circle"
+            disabled={MapSet.size(@selected) == 0}
+            variant="outline"
+            aria-label={dgettext("admin", "Set category on selected sources")}
+            aria-haspopup="dialog"
+            phx-click={JS.push("open-bulk-category") |> JS.push_focus()}
+          >
+            <.dm_mdi name="shape" class="w-4 h-4" aria-hidden="true" />
+          </.dm_btn>
+        </.dm_tooltip>
+        <.dm_tooltip :let={attrs} content={dgettext("common", "Delete")} position="bottom">
+          <.dm_btn {attrs}
+            id="delete-selected-sources"
+            type="button"
+            size="xs"
+            shape="circle"
+            disabled={MapSet.size(@selected) == 0}
+            variant="error"
+            aria-label={dgettext("admin", "Delete selected sources")}
+            confirm_title={dgettext("admin", "Delete selected sources")}
+            confirm={dgettext("admin", "Delete the selected upstream sources and all skills managed by them?")}
+            confirm_text={dgettext("common", "Delete")}
+            confirm_class="btn-error"
+            cancel_text={dgettext("common", "Cancel")}
+            phx-click="bulk-delete-sources"
+            phx-disable-with={dgettext("common", "Deleting…")}
+          >
+            <.dm_mdi name="delete" class="w-4 h-4" aria-hidden="true" />
+          </.dm_btn>
+        </.dm_tooltip>
+        <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Export")} position="bottom">
           <.dm_btn {tooltip_attrs}
             size="sm"
             shape="circle"
             aria-label={dgettext("admin", "Export skill sources")}
             phx-click="export-sources"
+            disabled={@sources == []}
           >
             <.dm_mdi name="export" class="w-5 h-5" />
           </.dm_btn>
@@ -581,13 +614,13 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             <.dm_mdi name="import" class="w-5 h-5" />
           </.dm_btn>
         </.dm_tooltip>
-        <.dm_tooltip :let={tooltip_attrs} :if={@sources != []} content={dgettext("admin", "Sync all")} position="bottom">
+        <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Sync all")} position="bottom">
           <.dm_btn {tooltip_attrs}
             size="sm"
             shape="circle"
             aria-label={dgettext("admin", "Sync all skill sources")}
             phx-click="sync-all"
-            disabled={@syncing_id != nil}
+            disabled={@sources == [] or @syncing_id != nil}
           >
             <.dm_mdi name="sync" class={["w-5 h-5", @syncing_id == :all && "animate-spin"]} />
           </.dm_btn>
@@ -604,7 +637,10 @@ defmodule Backplane.Admin.SkillUpstreamLive do
           </.dm_btn>
         </.dm_tooltip>
       </div>
-    </div>
+      <p class="col-span-full text-sm text-on-surface-variant">
+        {dgettext("admin", "Configure GitHub repositories to sync skills from.")}
+      </p>
+    </header>
 
     <%!-- Import panel --%>
     <.dm_card :if={@show_import} variant="bordered" class="mb-6">
@@ -636,42 +672,6 @@ defmodule Backplane.Admin.SkillUpstreamLive do
 
     <div :if={@sources == []} class="text-on-surface-variant py-12 text-center">
       {dgettext("admin", "No upstream sources configured yet.")}
-    </div>
-
-    <div :if={MapSet.size(@selected) > 0} class="mb-3 flex flex-wrap items-center gap-2">
-      <span class="text-sm font-medium">{dgettext("admin", "%{count} selected", count: MapSet.size(@selected))}</span>
-      <.dm_tooltip :let={attrs} content={dgettext("admin", "Set category")} position="bottom">
-        <.dm_btn {attrs}
-          id="set-selected-source-category"
-          type="button"
-          size="xs"
-          shape="circle"
-          aria-label={dgettext("admin", "Set category on selected sources")}
-          aria-haspopup="dialog"
-          phx-click={JS.push("open-bulk-category") |> JS.push_focus()}
-        >
-          <.dm_mdi name="shape" class="w-4 h-4" />
-        </.dm_btn>
-      </.dm_tooltip>
-      <.dm_tooltip :let={attrs} content={dgettext("common", "Delete")} position="bottom">
-        <.dm_btn {attrs}
-          id="delete-selected-sources"
-          type="button"
-          size="xs"
-          shape="circle"
-          variant="error"
-          aria-label={dgettext("admin", "Delete selected sources")}
-          confirm_title={dgettext("admin", "Delete selected sources")}
-          confirm={dgettext("admin", "Delete the selected upstream sources and all skills managed by them?")}
-          confirm_text={dgettext("common", "Delete")}
-          confirm_class="btn-error"
-          cancel_text={dgettext("common", "Cancel")}
-          phx-click="bulk-delete-sources"
-          phx-disable-with={dgettext("common", "Deleting…")}
-        >
-          <.dm_mdi name="delete" class="w-4 h-4" />
-        </.dm_btn>
-      </.dm_tooltip>
     </div>
 
     <.dm_modal
@@ -709,7 +709,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
       aria-labelledby="skill-upstream-heading"
       tabindex="0"
     >
-      <.admin_data_grid id="skill-upstream-table" data={@sources} style="min-width: 55rem" compact hover zebra>
+      <.admin_data_grid id="skill-upstream-table" data={@sources} selected_count={MapSet.size(@selected)} style="min-width: 55rem" compact hover zebra>
         <:col :let={source} label={dgettext("admin", "Select")} header={select_sources_header(assigns)} class="w-px">
           <input
             id={"select-source-#{source.id}"}

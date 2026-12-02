@@ -8,7 +8,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
   alias Backplane.Admin.Audit
   alias Backplane.Skills.{AgentManage, HostSkillActions}
 
-  @per_page 25
+  @per_page 20
 
   @impl true
   def mount(socket) do
@@ -304,6 +304,39 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
 
     ~H"""
     <div id={@id} class="space-y-3">
+      <header class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+        <h2 id="host-skill-inventory-heading" class="text-xl font-semibold">{dgettext("admin", "Installed on this host")}</h2>
+        <.dm_btn id="configure-host-skills" type="button" variant="primary" aria-haspopup="dialog"
+          class="col-span-2 row-start-2 justify-self-end sm:col-span-1 sm:col-start-2 sm:row-start-1"
+          phx-click={JS.push("configure", target: @configure_target) |> JS.push_focus()}>
+          <.dm_mdi name="cog-outline" class="size-4" aria-hidden="true" />
+          {dgettext("admin", "Configure deployment")}
+        </.dm_btn>
+        <div class="col-start-2 row-start-1 flex items-center justify-end gap-2 sm:col-start-3">
+          <.dm_tooltip :let={attrs} id="host-skill-clear-selection-tip" content={dgettext("admin", "Clear selection")} position="bottom">
+            <.dm_btn {attrs} id="host-skill-clear-selection" type="button" size="xs" shape="circle" variant="ghost"
+              aria-label={dgettext("admin", "Clear skill selection")} disabled={@locked or @count == 0}
+              phx-target={@myself} phx-click="clear-selection">
+              <.dm_mdi name="close" class="size-4" aria-hidden="true" />
+            </.dm_btn>
+          </.dm_tooltip>
+          <.dm_tooltip :let={attrs} id="host-skill-upload-selected-tip" content={dgettext("admin", "Upload selected skills")} position="bottom">
+            <.dm_btn {attrs} id="host-skill-upload-selected" type="button" size="xs" shape="circle" variant="outline"
+              aria-label={dgettext("admin", "Upload selected skills")} disabled={not @available or @locked or @count == 0}
+              phx-target={@myself} phx-click="upload">
+              <.dm_mdi name="upload" class="size-4" aria-hidden="true" />
+            </.dm_btn>
+          </.dm_tooltip>
+          <.dm_tooltip :let={attrs} id="host-skill-delete-selected-tip" content={dgettext("admin", "Delete selected skills")} position="bottom">
+            <.dm_btn {attrs} id="host-skill-delete-selected" type="button" size="xs" shape="circle" variant="error"
+              aria-label={dgettext("admin", "Delete selected skills")} aria-haspopup="dialog"
+              disabled={not @available or @locked or @count == 0} phx-click={JS.push("delete", target: @myself) |> JS.push_focus()}>
+              <.dm_mdi name="delete" class="size-4" aria-hidden="true" />
+            </.dm_btn>
+          </.dm_tooltip>
+        </div>
+      </header>
+      <.dm_alert :if={@notice} variant="success" role="status" compact>{@notice}</.dm_alert>
       <div class="flex flex-wrap gap-2">
         <.dm_btn id="refresh-host-skills" type="button" size="sm" variant="outline" disabled={not @online or not @controls_supported or @locked}
           phx-target={@myself} phx-click="refresh">{dgettext("common", "Refresh")}</.dm_btn>
@@ -325,17 +358,6 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
         {dgettext("admin", "Could not read %{path}", path: directory["path"])}
       </p>
 
-      <div :if={@inventory} class="flex flex-wrap items-center gap-3 text-sm">
-        <span id="host-skill-selected-count" role="status">{dgettext("admin", "%{count} selected", count: @count)}</span>
-        <.dm_btn id="host-skill-clear-selection" type="button" size="sm" variant="ghost" disabled={@locked or @count == 0}
-          phx-target={@myself} phx-click="clear-selection">{dgettext("admin", "Clear selection")}</.dm_btn>
-        <.dm_btn id="host-skill-upload-selected" type="button" size="sm" variant="outline" disabled={not @available or @locked or @count == 0}
-          phx-target={@myself} phx-click="upload">{dgettext("admin", "Upload (%{count})", count: @count)}</.dm_btn>
-        <.dm_btn id="host-skill-delete-selected" type="button" size="sm" variant="error" aria-haspopup="dialog"
-          disabled={not @available or @locked or @count == 0} phx-click={JS.push("delete", target: @myself) |> JS.push_focus()}>
-          {dgettext("admin", "Delete (%{count})", count: @count)}
-        </.dm_btn>
-      </div>
       <p :if={@inventory && !@available} role="status" class="text-sm text-warning">
         <%= cond do %>
           <% not @online -> %>{dgettext("admin", "Connect this Host Agent to upload or delete installed skills.")}
@@ -382,7 +404,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
           <% end %>
         </p>
       </div>
-      <.pagination id="host-skill-inventory-pages" page={@page} page_size={@page_size} total={@total} target={@myself} />
+      <.pagination id="host-skill-inventory-pages" selected_count={@count} page={@page} page_size={@page_size} total={@total} target={@myself} />
       <.dm_modal :if={@confirmation} id="host-skill-delete-modal" phx-hook="OpenAIServiceModal"
         phx-remove={JS.dispatch("click", to: "#host-skill-delete-modal .dialog-close") |> JS.pop_focus()} close_label={dgettext("common", "Close")}>
         <:title>{dgettext("admin", "Delete installed skills")}</:title>
