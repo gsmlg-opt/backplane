@@ -202,11 +202,11 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
         </.admin_data_grid>
         <p :if={@paging.total == 0} class="text-sm">{dgettext("admin", "No plugins match the current search.")}</p>
       </div>
-      <.pagination id="marketplace-pagination" page={@paging.page} page_size={@paging.page_size} total={@paging.total} event="marketplace-page" />
+      <.pagination id="marketplace-pagination" selected_count={length(@form[:enabled_plugins].value)} page={@paging.page} page_size={@paging.page_size} total={@paging.total} event="marketplace-page" />
       <.form for={@form} id="plugin-marketplace-form" phx-change="change-marketplace" phx-submit="save-marketplace" class="space-y-4">
         <input type="hidden" name="marketplace[enabled_plugins][]" value="" />
         <input type="hidden" name="marketplace[visible]" value={@visible} />
-        <div class="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-outline-variant bg-surface py-2">
+        <div class="sticky bottom-[var(--admin-pagination-height,0px)] z-10 flex flex-wrap items-center gap-2 border-t border-outline-variant bg-surface py-2">
           <p :if={@error} id="plugin-form-error" role="alert" class="w-full text-sm text-error">{@error}</p>
           <span role="status" class="text-sm">{dgettext("admin", "%{count} selected", count: length(@form[:enabled_plugins].value))}. {dgettext("admin", "%{count} outside this page", count: length(@form[:enabled_plugins].value -- @page_ids))}</span>
           <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("admin", "Publishing…")}>{dgettext("admin", "Publish changes")}</.dm_btn>

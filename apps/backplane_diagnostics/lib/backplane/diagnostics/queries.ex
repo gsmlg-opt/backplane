@@ -28,7 +28,7 @@ defmodule Backplane.Diagnostics.Queries do
 
   @doc "Returns one numbered page of issue summaries for the Admin workspace."
   def issue_page(params, size, page_offset)
-      when size in 1..100 and is_integer(page_offset) and page_offset >= 0 do
+      when size in 1..1_000 and is_integer(page_offset) and page_offset >= 0 do
     issues = Issues.list([limit: size, offset: page_offset] ++ issue_filters(params))
     Enum.map(issues, &summary(&1, @issue_fields))
   end

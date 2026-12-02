@@ -31,7 +31,7 @@ defmodule Backplane.Admin.Audit do
   end
 
   def list(filters \\ %{}, opts \\ []) do
-    limit = opts |> Keyword.get(:limit, 50) |> max(1) |> min(100)
+    limit = opts |> Keyword.get(:limit, 50) |> max(1) |> min(1_000)
     offset = Keyword.get(opts, :offset, 0)
 
     filters

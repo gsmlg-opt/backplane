@@ -22,7 +22,7 @@ defmodule Backplane.Admin.MemoryRecordsLive do
        selected: nil,
        records: [],
        page: 1,
-       page_size: 25,
+       page_size: 20,
        total: 0,
        sorting: []
      )}

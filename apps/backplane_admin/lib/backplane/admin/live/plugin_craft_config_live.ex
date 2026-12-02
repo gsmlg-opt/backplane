@@ -283,7 +283,7 @@ defmodule Backplane.Admin.PluginCraftConfigLive do
                 <.dm_checkbox id={"craft-skill-" <> Base.url_encode64(skill.id, padding: false)} name="compose[skill_ids][]" value={skill.id} label={skill.name} label_class="min-w-0 break-words" hidden_input={false} checked={skill.id in @compose_form[:skill_ids].value} {%{form: "plugin-compose-form"}} />
               </li>
             </ul>
-            <.pagination id="craft-skill-pagination" page={@paging.page} page_size={@paging.page_size} total={@paging.total} event="skill-page" />
+            <.pagination id="craft-skill-pagination" selected_count={length(@compose_form[:skill_ids].value)} page={@paging.page} page_size={@paging.page_size} total={@paging.total} event="skill-page" />
           </fieldset>
           <fieldset id="plugin-mcp-endpoints" class="min-w-0 space-y-2">
             <legend class="font-semibold">{dgettext("admin", "Backplane MCP endpoints")}</legend>

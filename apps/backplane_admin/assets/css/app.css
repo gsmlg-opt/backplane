@@ -318,6 +318,50 @@
   block-size: var(--admin-pagination-placeholder);
 }
 
+#admin-main :is(.admin-pagination, .data-grid-pagination) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "selected controls range";
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+}
+
+.data-grid-pagination > .pagination-info,
+.data-grid-pagination > .pagination-info > .pagination-info-text {
+  display: contents;
+}
+
+.admin-pagination-selected,
+.admin-pagination-range {
+  color: var(--color-on-surface-variant);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.admin-pagination-selected {
+  grid-area: selected;
+}
+
+.admin-pagination-range {
+  grid-area: range;
+  justify-self: end;
+}
+
+#admin-main :is(.admin-pagination, .data-grid-pagination) > .pagination {
+  grid-area: controls;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+@media (max-width: 639px) {
+  #admin-main :is(.admin-pagination, .data-grid-pagination) {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "selected controls" ". range";
+  }
+}
+
 #admin-main [data-admin-pagination-docked] {
   position: fixed;
   z-index: 20;
@@ -329,12 +373,10 @@
   padding: 0.5rem 1rem max(0.5rem, env(safe-area-inset-bottom));
   border-top: 1px solid var(--color-outline-variant);
   background: var(--color-surface);
-  justify-content: center;
 }
 
-#admin-main [data-admin-pagination-docked] .pagination {
-  flex-wrap: wrap;
-  justify-content: center;
+#admin-main[data-admin-pagination-active] :is(.admin-pagination, .data-grid-pagination):not([data-admin-pagination-docked]):not(dialog *) {
+  visibility: hidden;
 }
 
 #admin-main dialog .dialog-body :is([data-admin-pagination-slot], .data-grid-pagination) {

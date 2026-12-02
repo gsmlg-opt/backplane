@@ -3,7 +3,7 @@ defmodule Backplane.Admin.PluginTablePage do
 
   alias Backplane.Admin.Components.Pagination
 
-  @page_size 25
+  @page_size 20
 
   def page(items, request \\ %{}) do
     size = size(request)

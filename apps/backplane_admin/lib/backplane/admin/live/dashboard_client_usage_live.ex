@@ -3,7 +3,7 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
 
   import Backplane.Admin.Components.UsageTimeRange, only: [usage_time_range: 1]
 
-  alias Backplane.Admin.Components.UsageTimeRange
+  alias Backplane.Admin.Components.{DataGrid, UsageTimeRange}
   alias Backplane.Clients
   alias Backplane.LLM.LogQuery, as: LlmLogQuery
   alias Backplane.MCP.LogQuery, as: McpLogQuery
@@ -168,6 +168,7 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
         selectable={false}
         row_actions={false}
         event="client_usage_grid"
+        {DataGrid.pagination_attrs()}
         data-load-error={dgettext("errors", "Could not load the usage table. Reload the page to try again.")}
       />
     </div>

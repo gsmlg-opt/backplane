@@ -39,23 +39,23 @@ defmodule Backplane.Admin.MemoryRecordsLiveTest do
       end
 
     {:ok, view, _} = live_with_sandbox(conn, "/memory/records")
-    assert has_element?(view, "#memory-records-pagination-range", "1–25/127")
+    assert has_element?(view, "#memory-records-pagination-range", "1–20/127")
     sorting = [%{"columnId" => "observed_at", "direction" => "asc"}]
     render_hook(view, "search", %{"q" => "matched", "sorting" => sorting})
-    assert has_element?(view, "#memory-records-pagination-range", "1–25/52")
+    assert has_element?(view, "#memory-records-pagination-range", "1–20/52")
     assert has_element?(view, "#record-#{hd(records).id}")
 
     render_click(view, "page", %{"current" => "2"})
-    assert has_element?(view, "#memory-records-pagination-range", "26–50/52")
+    assert has_element?(view, "#memory-records-pagination-range", "21–40/52")
     refute has_element?(view, "#record-#{hd(records).id}")
 
     render_click(view, "page", %{"current" => "3"})
-    assert has_element?(view, "#memory-records-pagination-range", "51–52/52")
+    assert has_element?(view, "#memory-records-pagination-range", "41–52/52")
     assert has_element?(view, "#record-#{Enum.at(records, 51).id}")
     refute has_element?(view, "#record-#{Enum.at(records, 52).id}")
 
     render_hook(view, "search", %{"q" => "unrelated"})
-    assert has_element?(view, "#memory-records-pagination-range", "1–25/75")
+    assert has_element?(view, "#memory-records-pagination-range", "1–20/75")
   end
 
   test "forget with a reason removes the record from the default list", %{conn: conn} do

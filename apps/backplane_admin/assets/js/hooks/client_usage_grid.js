@@ -1,9 +1,19 @@
-import {createElement} from "react"
+import {cloneElement, createElement} from "react"
+import {createRoot} from "react-dom/client"
 import {createDuskmoonDataGrid} from "duskmoon_phoenix/react-data-grid"
+import {gridPaginationProps} from "./grid_pagination.js"
 
 const numberFormat = new Intl.NumberFormat("en")
 
 export const ClientUsageGrid = createDuskmoonDataGrid({
+  mountRoot(mount) {
+    const root = createRoot(mount)
+    const pagination = gridPaginationProps(mount.parentElement)
+    return {
+      render: grid => root.render(cloneElement(grid, pagination)),
+      unmount: () => root.unmount()
+    }
+  },
   renderers: {
     client(value, row) {
       return createElement(

@@ -298,7 +298,7 @@ defmodule Backplane.Skills do
   @spec paginated_list(keyword()) :: %{skills: [Skill.t()], total: non_neg_integer()}
   def paginated_list(opts \\ []) do
     page = max(Keyword.get(opts, :page, 1), 1)
-    per_page = Keyword.get(opts, :per_page, 25)
+    per_page = Keyword.get(opts, :per_page, 20)
     q = Keyword.get(opts, :q, "")
     source_kind = Keyword.get(opts, :source_kind)
     upstream_id = Keyword.get(opts, :upstream_id)

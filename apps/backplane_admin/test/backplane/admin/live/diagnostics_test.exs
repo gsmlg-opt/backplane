@@ -46,26 +46,26 @@ defmodule Backplane.Admin.DiagnosticsTest do
     now = DateTime.utc_now()
 
     rows =
-      for index <- 1..22 do
+      for index <- 1..102 do
         %{
           fingerprint: index |> Integer.to_string(16) |> String.pad_leading(64, "0"),
           fingerprint_version: 1,
           category: "exception",
-          severity: if(index == 22, do: "low", else: "high"),
+          severity: if(index == 102, do: "low", else: "high"),
           status: "open",
           first_seen_at: now,
           last_seen_at: DateTime.add(now, index, :second)
         }
       end
 
-    {22, [%{id: oldest_id} | _]} = Repo.insert_all(Issues.Issue, rows, returning: [:id])
+    {102, [%{id: oldest_id} | _]} = Repo.insert_all(Issues.Issue, rows, returning: [:id])
 
     {:ok, view, _html} = live(conn, "/system/diagnostics?severity=high&page_size=10")
-    render_click(view, "issues-page", %{"current" => "3"})
+    render_click(view, "issues-page", %{"current" => "11"})
 
     assert URI.decode_query(URI.parse(assert_patch(view)).query) == %{
              "severity" => "high",
-             "page" => "3",
+             "page" => "11",
              "page_size" => "10"
            }
 
@@ -76,6 +76,10 @@ defmodule Backplane.Admin.DiagnosticsTest do
     assert_patch(view, "/system/diagnostics?severity=high")
     refute has_element?(view, "#open-diagnostic-issue-#{oldest_id}")
     assert has_element?(view, "#diagnostics-pagination [aria-current='page']", "1")
+
+    view |> form("#diagnostics-pagination-size", page_size: "1000") |> render_change()
+    assert has_element?(view, "#diagnostics-pagination-range", "1–101/101")
+    assert has_element?(view, "#open-diagnostic-issue-#{oldest_id}")
   end
 
   test "splits an occurrence, then merges the resulting issue through operator controls", %{

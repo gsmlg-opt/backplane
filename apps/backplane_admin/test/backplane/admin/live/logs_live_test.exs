@@ -221,13 +221,13 @@ defmodule Backplane.Admin.LogsLiveTest do
     assert length(Floki.find(Floki.parse_fragment!(render(view)), "#admin-audit-table tbody tr")) ==
              12
 
-    render_click(view, "audit-page", %{"page_size" => "20"})
+    view |> form("#audit-log-pagination-size", page_size: "1000") |> render_change()
     new_query = URI.decode_query(URI.parse(assert_patch(view)).query)
-    assert new_query == Map.merge(query, %{"page" => "1", "page_size" => "20"})
+    assert new_query == Map.merge(query, %{"page" => "1", "page_size" => "1000"})
     assert has_element?(view, "#audit-log-pagination [aria-current='page']", "1")
 
     assert length(Floki.find(Floki.parse_fragment!(render(view)), "#admin-audit-table tbody tr")) ==
-             20
+             112
   end
 
   test "llm detail page uses LogQuery record", %{conn: conn} do

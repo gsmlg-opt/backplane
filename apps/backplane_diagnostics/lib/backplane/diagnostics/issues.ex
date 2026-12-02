@@ -80,7 +80,7 @@ defmodule Backplane.Diagnostics.Issues do
     |> before(Keyword.get(opts, :before))
     |> order_by([row], desc: row.last_seen_at, desc: row.id)
     |> offset(^page_offset)
-    |> limit(^bounded_limit(opts))
+    |> limit(^bounded_limit(opts, 1_000))
     |> Repo.all()
   end
 
@@ -720,5 +720,7 @@ defmodule Backplane.Diagnostics.Issues do
       )
 
   defp before(query, _), do: query
-  defp bounded_limit(opts), do: Keyword.get(opts, :limit, 30) |> max(1) |> min(100)
+
+  defp bounded_limit(opts, maximum \\ 100),
+    do: Keyword.get(opts, :limit, 30) |> max(1) |> min(maximum)
 end

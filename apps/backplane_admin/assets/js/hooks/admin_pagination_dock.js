@@ -27,7 +27,22 @@ export const AdminPaginationDock = {
       childList: true,
       attributeFilter: ["open", "hidden", "style", docked, reserved]
     })
-    window.addEventListener("scroll", this.schedule, {capture: true, passive: true})
+    // Short tables can share a viewport. Use the table the operator interacts with.
+    this.activateTable = event => {
+      const grid = event.target.closest("[data-grid-id]")
+      if (!grid || grid.closest("dialog")) return
+      this.interactedPager = Array.from(this.el.querySelectorAll(pagerSelector)).find(pager =>
+        !pager.closest("dialog") && (grid.contains(pager) ||
+          (grid.compareDocumentPosition(pager) & Node.DOCUMENT_POSITION_FOLLOWING)))
+      this.schedule()
+    }
+    this.onScroll = event => {
+      if (event.target === document) this.interactedPager = null
+      this.schedule()
+    }
+    this.el.addEventListener("focusin", this.activateTable)
+    this.el.addEventListener("pointerdown", this.activateTable)
+    window.addEventListener("scroll", this.onScroll, {capture: true, passive: true})
     window.visualViewport?.addEventListener("resize", this.schedule)
     window.visualViewport?.addEventListener("scroll", this.schedule)
     this.schedule()
@@ -71,7 +86,8 @@ export const AdminPaginationDock = {
 
     // The section boundary must stay stable when two bars wrap to different heights.
     const dockHeight = Math.max(0, ...pagers.map(({height}) => height))
-    const selection = pagers.find(({slot}) => slot.getBoundingClientRect().bottom >= viewportBottom - dockHeight)
+    const selection = pagers.find(({pager}) => pager === this.interactedPager)
+      ?? pagers.find(({slot}) => slot.getBoundingClientRect().bottom >= viewportBottom - dockHeight)
       ?? pagers.at(-1)
     if (!selection) {
       this.clearDock()
@@ -112,7 +128,9 @@ export const AdminPaginationDock = {
     this.clearDock()
     this.resize.disconnect()
     this.changes.disconnect()
-    window.removeEventListener("scroll", this.schedule, true)
+    this.el.removeEventListener("focusin", this.activateTable)
+    this.el.removeEventListener("pointerdown", this.activateTable)
+    window.removeEventListener("scroll", this.onScroll, true)
     window.visualViewport?.removeEventListener("resize", this.schedule)
     window.visualViewport?.removeEventListener("scroll", this.schedule)
     cancelAnimationFrame(this.frame)

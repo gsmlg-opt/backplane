@@ -3,6 +3,7 @@ import {flushSync} from "react-dom"
 import {createRoot} from "react-dom/client"
 import {DataGrid} from "@duskmoon-dev/components/data-grid"
 import {compareValues, matchesFilter, normalizeText} from "@duskmoon-dev/data-grid-core"
+import {gridPaginationProps} from "./grid_pagination.js"
 
 export {ClientUsageGrid} from "./client_usage_grid.js"
 
@@ -232,7 +233,7 @@ export function mountAdminDataGrid(element, updateFilters) {
         }),
         search: {label: element.dataset.searchLabel},
         pagination: element.dataset.pagination === "true",
-        showTotal: true,
+        ...gridPaginationProps(element),
         selectable: false,
         "aria-label": table.getAttribute("aria-label") || undefined,
         "aria-labelledby": table.getAttribute("aria-labelledby") || undefined

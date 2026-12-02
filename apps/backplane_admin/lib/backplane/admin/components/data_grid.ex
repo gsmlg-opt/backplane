@@ -3,7 +3,15 @@ defmodule Backplane.Admin.Components.DataGrid do
   use Phoenix.Component
   use Gettext, backend: Backplane.Admin.Gettext
 
+  alias Backplane.Admin.Components.Pagination
   alias DuskmoonPhoenix.Component.DataDisplay.Table
+
+  def pagination_attrs(selected_count \\ 0) do
+    %{
+      "data-page-sizes" => JSON.encode!(Pagination.page_sizes()),
+      "data-selected-label" => dgettext("admin", "%{count} selected", count: selected_count)
+    }
+  end
 
   attr(:id, :string, required: true)
   attr(:class, :any, default: nil)
@@ -14,6 +22,7 @@ defmodule Backplane.Admin.Components.DataGrid do
   attr(:compact, :boolean, default: false)
   attr(:server_page, :boolean, default: false)
   attr(:pagination, :boolean, default: true)
+  attr(:selected_count, :integer, default: 0)
   attr(:show_empty, :boolean, default: false)
   attr(:filter_values, :map, default: %{})
   attr(:filter_event, :string, default: "grid_filter_logs")
@@ -47,6 +56,7 @@ defmodule Backplane.Admin.Components.DataGrid do
       |> Map.drop([
         :server_page,
         :pagination,
+        :selected_count,
         :show_empty,
         :filter_values,
         :filter_event,
@@ -74,7 +84,7 @@ defmodule Backplane.Admin.Components.DataGrid do
     assigns = assign(assigns, table: table, columns: columns)
 
     ~H"""
-    <.enhance_data_grid id={@id <> "-grid"} pagination={@pagination} server_page={@server_page} show_empty={@show_empty} columns={@columns} filter_values={@filter_values} filter_event={@filter_event} filter_target={@filter_target} keyword_field={@keyword_field}>
+    <.enhance_data_grid id={@id <> "-grid"} pagination={@pagination} selected_count={@selected_count} server_page={@server_page} show_empty={@show_empty} columns={@columns} filter_values={@filter_values} filter_event={@filter_event} filter_target={@filter_target} keyword_field={@keyword_field}>
       {Table.dm_table(@table)}
     </.enhance_data_grid>
     """
@@ -84,6 +94,7 @@ defmodule Backplane.Admin.Components.DataGrid do
   attr(:class, :any, default: nil)
   attr(:server_page, :boolean, default: false)
   attr(:pagination, :boolean, default: true)
+  attr(:selected_count, :integer, default: 0)
   attr(:show_empty, :boolean, default: false)
   attr(:columns, :list, default: [])
   attr(:filter_values, :map, default: %{})
@@ -94,7 +105,7 @@ defmodule Backplane.Admin.Components.DataGrid do
 
   def enhance_data_grid(assigns) do
     ~H"""
-    <div id={@id} class={["min-w-0 w-full", @class]} phx-hook="AdminDataGrid" phx-target={@filter_target} data-search-label={if @keyword_field, do: dgettext("common", "Search"), else: dgettext("admin", "Search loaded rows")} data-server-page={to_string(@server_page)} data-pagination={to_string(@pagination and not @server_page)} data-show-empty={if @show_empty, do: "true"} data-columns={JSON.encode!(@columns)} data-filter-values={JSON.encode!(@filter_values)} data-filter-event={@filter_event} data-keyword-field={@keyword_field}>
+    <div id={@id} class={["min-w-0 w-full", @class]} phx-hook="AdminDataGrid" phx-target={@filter_target} data-search-label={if @keyword_field, do: dgettext("common", "Search"), else: dgettext("admin", "Search loaded rows")} data-server-page={to_string(@server_page)} data-pagination={to_string(@pagination and not @server_page)} {pagination_attrs(@selected_count)} data-show-empty={if @show_empty, do: "true"} data-columns={JSON.encode!(@columns)} data-filter-values={JSON.encode!(@filter_values)} data-filter-event={@filter_event} data-keyword-field={@keyword_field}>
       <div data-grid-source>{render_slot(@inner_block)}</div>
       <div id={@id <> "-display"} data-grid-display phx-update="ignore" hidden></div>
     </div>

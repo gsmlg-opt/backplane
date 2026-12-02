@@ -5,12 +5,16 @@ defmodule Backplane.Admin.Components.Pagination do
 
   alias Phoenix.LiveView.JS
 
-  @page_sizes [10, 20, 25, 50, 100]
+  @page_sizes [10, 20, 50, 100, 200, 500, 1000]
+
+  def page_sizes, do: @page_sizes
 
   attr(:id, :string, required: true)
   attr(:page, :integer, required: true)
   attr(:page_size, :integer, required: true)
   attr(:total, :integer, required: true)
+  attr(:selected_count, :integer, default: 0)
+  attr(:outside_page_count, :integer, default: nil)
   attr(:target, :any, default: nil)
   attr(:event, :string, default: "page")
 
@@ -20,7 +24,7 @@ defmodule Backplane.Admin.Components.Pagination do
     assigns = assign(assigns, first: first, last: last, page_sizes: @page_sizes)
 
     ~H"""
-    <div class="min-w-0" data-admin-pagination-slot>
+    <div class="w-full min-w-0" data-admin-pagination-slot>
       <.dm_pagination
         id={@id}
         page_num={@page}
@@ -39,9 +43,15 @@ defmodule Backplane.Admin.Components.Pagination do
         next_page_label={dgettext("common", "Next page")}
         page_button_label={dgettext("common", "Page %{page}", page: "{page}")}
         el_size="sm"
-        class="admin-pagination justify-center flex-wrap [&>ul]:flex-wrap [&>ul]:justify-center"
+        class="admin-pagination"
       >
-        <output id={@id <> "-range"} class="whitespace-nowrap text-sm tabular-nums text-on-surface-variant">
+        <output id={@id <> "-selected"} class="admin-pagination-selected">
+          {dgettext("admin", "%{count} selected", count: @selected_count)}
+          <span :if={!is_nil(@outside_page_count)} class="block text-xs">
+            {dgettext("admin", "%{count} outside this page", count: @outside_page_count)}
+          </span>
+        </output>
+        <output id={@id <> "-range"} class="admin-pagination-range">
           {"#{@first}–#{@last}/#{@total}"}
         </output>
       </.dm_pagination>
