@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Build the consumer against only the contents of the extracted package.
+unset MIX_BUILD_PATH MIX_BUILD_ROOT MIX_DEPS_PATH
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 verification_dir="$(mktemp -d)"
 trap 'rm -rf "$verification_dir"' EXIT
