@@ -21,7 +21,7 @@ defmodule Backplane.Api.PluginEnablementTest do
     {:ok, _} = Marketplaces.create(%{slug: "team", release_ids: [pin.id]})
     {:ok, assignment} = Plugins.set_desired("fixture", stable.plugin_id, stable.id)
 
-    refs = "/marketplaces/team.git/info/refs?service=git-upload-pack"
+    refs = "/marketplaces/team/info/refs?service=git-upload-pack"
     snapshot = conn |> get(refs) |> response(200)
 
     for enabled <- [false, true] do
@@ -32,8 +32,7 @@ defmodule Backplane.Api.PluginEnablementTest do
 
       for {base, release} <- [
             {"/plugin-protocol/v1", stable},
-            {"/marketplaces/team/sigma/plugin-protocol/v1", pin},
-            {"/marketplaces/team/synapsis/plugin-protocol/v1", pin}
+            {"/marketplaces/team/plugin-protocol/v1", pin}
           ] do
         %{"data" => catalog} = conn |> get(base <> "/catalog") |> json_response(200)
         assert Enum.map(catalog, & &1["release_id"]) == if(enabled, do: [release.id], else: [])

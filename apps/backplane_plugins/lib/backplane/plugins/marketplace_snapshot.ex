@@ -6,8 +6,49 @@ defmodule Backplane.Plugins.MarketplaceSnapshot do
   @metadata ~w(name version description author homepage repository license keywords)
   @native_backup ".backplane/native/mcp.json"
 
-  # Codex and portable clients share .agents/plugins. Native clients can share the
-  # same resource directory unless they require different bytes at an existing path.
+  # One repository. Codex reads .agents/plugins. Each other client reads its own
+  # marketplace index. Clients share a plugin directory until their generated
+  # files would overwrite different bytes.
+  @codex %{id: "codex", manifest: ".codex-plugin/plugin.json"}
+  @clients [
+    %{
+      id: "cursor",
+      manifest: ".cursor-plugin/plugin.json",
+      index: ".cursor-plugin/marketplace.json",
+      source: :bare
+    },
+    %{
+      id: "claude",
+      manifest: ".claude-plugin/plugin.json",
+      index: ".claude-plugin/marketplace.json",
+      source: :relative
+    },
+    %{
+      id: "grok",
+      manifest: ".grok-plugin/plugin.json",
+      index: ".grok-plugin/marketplace.json",
+      source: :grok
+    },
+    %{
+      id: "agy",
+      manifest: ".antigravity-plugin/plugin.json",
+      index: ".agy-plugin/marketplace.json",
+      source: :relative
+    },
+    %{
+      id: "sigma",
+      manifest: ".sigma-plugin/plugin.json",
+      index: ".sigma-plugin/marketplace.json",
+      source: :relative
+    },
+    %{
+      id: "synapsis",
+      manifest: ".synapsis-plugin/plugin.json",
+      index: ".synapsis-plugin/marketplace.json",
+      source: :relative
+    }
+  ]
+
   def native(files, mapping, name, limits) do
     modes =
       for entry <- mapping,
@@ -21,24 +62,22 @@ defmodule Backplane.Plugins.MarketplaceSnapshot do
           Map.new(entry.file_modes, fn {path, _} -> {path, files[entry.path <> "/" <> path]} end)
 
         manifest = Formata.JSON.decode!(package["plugin.json"])
-        output = put_files(output, entry.path, client_files("codex", manifest, package))
+        output = put_files(output, entry.path, client_files(@codex, manifest, package))
 
-        Enum.reduce(
-          ~w(cursor claude),
-          {output, modes, entries},
-          &add_plugin(&1, entry, manifest, package, &2)
-        )
+        Enum.reduce(@clients, {output, modes, entries}, fn client, acc ->
+          add_plugin(client, entry, manifest, package, acc)
+        end)
       end)
 
     files =
-      Enum.reduce(~w(cursor claude), files, fn client, acc ->
+      Enum.reduce(@clients, files, fn client, acc ->
         index = %{
           "name" => name,
           "owner" => %{"name" => "Backplane"},
-          "plugins" => Enum.reverse(Map.get(entries, client, []))
+          "plugins" => Enum.reverse(Map.get(entries, client.id, []))
         }
 
-        Map.put(acc, ".#{client}-plugin/marketplace.json", json(index))
+        Map.put(acc, client.index, json(index))
       end)
 
     case PackagePath.validate_files(files, limits) do
@@ -58,10 +97,13 @@ defmodule Backplane.Plugins.MarketplaceSnapshot do
 
     separate? =
       Enum.any?(additions, fn {path, bytes} ->
-        Map.has_key?(package, path) and package[path] != bytes
+        full = entry.path <> "/" <> path
+
+        (Map.has_key?(package, path) and package[path] != bytes) or
+          (Map.has_key?(files, full) and files[full] != bytes)
       end)
 
-    base = if separate?, do: "native/" <> client <> "/" <> entry.plugin_id, else: entry.path
+    base = if separate?, do: "native/" <> client.id <> "/" <> entry.plugin_id, else: entry.path
 
     output = if separate?, do: Map.merge(package, additions), else: additions
 
@@ -75,10 +117,13 @@ defmodule Backplane.Plugins.MarketplaceSnapshot do
           end),
         else: modes
 
-    source = if client == "claude", do: "./" <> base, else: base
-    row = %{"name" => manifest["name"], "source" => source}
-    {files, modes, Map.update(entries, client, [row], &[row | &1])}
+    row = %{"name" => manifest["name"], "source" => index_source(client.source, base)}
+    {files, modes, Map.update(entries, client.id, [row], &[row | &1])}
   end
+
+  defp index_source(:bare, base), do: base
+  defp index_source(:relative, base), do: "./" <> base
+  defp index_source(:grok, base), do: %{"type" => "local", "path" => "./" <> base}
 
   defp put_files(files, base, package) do
     Enum.reduce(package, files, fn {path, bytes}, acc ->
@@ -87,24 +132,24 @@ defmodule Backplane.Plugins.MarketplaceSnapshot do
   end
 
   defp client_files(client, manifest, package) do
-    path = ".#{client}-plugin/plugin.json"
+    path = client.manifest
 
     if Map.has_key?(package, path) do
       # Normalization saved the author's root MCP document before replacing it
       # with portable discovery. Native manifests can reference those exact bytes.
-      if client != "codex" and package[@native_backup],
+      if client.id != "codex" and package[@native_backup],
         do: %{"mcp.json" => package[@native_backup]},
         else: %{}
     else
-      metadata = native_metadata(client, manifest)
+      metadata = native_metadata(client.id, manifest)
 
       metadata =
-        if client != "claude" and
+        if client.id in ["cursor", "codex"] and
              Enum.any?(Map.keys(package), &String.starts_with?(&1, "skills/")),
            do: Map.put(metadata, "skills", "./skills"),
            else: metadata
 
-      {metadata, configs} = native_mcp(client, metadata, package)
+      {metadata, configs} = native_mcp(client.id, metadata, package)
       Map.put(configs, path, json(metadata))
     end
   end
@@ -135,6 +180,9 @@ defmodule Backplane.Plugins.MarketplaceSnapshot do
 
   defp native_metadata(_, manifest), do: Map.take(manifest, @metadata)
 
+  defp native_mcp(client, metadata, _package) when client in ["sigma", "synapsis"],
+    do: {metadata, %{}}
+
   defp native_mcp(client, metadata, package) do
     with bytes when is_binary(bytes) <- package["mcp.json"],
          {:ok, %{"mcpServers" => servers}} when is_map(servers) and map_size(servers) > 0 <-
@@ -159,6 +207,12 @@ defmodule Backplane.Plugins.MarketplaceSnapshot do
 
           {Map.put(metadata, "mcpServers", "./" <> path),
            %{path => json(%{"mcpServers" => servers})}}
+
+        "grok" ->
+          {metadata, %{".mcp.json" => json(%{"mcpServers" => servers})}}
+
+        "agy" ->
+          {metadata, %{"mcp_config.json" => json(%{"mcpServers" => servers})}}
       end
     else
       _ -> {metadata, %{}}
@@ -172,18 +226,29 @@ defmodule Backplane.Plugins.MarketplaceSnapshot do
         "codex" -> {"${PLUGIN_ROOT}", "${PLUGIN_DATA}"}
         "cursor" -> {"${CURSOR_PLUGIN_ROOT}", "${PLUGIN_DATA}"}
         "claude" -> {"${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_DATA}"}
+        "grok" -> {"${GROK_PLUGIN_ROOT}", "${GROK_PLUGIN_DATA}"}
+        "agy" -> {"${PLUGIN_ROOT}", "${PLUGIN_DATA}"}
       end
 
     fields = Map.take(server, ~w(type command args env cwd))
 
     fields =
-      if client in ["cursor", "codex"] or Map.has_key?(fields, "cwd"),
+      if client in ["cursor", "codex", "grok", "agy"] or Map.has_key?(fields, "cwd"),
         do: Map.update(fields, "cwd", root, &root_relative(&1, root)),
         else: fields
+
+    fields = if client == "agy", do: Map.delete(fields, "type"), else: fields
 
     fields
     |> Map.update!("command", &root_relative(&1, root))
     |> expand_paths(root, data)
+  end
+
+  defp native_server("agy", %{"type" => type, "url" => url} = server)
+       when type in ~w(http streamable-http sse) and is_binary(url) do
+    server
+    |> Map.take(~w(headers))
+    |> Map.put("serverUrl", url)
   end
 
   defp native_server(_client, %{"type" => type, "url" => url} = server)

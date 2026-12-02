@@ -58,7 +58,11 @@ defmodule Backplane.Plugins.MarketplaceGitTest do
     for {manifest, expected} <- [
           {".agents/plugins/marketplace.json", %{"source" => "local", "path" => "./" <> path}},
           {".cursor-plugin/marketplace.json", path},
-          {".claude-plugin/marketplace.json", "./" <> path}
+          {".claude-plugin/marketplace.json", "./" <> path},
+          {".grok-plugin/marketplace.json", %{"type" => "local", "path" => "./" <> path}},
+          {".agy-plugin/marketplace.json", "./" <> path},
+          {".sigma-plugin/marketplace.json", "./" <> path},
+          {".synapsis-plugin/marketplace.json", "./" <> path}
         ] do
       assert {json, 0} = System.cmd("git", ["-C", repo, "show", head <> ":" <> manifest])
 
@@ -66,17 +70,23 @@ defmodule Backplane.Plugins.MarketplaceGitTest do
                Formata.JSON.decode!(json)
     end
 
-    for client <- ~w(codex cursor claude) do
+    for manifest <-
+          ~w(.codex-plugin .cursor-plugin .claude-plugin .grok-plugin .sigma-plugin .synapsis-plugin) do
       assert {json, 0} =
-               System.cmd("git", [
-                 "-C",
-                 repo,
-                 "show",
-                 "#{head}:#{path}/.#{client}-plugin/plugin.json"
-               ])
+               System.cmd("git", ["-C", repo, "show", "#{head}:#{path}/#{manifest}/plugin.json"])
 
       assert %{"name" => "one"} = Formata.JSON.decode!(json)
     end
+
+    assert {json, 0} =
+             System.cmd("git", [
+               "-C",
+               repo,
+               "show",
+               "#{head}:#{path}/.antigravity-plugin/plugin.json"
+             ])
+
+    assert %{"name" => "one"} = Formata.JSON.decode!(json)
   end
 
   test "bounds negotiation input and preserves a portable name containing a period" do

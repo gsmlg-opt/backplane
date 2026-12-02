@@ -27,16 +27,19 @@
 
 ## 将市场配置给 agent
 
-开发环境从公共 API 提供一个只读 Git 地址 `http://localhost:4220/marketplaces/backplane.git`。部署时将主机和端口替换为本实例的公共 API 地址。以下命令中的 `MARKETPLACE_URL` 指向该 Git 仓库。
+开发环境从公共 API 提供一个只读 Git 地址 `http://localhost:4220/marketplaces/backplane`。部署时将主机和端口替换为本实例的公共 API 地址。以下命令中的 `MARKETPLACE_URL` 指向该地址。
 
 | 使用方 | 接入方式 |
 | --- | --- |
-| 标准 Agent Plugins / Codex | 标准索引位于 `.agents/plugins/marketplace.json`。Codex 执行 `codex plugin marketplace add "$MARKETPLACE_URL"`，再执行 `codex plugin add <插件名>@backplane`。 |
-| Claude Code | 执行 `claude plugin marketplace add "$MARKETPLACE_URL"` 和 `claude plugin install <插件名>@backplane`。Claude Code 读取 `.claude-plugin/marketplace.json`。 |
-| Cursor | 克隆同一仓库，按 `.cursor-plugin/marketplace.json` 中的 `source` 找到插件目录，复制到 `~/.cursor/plugins/local/` 后重新加载。团队市场可将仓库镜像至支持的 Git 托管平台后使用 **Import from Repo**。 |
-| Sigma / Synapsis | 在 **Settings → Plugins** 添加各自的 HTTP registry。开发地址为 `http://localhost:4220/marketplaces/backplane/sigma` 和 `http://localhost:4220/marketplaces/backplane/synapsis`。 |
+| Codex | 索引位于 `.agents/plugins/marketplace.json`。执行 `codex plugin marketplace add "$MARKETPLACE_URL"`，再执行 `codex plugin add <插件名>@backplane`。 |
+| Claude Code | 读取 `.claude-plugin/marketplace.json`。执行 `claude plugin marketplace add "$MARKETPLACE_URL"` 和 `claude plugin install <插件名>@backplane`。 |
+| Cursor | 读取 `.cursor-plugin/marketplace.json`。按其中的 `source` 找到插件目录，复制到 `~/.cursor/plugins/local/` 后重新加载。团队市场可将仓库镜像至支持的 Git 托管平台后使用 **Import from Repo**。 |
+| Grok Build | 读取 `.grok-plugin/marketplace.json`。执行 `grok plugin marketplace add "$MARKETPLACE_URL"`，再执行 `grok plugin install <插件名> --trust`。 |
+| agy | 读取 `.agy-plugin/marketplace.json`。插件清单位于 `.antigravity-plugin/plugin.json`。 |
+| Sigma | 读取 `.sigma-plugin/marketplace.json`。 |
+| Synapsis | 读取 `.synapsis-plugin/marketplace.json`。 |
 
-三个索引都只包含该市场当前固定且可用的版本。原 Codex 和 Cursor Git 地址重定向到统一仓库。旧客户端配置如按 URL 限定认证请求头，需将凭据作用域更新到新地址。
+这些索引都只包含该市场当前固定且可用的版本。原先带 `.git` 的地址，以及 Codex、Cursor 的旧地址，都重定向到 `/marketplaces/backplane`。旧客户端配置如按 URL 限定认证请求头，需将凭据作用域更新到新地址。
 
 这些地址沿用 Plugin Protocol 的读取策略。启用鉴权时，使用具备 `plugin::read` 的 bearer。Codex 和 Git 可通过临时环境变量向指定仓库发送凭证。先将完整 Git 仓库 URL 赋给 `MARKETPLACE_URL`，从自己的凭证管理器载入 `BACKPLANE_TOKEN`，再在同一子 shell 中运行添加或升级命令。
 

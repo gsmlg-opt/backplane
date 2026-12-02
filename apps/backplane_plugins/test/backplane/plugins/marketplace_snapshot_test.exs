@@ -57,6 +57,30 @@ defmodule Backplane.Plugins.MarketplaceSnapshotTest do
       assert config["mcpServers"]["local"]["args"] == [plugin_root <> "/skills/test/data"]
       assert config["mcpServers"]["local"]["env"] == %{"BASE" => plugin_root}
     end
+
+    grok_mcp = files["native/grok/p/.mcp.json"] |> Formata.JSON.decode!()
+    assert grok_mcp["mcpServers"]["local"]["command"] == "${GROK_PLUGIN_ROOT}/bin/run"
+    assert grok_mcp["mcpServers"]["remote"]["type"] == "http"
+
+    agy_manifest = files["plugins/p/.antigravity-plugin/plugin.json"] |> Formata.JSON.decode!()
+    assert agy_manifest["name"] == "demo"
+    agy_mcp = files["plugins/p/mcp_config.json"] |> Formata.JSON.decode!()
+    assert agy_mcp["mcpServers"]["local"]["command"] == "${PLUGIN_ROOT}/bin/run"
+    refute Map.has_key?(agy_mcp["mcpServers"]["local"], "type")
+    assert agy_mcp["mcpServers"]["remote"]["serverUrl"] == "https://example.test/mcp"
+
+    for client <- ~w(sigma synapsis) do
+      manifest = files["plugins/p/.#{client}-plugin/plugin.json"] |> Formata.JSON.decode!()
+      assert manifest["name"] == "demo"
+      refute Map.has_key?(manifest, "mcpServers")
+    end
+
+    assert Formata.JSON.decode!(files[".grok-plugin/marketplace.json"])["plugins"] == [
+             %{
+               "name" => "demo",
+               "source" => %{"type" => "local", "path" => "./native/grok/p"}
+             }
+           ]
   end
 
   test "generated Cursor metadata uses the allowed contact fields and valid optional URIs" do

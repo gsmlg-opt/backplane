@@ -512,7 +512,9 @@ defmodule Backplane.Admin.PluginsLive do
 
   defp marketplace_access(assigns) do
     assigns =
-      assign(assigns, :git_url, Backplane.WebOrigins.api_url("/marketplaces/#{assigns.slug}.git"))
+      assign(assigns,
+        git_url: Backplane.WebOrigins.api_url("/marketplaces/#{assigns.slug}")
+      )
 
     ~H"""
     <.dm_modal id="marketplace-access" size="lg" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
@@ -528,32 +530,38 @@ defmodule Backplane.Admin.PluginsLive do
               </.dm_btn>
             </.dm_tooltip>
           </div>
-          <p class="text-sm text-on-surface-variant">{dgettext("admin", "Clone this repository to read the standard index at .agents/plugins/marketplace.json and the plugin directories it references.")}</p>
+          <p class="text-sm text-on-surface-variant">{dgettext("admin", "Every agent adds this one repository and reads its own index.")}</p>
         </section>
         <dl class="space-y-3 text-sm">
           <div>
             <dt class="font-semibold">Codex</dt>
-            <dd><code class="break-words">codex plugin marketplace add &lt;git-url&gt;</code><br /><code class="break-words">codex plugin add &lt;plugin-name&gt;@{@slug}</code></dd>
+            <dd><code class="break-words">.agents/plugins/marketplace.json</code><br /><code class="break-words">codex plugin marketplace add &lt;git-url&gt;</code><br /><code class="break-words">codex plugin add &lt;plugin-name&gt;@{@slug}</code></dd>
           </div>
           <div>
             <dt class="font-semibold">Claude Code</dt>
-            <dd><code class="break-words">/plugin marketplace add &lt;git-url&gt;</code><br /><code class="break-words">/plugin install &lt;plugin-name&gt;@{@slug}</code></dd>
+            <dd><code class="break-words">.claude-plugin/marketplace.json</code><br /><code class="break-words">/plugin marketplace add &lt;git-url&gt;</code><br /><code class="break-words">/plugin install &lt;plugin-name&gt;@{@slug}</code></dd>
           </div>
           <div>
             <dt class="font-semibold">Cursor</dt>
-            <dd>{dgettext("admin", "Clone the repository and find the plugin’s source directory in .cursor-plugin/marketplace.json. Copy that directory into ~/.cursor/plugins/local/ and reload Cursor. For a team marketplace, mirror the repository to a supported Git host and choose Import from Repo.")}</dd>
+            <dd><code class="break-words">.cursor-plugin/marketplace.json</code><br />{dgettext("admin", "Clone the repository and find the plugin’s source directory in .cursor-plugin/marketplace.json. Copy that directory into ~/.cursor/plugins/local/ and reload Cursor. For a team marketplace, mirror the repository to a supported Git host and choose Import from Repo.")}</dd>
+          </div>
+          <div>
+            <dt class="font-semibold">Grok Build</dt>
+            <dd><code class="break-words">.grok-plugin/marketplace.json</code><br /><code class="break-words">grok plugin marketplace add &lt;git-url&gt;</code><br /><code class="break-words">grok plugin install &lt;plugin-name&gt; --trust</code></dd>
+          </div>
+          <div>
+            <dt class="font-semibold">agy</dt>
+            <dd><code class="break-words">.agy-plugin/marketplace.json</code><br />{dgettext("admin", "Each plugin manifest is .antigravity-plugin/plugin.json.")}</dd>
+          </div>
+          <div>
+            <dt class="font-semibold">Sigma</dt>
+            <dd><code class="break-words">.sigma-plugin/marketplace.json</code></dd>
+          </div>
+          <div>
+            <dt class="font-semibold">Synapsis</dt>
+            <dd><code class="break-words">.synapsis-plugin/marketplace.json</code></dd>
           </div>
         </dl>
-        <section aria-labelledby="marketplace-registry-heading" class="space-y-2">
-          <h3 id="marketplace-registry-heading" class="font-semibold">{dgettext("admin", "Sigma and Synapsis")}</h3>
-          <p class="text-sm text-on-surface-variant">{dgettext("admin", "In Settings → Plugins, add the registry URL for your client and select a plugin to install.")}</p>
-          <dl class="space-y-1 text-sm">
-            <div :for={client <- ["Sigma", "Synapsis"]}>
-              <dt class="font-medium">{client}</dt>
-              <dd><code class="break-all">{Backplane.WebOrigins.api_url("/marketplaces/#{@slug}/#{String.downcase(client)}")}</code></dd>
-            </div>
-          </dl>
-        </section>
       </:body>
     </.dm_modal>
     """

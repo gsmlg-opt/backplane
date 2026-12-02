@@ -10,7 +10,11 @@ defmodule Backplane.Plugins.Sync do
   @marketplace_paths [
     ".agents/plugins/marketplace.json",
     ".cursor-plugin/marketplace.json",
-    ".claude-plugin/marketplace.json"
+    ".claude-plugin/marketplace.json",
+    ".grok-plugin/marketplace.json",
+    ".agy-plugin/marketplace.json",
+    ".sigma-plugin/marketplace.json",
+    ".synapsis-plugin/marketplace.json"
   ]
 
   def run(source_id, opts \\ []) do

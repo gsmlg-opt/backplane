@@ -899,26 +899,36 @@ defmodule Backplane.Admin.PluginsLiveTest do
 
     assert has_element?(view, "#published-plugins-table tbody tr", "Unversioned")
     refute has_element?(view, "dialog#marketplace-access")
-    refute render(view) =~ "/marketplaces/backplane.git"
+    refute render(view) =~ "/marketplaces/backplane"
     view |> element("#connect-marketplace") |> render_click()
 
     dialog = "dialog#marketplace-access"
-    assert has_element?(view, dialog, Backplane.WebOrigins.api_url("/marketplaces/backplane.git"))
+    assert has_element?(view, dialog, Backplane.WebOrigins.api_url("/marketplaces/backplane"))
+    refute render(view) =~ "/marketplaces/backplane.git"
     assert has_element?(view, dialog <> " button[aria-label='Copy marketplace Git URL']")
     assert has_element?(view, dialog <> " button[command=close][commandfor=marketplace-access]")
 
     for text <- [
           ".agents/plugins/marketplace.json",
+          ".claude-plugin/marketplace.json",
+          ".cursor-plugin/marketplace.json",
+          ".grok-plugin/marketplace.json",
+          ".agy-plugin/marketplace.json",
+          ".sigma-plugin/marketplace.json",
+          ".synapsis-plugin/marketplace.json",
+          ".antigravity-plugin/plugin.json",
+          "grok plugin marketplace add",
           "codex plugin marketplace add",
           "Claude Code",
           "/plugin marketplace add",
           "Cursor",
-          "~/.cursor/plugins/local/",
-          "/marketplaces/backplane/sigma",
-          "/marketplaces/backplane/synapsis"
+          "~/.cursor/plugins/local/"
         ] do
       assert has_element?(view, dialog, text)
     end
+
+    refute has_element?(view, dialog, "/marketplaces/backplane/sigma")
+    refute has_element?(view, dialog, "/marketplaces/backplane/synapsis")
 
     refute render(view) =~ "/codex.git"
     refute render(view) =~ "/cursor.git"

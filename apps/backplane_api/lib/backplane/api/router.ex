@@ -98,6 +98,13 @@ defmodule Backplane.Api.Router do
     post("/git-upload-pack", MarketplaceController, :upload)
   end
 
+  scope "/marketplaces/:slug", Backplane.Api do
+    pipe_through(:plugin_auth)
+    get("/plugin-protocol/v1/catalog", MarketplaceController, :catalog)
+    get("/plugin-protocol/v1/resolve", MarketplaceController, :resolve)
+    get("/plugin-protocol/v1/artifacts/:digest", MarketplaceController, :artifact)
+  end
+
   scope "/marketplaces/:slug/:client", Backplane.Api do
     pipe_through(:plugin_auth)
     get("/info/refs", MarketplaceController, :legacy_git)

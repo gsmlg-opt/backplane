@@ -27,6 +27,11 @@ defmodule Backplane.Api.MarketplaceTest do
     assert market.release_ids == []
     assert {:error, :built_in} = Marketplaces.delete(market)
 
+    assert conn
+           |> get("/marketplaces/backplane/plugin-protocol/v1/catalog")
+           |> json_response(200) ==
+             %{"data" => [], "next_cursor" => nil}
+
     for agent <- ~w(sigma synapsis) do
       assert conn
              |> get("/marketplaces/backplane/#{agent}/plugin-protocol/v1/catalog")
@@ -34,12 +39,21 @@ defmodule Backplane.Api.MarketplaceTest do
                %{"data" => [], "next_cursor" => nil}
     end
 
+    assert conn
+           |> get("/marketplaces/backplane/other/plugin-protocol/v1/catalog")
+           |> response(404)
+
     assert <<"001e# service=git-upload-pack\n0000", _::binary>> =
              conn
-             |> get("/marketplaces/backplane.git/info/refs?service=git-upload-pack")
+             |> get("/marketplaces/backplane/info/refs?service=git-upload-pack")
              |> response(200)
 
-    for path <- ["backplane", "missing.git", "backplane.git.git"] do
+    assert conn
+           |> get("/marketplaces/backplane.git/info/refs?service=git-upload-pack")
+           |> redirected_to(308) ==
+             "/marketplaces/backplane/info/refs?service=git-upload-pack"
+
+    for path <- ["missing.git", "backplane.git.git"] do
       assert conn
              |> get("/marketplaces/#{path}/info/refs?service=git-upload-pack")
              |> response(404)
@@ -64,7 +78,9 @@ defmodule Backplane.Api.MarketplaceTest do
 
       assert descriptor["release_id"] == chosen.id
       assert %{"published_at" => nil} = descriptor
-      assert descriptor["artifact_url"] == base <> "/artifacts/" <> chosen.artifact_digest
+
+      assert descriptor["artifact_url"] ==
+               "/marketplaces/team/plugin-protocol/v1/artifacts/" <> chosen.artifact_digest
 
       assert conn
              |> get(base <> "/resolve", %{plugin_id: chosen.plugin_id, release_id: chosen.id})
@@ -203,7 +219,7 @@ defmodule Backplane.Api.MarketplaceTest do
       |> publish()
 
     {:ok, market} = Marketplaces.create(%{slug: "team", release_ids: [remote.id, local.id]})
-    base = "/marketplaces/team/synapsis/plugin-protocol/v1"
+    base = "/marketplaces/team/plugin-protocol/v1"
 
     check = fn winner, loser ->
       assert %{"data" => [descriptor]} = conn |> get(base <> "/catalog") |> json_response(200)
@@ -242,7 +258,7 @@ defmodule Backplane.Api.MarketplaceTest do
     reader = put_req_header(conn, "authorization", "Bearer " <> token)
     other = put_req_header(conn, "authorization", "Bearer " <> other)
 
-    base = "/marketplaces/team.git"
+    base = "/marketplaces/team"
     refs = base <> "/info/refs?service=git-upload-pack"
     assert conn |> get(refs) |> response(401)
     assert other |> get(refs) |> response(403)

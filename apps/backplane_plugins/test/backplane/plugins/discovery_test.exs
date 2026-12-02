@@ -2,6 +2,7 @@ defmodule Backplane.Plugins.DiscoveryTest do
   use BackplanePlugins.DataCase, async: false
 
   alias Backplane.Plugins
+  alias Backplane.PluginProtocol.Archive
 
   defmodule CountingGit do
     def snapshot_with_metadata(url, ref, opts) do
@@ -49,7 +50,11 @@ defmodule Backplane.Plugins.DiscoveryTest do
                      [
                        ".agents/plugins/marketplace.json",
                        ".cursor-plugin/marketplace.json",
-                       ".claude-plugin/marketplace.json"
+                       ".claude-plugin/marketplace.json",
+                       ".grok-plugin/marketplace.json",
+                       ".agy-plugin/marketplace.json",
+                       ".sigma-plugin/marketplace.json",
+                       ".synapsis-plugin/marketplace.json"
                      ]}
 
     assert_received {:batch, ^commit, ["plugins/one", "plugins/two"]}
@@ -101,19 +106,21 @@ defmodule Backplane.Plugins.DiscoveryTest do
     assert release.manifest["name"] == "two"
   end
 
-  test "package link failures leave other entries available", %{
+  test "a symlink inside one package is omitted and the other packages still import", %{
     source: source,
     directory: directory
   } do
     File.ln_s!("/nonexistent", Path.join(directory, "plugins/two/disallowed-link"))
     commit!(directory)
 
-    assert {:ok, %{releases: [release], diagnostics: [diagnostic], source: partial}} =
+    assert {:ok, %{releases: releases, diagnostics: [], source: synced}} =
              Plugins.sync_source(source.id, allow_local: true)
 
-    assert release.manifest["name"] == "one"
-    assert diagnostic["entry"] == "entry:1"
-    assert partial.status == "partial"
+    assert Enum.map(releases, & &1.manifest["name"]) |> Enum.sort() == ["one", "two"]
+    two = Enum.find(releases, &(&1.manifest["name"] == "two"))
+    assert {:ok, files} = Archive.unpack(two.artifact)
+    refute Map.has_key?(files, "disallowed-link")
+    assert synced.status == "synced"
   end
 
   test "duplicate keys isolate the ambiguous entries without hiding valid plugins",

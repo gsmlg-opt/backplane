@@ -72,13 +72,14 @@ The admin offers four Plugins menus. Plugin tables default to 20 rows per page a
 - **Craft** (`/plugins/craft`) opens a dedicated creation page from **Add**. Check skills by name to pin their current revisions, optionally include hosted MCP endpoints, or import a complete archive. New plugins use the local publisher `local` automatically. **New version** starts with the package and skill pins from the release selected when the form opened. Saving creates a candidate. To upgrade a marketplace, select that candidate on the marketplace edit page and publish the change.
 - **Upstreams** (`/plugins/upstreams`) synchronizes an entire external marketplace or a standalone plugin repository. The built-in OpenAI and Cursor sources can each be configured and synchronized in one action.
 
-The public API serves one read-only Git repository at `/marketplaces/<slug>.git`.
-Codex and standard consumers read `.agents/plugins/marketplace.json`, Cursor reads
-`.cursor-plugin/marketplace.json`, and Claude Code reads `.claude-plugin/marketplace.json`.
-Each index points to packages from the same marketplace pins. The client-specific
-Git URLs redirect to this repository. Sigma and Synapsis use their respective HTTP
-registry URLs in **Settings → Plugins**.
-These two registry clients download the chosen release and verify its digest before installation.
+The public API serves one read-only Git repository at `/marketplaces/<slug>`.
+Codex reads `.agents/plugins/marketplace.json`. Claude Code reads
+`.claude-plugin/marketplace.json`, Cursor reads `.cursor-plugin/marketplace.json`,
+Grok Build reads `.grok-plugin/marketplace.json`, agy reads
+`.agy-plugin/marketplace.json`, Sigma reads `.sigma-plugin/marketplace.json`, and
+Synapsis reads `.synapsis-plugin/marketplace.json`. Each index points to packages
+from the same marketplace pins. Older `*.git` URLs redirect to this repository.
+agy plugin manifests are `.antigravity-plugin/plugin.json`.
 Codex interprets its own extensions; only the sample skill and stdio MCP behavior
 are verified with Codex 0.163.0. Original metadata and diagnostics remain viewable as JSON.
 Original executable file permissions are retained in artifacts and exports.
