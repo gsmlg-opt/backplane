@@ -1,7 +1,7 @@
 defmodule Backplane.DiagnosticsClient.MixProject do
   use Mix.Project
 
-  @version "1.10.119"
+  @version "1.10.120"
 
   def project do
     [
