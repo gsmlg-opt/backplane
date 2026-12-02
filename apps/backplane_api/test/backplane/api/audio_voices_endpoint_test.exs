@@ -3,7 +3,7 @@ defmodule Backplane.Api.AudioVoicesEndpointTest do
   import Plug.Conn
 
   alias Backplane.Audio.{Binding, Config}
-  alias Backplane.Auth
+  import Backplane.Auth.Fixtures
   alias Backplane.LLM.{ModelAlias, Provider, ProviderModel}
   alias Backplane.Settings.Credentials
 
@@ -254,48 +254,8 @@ defmodule Backplane.Api.AudioVoicesEndpointTest do
   end
 
   defp oauth_token(resource, scopes) do
-    unique = System.unique_integer([:positive])
-
-    {:ok, user} =
-      Auth.Accounts.create_user(%{email: "audio-#{unique}@example.test", name: "Audio"})
-
-    {:ok, %{client: client}} =
-      Auth.OAuth.create_client(%{
-        name: "Audio #{unique}",
-        redirect_uris: ["https://client.example.test/callback"],
-        scopes: scopes,
-        resources: [resource],
-        confidential: true,
-        pkce: true
-      })
-
-    code =
-      Repo.insert!(%Backplane.Oauth.Ecto.Token{
-        type: "code",
-        value: "audio-code-#{unique}",
-        client_id: client.id,
-        sub: user.id,
-        scope: Enum.join(scopes, " "),
-        expires_at: System.system_time(:second) + 60
-      })
-
-    {:ok, _} = Auth.TokenResources.bind_issued("code", client.id, code.value, resource)
-
-    oauth_client =
-      client.id |> Auth.OAuth.get_client() |> Backplane.Oauth.Ecto.OauthMapper.to_oauth_schema()
-
-    {:ok, token} =
-      Backplane.Oauth.Ecto.AccessTokens.create(
-        %{
-          client: oauth_client,
-          sub: user.id,
-          scope: Enum.join(scopes, " "),
-          previous_code: code.value
-        },
-        refresh_token: true
-      )
-
-    {:ok, _} = Auth.TokenResources.bind_issued("access_token", client.id, token.value, resource)
-    token.value
+    user = auth_user_fixture!()
+    client = oauth_client_fixture!(resources: [resource], scopes: scopes)
+    resource_access_token_fixture!(user, client, scopes, resource).value
   end
 end

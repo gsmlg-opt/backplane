@@ -52,6 +52,11 @@ defmodule Backplane.Repo.Migrations.ReconcileIndexedClientCredentialsTest do
   end
 
   test "fresh installs apply the executable chain with no superseded recall guard", c do
+    # Run unqualified migration SQL in the same schema as Ecto's prefixed DDL.
+    stop_supervised(@repo)
+    config = Keyword.put(c.config, :parameters, search_path: c.prefix <> ", public")
+    start_supervised!({@repo, config})
+
     assert [_ | _] =
              Ecto.Migrator.run(@repo, migrations_path(), :up,
                prefix: c.prefix,

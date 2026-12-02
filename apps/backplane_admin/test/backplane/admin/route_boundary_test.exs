@@ -94,13 +94,15 @@ defmodule Backplane.Admin.RouteBoundaryTest do
     end
   end
 
-  test "System sidebar keeps Monitor and Logs as sibling groups", %{conn: conn} do
+  test "System sidebar keeps Monitor, Diagnostics and Logs as sibling groups", %{conn: conn} do
     {:ok, view, html} = live(conn, "/system/monitor/plans")
 
     groups =
       html
       |> Floki.parse_fragment!()
-      |> Floki.find("#admin-sidebar-group-monitor, #admin-sidebar-group-log")
+      |> Floki.find(
+        "#admin-sidebar-group-monitor, #admin-sidebar-group-diagnostics, #admin-sidebar-group-log"
+      )
       |> Enum.map(fn group ->
         {
           group |> Floki.find("summary") |> Floki.text() |> String.trim(),
@@ -118,6 +120,13 @@ defmodule Backplane.Admin.RouteBoundaryTest do
        [
          {"Plan Usage", "/system/monitor/plans"},
          {"API Usage", "/system/monitor/api-usage"}
+       ]},
+      {"Diagnostics",
+       [
+         {"Issues", "/system/diagnostics"},
+         {"Collection Health", "/system/diagnostics/health"},
+         {"Analysis Settings", "/system/diagnostics/settings"},
+         {"Fix Verification", "/system/diagnostics/resolutions"}
        ]},
       {"Log",
        [

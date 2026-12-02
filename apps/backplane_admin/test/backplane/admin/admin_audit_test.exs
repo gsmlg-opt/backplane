@@ -27,10 +27,11 @@ defmodule Backplane.Admin.AdminAuditTest do
     assert html =~ first_id
     refute html =~ last_id
     assert has_element?(view, "#admin-audit-table tbody tr")
-    next_html = render_click(view, "next_page")
+    next_page = ~s(#audit-log-pagination button[aria-label="Next page"])
+    next_html = view |> element(next_page) |> render_click()
     assert next_html =~ last_id
     refute next_html =~ first_id
-    refute has_element?(view, "button", "Next page")
+    assert has_element?(view, next_page <> "[disabled]")
   end
 
   test "tag operations record acknowledgements without raw tag names", %{conn: conn} do
