@@ -13,6 +13,12 @@ defmodule Backplane.Api.PluginAuthorization do
       when method == "GET" and client in ["sigma", "synapsis"] ->
         "plugin::read"
 
+      {"GET", ["marketplaces", _, "info", "refs"]} ->
+        "plugin::read"
+
+      {"POST", ["marketplaces", _, "git-upload-pack"]} ->
+        "plugin::read"
+
       {"GET", ["marketplaces", _, client, "info", "refs"]}
       when client in ["codex.git", "cursor.git"] ->
         "plugin::read"

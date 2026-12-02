@@ -2,10 +2,10 @@
 
 ## 在 Backplane 发布自己的插件市场
 
-**Plugins → Marketplace**（`/plugins/marketplace`）是 Plugins 的第一个菜单。打开后可配置本实例向 agent 提供的插件和版本。
+**Plugins → Marketplace**（`/plugins/marketplace`）列出本实例市场当前提供的插件、固定版本和来源。点击插件名可以查看该固定版本包含的组件。点击 **Connect a client** 查看 Git 地址及客户端接入说明。
 
 1. 本实例已内置名为 `backplane` 的市场。点击 **Configure marketplace** 进入独立配置页（`/plugins/marketplace/backplane/edit`），可直接编辑当前已发布的插件选择。
-2. 表格列出 Catalog 中已启用的插件，默认每页 25 项。搜索会更新结果总数并回到第一页。**Plugin** 表头复选框只勾选或清空当前结果页中具备版本的插件，翻页或切换搜索会保留其他勾选项和版本选择。新勾选项默认使用最近创建的版本，编辑时保留市场原来固定的版本。不同来源的同名插件可以同时固定版本；市场按来源优先级提供其中一个。
+2. 表格列出 Catalog 中已启用的插件，默认每页 20 项。搜索会更新结果总数并回到第一页。**Plugin** 表头复选框只勾选或清空当前结果页中具备版本的插件，翻页或切换搜索会保留其他勾选项和版本选择。新勾选项默认使用最近创建的版本，编辑时保留市场原来固定的版本。不同来源的同名插件可以同时固定版本；市场按来源优先级提供其中一个。
 3. 点击 **Publish changes** 后，agent 即可从该市场获取已勾选且在 Catalog 启用的插件。取消勾选并保存可移除单项，清空勾选可发布空市场。**Cancel** 返回市场首页并丢弃未保存的修改。
 4. 将对应的市场端点配置给 agent。上游同步或全局 channel 更新后，市场仍提供这里固定的版本。要升级，回到配置页选择新版本并保存。
 
@@ -17,24 +17,26 @@
 
 在 **Plugins → Upstreams** 可配置来源优先级，默认 100，数字越小越优先。同优先级下先选本地插件，再按插件 identity 排序。排序使用所选版本 manifest 中的名称。优先来源失效后，市场会自动提供下一个已勾选且可用的同名版本。停用来源会停用其全部插件；重新启用来源后，可在 Catalog 逐个或批量启用。删除来源会删除其插件、版本、市场选择、channel 和服务端安装记录。
 
-点击插件名进入详情。**Version history** 列出候选和已发布版本，展开 **Source and package validation** 可查看源 commit、制品摘要及验证结果。展开 **Manage global channels**，选择插件版本与 channel 名称，可发布到 `stable` 或其他全局 channel，选择较早版本可回滚。
+点击插件名进入详情。**Contents** 按类型列出包里的技能、MCP 服务、Hooks 等组件，只显示有内容的类别。**Metadata** 显示来源、版本、作者和许可证等信息。详情默认展示 `stable` 指向的包；尚无 `stable` 时展示最近导入的包。
 
 ## 创建本地插件
 
 在 **Plugins → Craft**（`/plugins/craft`）点击 **Add** 进入独立创建页（`/plugins/craft/new`）。按名称勾选所需的 Skill，可多选；每个新选的 Skill 都固定到其当前 revision。可按需加入主 MCP Hub 或已启用的命名 MCP 端点，也可直接导入完整的插件归档。新插件自动使用本地发布者 `local`。需要限定工具前缀时，先在 **System → Endpoints** 配置命名端点。高级配置支持自定义 manifest 和 MCP JSON，托管 MCP 地址使用公共 API origin，认证信息由客户端提供。
 
-点击已有本地插件的 **New version** 进入 `/plugins/craft/:id/versions/new`。表单读取当时最新版本的包和 MCP 配置，保留原先勾选的 Skill 及其固定 revision。保存后基于打开表单时的 release 生成同一插件的新候选版本。要让 agent 获取新版本，在对应 Marketplace 重新选定并发布，或在 Catalog 详情更新全局 channel。
+点击已有本地插件的 **New version** 进入 `/plugins/craft/:id/versions/new`。表单读取当时最新版本的包和 MCP 配置，保留原先勾选的 Skill 及其固定 revision。保存后基于打开表单时的 release 生成同一插件的新候选版本。要让 agent 获取新版本，在对应 Marketplace 重新选定并发布。
 
 ## 将市场配置给 agent
 
-假设 Backplane 的公共 API 为 `https://backplane.example`，各客户端的接入方式如下。
+开发环境从公共 API 提供一个只读 Git 地址 `http://localhost:4220/marketplaces/backplane.git`。部署时将主机和端口替换为本实例的公共 API 地址。以下命令中的 `MARKETPLACE_URL` 指向该 Git 仓库。
 
-| 客户端 | 地址 | 添加方式 |
-| --- | --- | --- |
-| Codex | `https://backplane.example/marketplaces/backplane/codex.git` | `codex plugin marketplace add "$MARKETPLACE_URL"`，再执行 `codex plugin add <插件名>@backplane`。市场变更后运行 `codex plugin marketplace upgrade backplane`。 |
-| Cursor | `https://backplane.example/marketplaces/backplane/cursor.git` | 克隆后将所需插件目录放入 `~/.cursor/plugins/local/` 并重新加载。团队市场可将该仓库镜像至 Cursor 支持的 Git 托管平台，再使用 Import from Repo。 |
-| Sigma | `https://backplane.example/marketplaces/backplane/sigma` | 在 **Settings → Plugins** 保存市场地址，在市场列表中选择插件并安装。 |
-| Synapsis | `https://backplane.example/marketplaces/backplane/synapsis` | 在 **Settings → Plugins** 保存市场地址，选择并安装需要的插件。 |
+| 使用方 | 接入方式 |
+| --- | --- |
+| 标准 Agent Plugins / Codex | 标准索引位于 `.agents/plugins/marketplace.json`。Codex 执行 `codex plugin marketplace add "$MARKETPLACE_URL"`，再执行 `codex plugin add <插件名>@backplane`。 |
+| Claude Code | 执行 `claude plugin marketplace add "$MARKETPLACE_URL"` 和 `claude plugin install <插件名>@backplane`。Claude Code 读取 `.claude-plugin/marketplace.json`。 |
+| Cursor | 克隆同一仓库，按 `.cursor-plugin/marketplace.json` 中的 `source` 找到插件目录，复制到 `~/.cursor/plugins/local/` 后重新加载。团队市场可将仓库镜像至支持的 Git 托管平台后使用 **Import from Repo**。 |
+| Sigma / Synapsis | 在 **Settings → Plugins** 添加各自的 HTTP registry。开发地址为 `http://localhost:4220/marketplaces/backplane/sigma` 和 `http://localhost:4220/marketplaces/backplane/synapsis`。 |
+
+三个索引都只包含该市场当前固定且可用的版本。原 Codex 和 Cursor Git 地址重定向到统一仓库。旧客户端配置如按 URL 限定认证请求头，需将凭据作用域更新到新地址。
 
 这些地址沿用 Plugin Protocol 的读取策略。启用鉴权时，使用具备 `plugin::read` 的 bearer。Codex 和 Git 可通过临时环境变量向指定仓库发送凭证。先将完整 Git 仓库 URL 赋给 `MARKETPLACE_URL`，从自己的凭证管理器载入 `BACKPLANE_TOKEN`，再在同一子 shell 中运行添加或升级命令。
 

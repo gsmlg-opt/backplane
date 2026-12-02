@@ -72,8 +72,8 @@ defmodule Backplane.Admin.PluginsLiveTest do
     {:ok, catalog, _} = live(conn, "/plugins")
     assert has_element?(catalog, "#plugin-catalog tbody td", "Team Plugins")
     {:ok, details, _} = live(conn, path)
-    assert has_element?(details, "h1", "Team Plugins/ui-plugin")
-    assert has_element?(details, "#plugin-release-#{release.id}")
+    assert has_element?(details, "h1", "ui-plugin")
+    assert has_element?(details, "#plugin-metadata", "Team Plugins")
 
     {:ok, _} = Plugins.delete_source(renamed)
     {:ok, catalog, _} = live(conn, "/plugins")
@@ -299,97 +299,192 @@ defmodule Backplane.Admin.PluginsLiveTest do
     assert Plugins.list_sources() == []
   end
 
-  test "publishes a candidate and rolls channel selection back without deleting releases", %{
+  test "plugin details show included skills, MCP servers and hooks above release metadata", %{
     conn: conn
   } do
-    first = release()
-    {:ok, second} = Plugins.import_files(package("updated"))
-    {:ok, view, _} = live(conn, "/plugins/#{first.plugin_id}")
+    files = %{
+      ".claude-plugin/plugin.json" =>
+        Formata.JSON.encode!(%{
+          "name" => "ui-plugin",
+          "version" => "2.15.0",
+          "author" => %{"name" => "Design Team"},
+          "license" => "MIT"
+        }),
+      "skills/review-layout/SKILL.md" => """
+      ---
+      name: review-layout
+      description: Review spacing and alignment.
+      ---
+      Start by checking the grid.
+      """,
+      ".mcp.json" =>
+        Formata.JSON.encode!(%{
+          "mcpServers" => %{
+            "design-library" => %{
+              "command" => "design-mcp",
+              "args" => ["--library", "layout"],
+              "env" => %{"DESIGN_API_KEY" => "fixture-private-value"}
+            },
+            "remote-library" => %{
+              "type" => "http",
+              "url" => "https://design.example.test/mcp",
+              "headers" => %{"X-Design-Key" => "fixture-private-header"}
+            }
+          }
+        }),
+      "hooks/hooks.json" =>
+        Formata.JSON.encode!(%{
+          "hooks" => %{
+            "PostToolUse" => [
+              %{"hooks" => [%{"type" => "command", "command" => "format-layout"}]}
+            ]
+          }
+        })
+    }
 
-    view
-    |> form("#plugin-global-channel-form", %{"release" => %{"id" => first.id}})
-    |> render_submit()
-
-    assert {:ok, selected} = Plugins.resolve(first.plugin_id)
-    assert selected.release_id == first.id
-
-    view
-    |> form("#plugin-global-channel-form", %{"release" => %{"id" => second.id}})
-    |> render_submit()
-
-    assert {:ok, selected} = Plugins.resolve(first.plugin_id)
-    assert selected.release_id == second.id
-
-    view
-    |> form("#plugin-global-channel-form", %{"release" => %{"id" => first.id}})
-    |> render_submit()
-
-    assert {:ok, selected} = Plugins.resolve(first.plugin_id)
-    assert selected.release_id == first.id
-    assert {:ok, _} = Plugins.artifact(first.plugin_id, second.id)
-  end
-
-  test "plugin details limit release history and global channel management to the selected plugin",
-       %{conn: conn} do
-    first = release()
-    {:ok, second} = Plugins.import_files(package(), %{publisher: "another"})
-    {:ok, view, _} = live(conn, "/plugins/#{first.plugin_id}")
-    assert has_element?(view, "#plugin-release-#{first.id}")
-    refute has_element?(view, "#plugin-release-#{second.id}")
-    assert has_element?(view, "details#plugin-global-channels summary", "Manage global channels")
-    refute has_element?(view, "#plugin-global-channels[open]")
-
-    assert has_element?(
-             view,
-             "#plugin-global-channels #plugin-global-channel-form option[value='#{first.id}']"
-           )
-
-    refute has_element?(view, "#plugin-global-channel-form option[value='#{second.id}']")
-
-    render_submit(view, "publish", %{"release" => %{"id" => second.id, "channel" => "stable"}})
-    refute Plugins.get_release(second.id).published_at
-    assert {:error, :not_found} = Plugins.resolve(second.plugin_id)
-  end
-
-  test "release history separates package validation, client support and actual reports", %{
-    conn: conn
-  } do
-    {:ok, release} = Plugins.import_files(Map.put(package(), "mcp.json", "{}"))
-    {:ok, _} = Plugins.publish_release(release.id)
-    {:ok, installation} = Plugins.set_desired("consumer:reported", release.plugin_id, release.id)
-
-    {:ok, _} =
-      Plugins.report_installation(installation.id, %{
-        actual_release_id: release.id,
-        status: "partial",
-        components: %{"skill" => "ready", "mcp" => "authentication_required"}
-      })
-
-    {:ok, view, _} = live(conn, "/plugins/#{release.plugin_id}")
-    assert has_element?(view, "details#plugin-validation-#{release.id}", "invalid_mcp_config")
-    refute has_element?(view, "#plugin-validation-#{release.id}[open]")
-    assert has_element?(view, "#plugin-client-support", "Portable skills and MCP supported")
+    {:ok, release} = Plugins.import_files(files)
+    {:ok, view, html} = live(conn, "/plugins/#{release.plugin_id}")
 
     assert has_element?(
              view,
-             "#plugin-client-support",
-             "Proprietary extensions are not implemented"
+             "header a#back-to-catalog[href='/plugins'][aria-label='Back to catalog'] svg"
            )
 
-    assert has_element?(
-             view,
-             "#plugin-client-support",
-             "support for all extensions is not established"
-           )
+    for {name, transport, detail} <- [
+          {"design-library", "stdio", "design-mcp --library layout"},
+          {"remote-library", "http", "https://design.example.test/mcp"}
+        ] do
+      server =
+        view |> element("#plugin-contents details", name) |> render() |> Floki.parse_fragment!()
 
-    assert has_element?(view, "#plugin-client-support", "sample skill and stdio MCP verified")
-
-    for client <- ["Sigma", "Synapsis"] do
-      assert has_element?(view, "#plugin-client-support tr", "#{client} Settings → Plugins")
+      assert server |> Floki.find("summary .badge") |> Floki.text() |> String.trim() == transport
+      assert server |> Floki.find("code") |> Floki.text() |> String.trim() == detail
     end
 
-    assert has_element?(view, "#plugin-actual-state-#{release.id}", "consumer:reported")
-    assert has_element?(view, "#plugin-actual-state-#{release.id}", "authentication_required")
+    for text <- [
+          "Skills",
+          "review-layout",
+          "Review spacing and alignment.",
+          "MCP servers",
+          "design-library",
+          "Hooks",
+          "PostToolUse"
+        ] do
+      assert has_element?(view, "#plugin-contents", text)
+    end
+
+    for text <- ["2.15.0", "Design Team", "MIT"] do
+      assert has_element?(view, "#plugin-metadata", text)
+    end
+
+    section_ids =
+      html
+      |> Floki.parse_document!()
+      |> Floki.find("#plugin-contents, #plugin-metadata")
+      |> Floki.attribute("id")
+
+    assert section_ids == ["plugin-contents", "plugin-metadata"]
+
+    for removed <- [
+          "Version history",
+          "Manage global channels",
+          "Client support",
+          "Actual consumer state"
+        ] do
+      refute html =~ removed
+    end
+
+    refute has_element?(view, "#plugin-global-channel-form")
+
+    for private <- [
+          "DESIGN_API_KEY",
+          "fixture-private-value",
+          "X-Design-Key",
+          "fixture-private-header"
+        ] do
+      refute html =~ private
+    end
+  end
+
+  test "details use the newest candidate until stable selects another release", %{conn: conn} do
+    for name <- ["original-tools", "updated-tools"] do
+      files =
+        Map.put(package(), "skills/#{name}/SKILL.md", """
+        ---
+        name: #{name}
+        description: Package tools.
+        ---
+        """)
+
+      files =
+        Map.update!(files, "plugin.json", fn manifest ->
+          manifest |> Formata.JSON.decode!() |> Map.put("name", name) |> Formata.JSON.encode!()
+        end)
+
+      {:ok, _} = Plugins.import_files(files, %{identity: "local/ui-plugin"})
+    end
+
+    [plugin] = Plugins.list_plugins()
+    [updated, original] = Plugins.list_releases(plugin.id)
+    path = "/plugins/#{plugin.id}"
+    {:ok, candidate_view, _} = live(conn, path)
+    assert has_element?(candidate_view, "#plugin-contents", "updated-tools")
+    refute has_element?(candidate_view, "#plugin-contents", "original-tools")
+
+    {:ok, _} = Plugins.publish_release(original.id)
+    {:ok, stable_view, _} = live(conn, path)
+    assert has_element?(stable_view, "h1", "original-tools")
+    assert has_element?(stable_view, "#plugin-contents", "original-tools")
+    refute has_element?(stable_view, "#plugin-contents", "updated-tools")
+
+    {:ok, _} =
+      Plugins.Marketplaces.update(Plugins.Marketplaces.backplane!(), %{release_ids: [updated.id]})
+
+    {:ok, marketplace, _} = live(conn, "/plugins/marketplace")
+    refute has_element?(marketplace, "#published-plugins-pagination")
+    pinned_path = "#{path}?release_id=#{updated.id}"
+
+    {:ok, details, _} =
+      marketplace
+      |> element("#published-plugins-table a[href='#{pinned_path}']")
+      |> render_click()
+      |> follow_redirect(conn, pinned_path)
+
+    assert has_element?(details, "h1", "updated-tools")
+    assert has_element?(details, "#plugin-contents", "updated-tools")
+    refute has_element?(details, "#plugin-contents", "original-tools")
+  end
+
+  test "a missing, malformed or foreign version cannot open plugin details", %{conn: conn} do
+    selected = release()
+    {:ok, foreign} = Plugins.import_files(package(), %{publisher: "other"})
+
+    for id <- ["", "invalid", Ecto.UUID.generate(), foreign.id] do
+      assert_error_sent(404, fn ->
+        get(conn, "/plugins/#{selected.plugin_id}?release_id=#{id}")
+      end)
+    end
+  end
+
+  test "plugin details handle packages without components and plugins without a release", %{
+    conn: conn
+  } do
+    {:ok, release} = Plugins.import_files(Map.take(package(), ["plugin.json"]))
+    {:ok, packaged, _} = live(conn, "/plugins/#{release.plugin_id}")
+    assert has_element?(packaged, "#plugin-contents", ~r/no .*component/i)
+    assert has_element?(packaged, "#plugin-metadata", "local")
+
+    versionless =
+      Backplane.Repo.insert!(%Backplane.Plugins.Plugin{
+        identity: "local/empty-plugin",
+        publisher: "local",
+        name: "empty-plugin"
+      })
+
+    {:ok, view, _} = live(conn, "/plugins/#{versionless.id}")
+    assert has_element?(view, "h1", "empty-plugin")
+    assert has_element?(view, "#plugin-contents", ~r/no .*?(release|version|package)/i)
+    assert has_element?(view, "#plugin-metadata", "local")
   end
 
   test "composes hosted MCP from named choices without embedding client credentials", %{
@@ -603,13 +698,13 @@ defmodule Backplane.Admin.PluginsLiveTest do
       }
     })
 
-    assert has_element?(view, "#plugin-marketplace-form [role=status]", "25 selected. 0 outside")
+    assert has_element?(view, "#plugin-marketplace-form [role=status]", "20 selected. 0 outside")
     view |> marketplace_form(%{"versions" => %{first.plugin_id => first.id}}) |> render_change()
     view |> element("#marketplace-pagination button.pagination-next") |> render_click()
     refute has_element?(view, "#marketplace-enable-#{first.plugin_id}")
     refute has_element?(view, "#marketplace-enable-#{last.plugin_id}[checked]")
     assert has_element?(view, "#marketplace-select-all[aria-checked=false]")
-    assert has_element?(view, "#plugin-marketplace-form [role=status]", "25 selected. 25 outside")
+    assert has_element?(view, "#plugin-marketplace-form [role=status]", "20 selected. 20 outside")
     # LiveView includes an unused-input marker for the untouched version selector.
     render_change(view, "change-marketplace", %{
       "_target" => ["marketplace", "enabled_plugins"],
@@ -619,7 +714,7 @@ defmodule Backplane.Admin.PluginsLiveTest do
       }
     })
 
-    assert has_element?(view, "#plugin-marketplace-form [role=status]", "26 selected")
+    assert has_element?(view, "#plugin-marketplace-form [role=status]", "21 selected")
     assert has_element?(view, "#marketplace-select-all[aria-checked=mixed]")
 
     render_submit(view, "save-marketplace", %{
@@ -643,16 +738,22 @@ defmodule Backplane.Admin.PluginsLiveTest do
     })
 
     assert Backplane.Plugins.Marketplaces.backplane!().release_ids == []
-    assert has_element?(view, "#plugin-marketplace-form [role=status]", "26 selected")
+    assert has_element?(view, "#plugin-marketplace-form [role=status]", "21 selected")
 
-    assert {:ok, _, _} =
+    assert {:ok, published, _} =
              view
              |> marketplace_form(%{})
              |> render_submit()
              |> follow_redirect(conn, "/plugins/marketplace")
 
+    assert has_element?(published, "#published-plugins-pagination-range", "1–20/21")
+    refute has_element?(published, "#published-plugins-table tr", "tool-27")
+    published |> element("#published-plugins-pagination button.pagination-next") |> render_click()
+    assert has_element?(published, "#published-plugins-table tr", "tool-27")
+    assert has_element?(published, "#published-plugins-pagination-range", "21–21/21")
+
     [market] = Backplane.Plugins.Marketplaces.list()
-    expected = Enum.take(releases, 25) ++ [last]
+    expected = Enum.take(releases, 20) ++ [last]
     assert Enum.sort(market.release_ids) == Enum.sort(Enum.map(expected, & &1.id))
   end
 
@@ -670,7 +771,7 @@ defmodule Backplane.Admin.PluginsLiveTest do
     first = hd(releases)
     last = List.last(releases)
     {:ok, view, _} = live(conn, "/plugins/marketplace/backplane/edit")
-    assert has_element?(view, "#marketplace-pagination-range", "1–25/27")
+    assert has_element?(view, "#marketplace-pagination-range", "1–20/27")
     refute has_element?(view, "#marketplace-enable-#{last.plugin_id}")
     view |> marketplace_form(%{"enabled_plugins" => [first.plugin_id]}) |> render_change()
     view |> element("#marketplace-pagination button.pagination-next") |> render_click()
@@ -708,7 +809,9 @@ defmodule Backplane.Admin.PluginsLiveTest do
     assert Backplane.Plugins.Marketplaces.backplane!().release_ids == [first.id]
   end
 
-  test "marketplace selection pins releases and exposes four public agent URLs", %{conn: conn} do
+  test "marketplace selection pins releases and client setup shares a single Git URL", %{
+    conn: conn
+  } do
     first = release()
     {:ok, second} = Plugins.import_files(package("updated"))
     {:ok, _} = Plugins.publish_release(first.id)
@@ -726,6 +829,8 @@ defmodule Backplane.Admin.PluginsLiveTest do
 
     {:ok, view, _} = live(conn, "/plugins/marketplace")
     assert has_element?(view, "#configure-marketplace", "Configure marketplace")
+    assert has_element?(view, "#published-plugins", "No plugins published")
+    refute has_element?(view, "#published-plugins-table")
     refute has_element?(view, "#add-plugin-source")
     refute has_element?(view, "#builtin-marketplaces-heading")
 
@@ -792,13 +897,33 @@ defmodule Backplane.Admin.PluginsLiveTest do
     assert {:ok, %{release_id: current}} = Plugins.resolve(first.plugin_id)
     assert current == second.id
 
-    for suffix <- ["codex.git", "cursor.git", "sigma", "synapsis"] do
-      assert render(view) =~ Backplane.WebOrigins.api_url("/marketplaces/backplane/" <> suffix)
+    assert has_element?(view, "#published-plugins-table tbody tr", "Unversioned")
+    refute has_element?(view, "dialog#marketplace-access")
+    refute render(view) =~ "/marketplaces/backplane.git"
+    view |> element("#connect-marketplace") |> render_click()
+
+    dialog = "dialog#marketplace-access"
+    assert has_element?(view, dialog, Backplane.WebOrigins.api_url("/marketplaces/backplane.git"))
+    assert has_element?(view, dialog <> " button[aria-label='Copy marketplace Git URL']")
+    assert has_element?(view, dialog <> " button[command=close][commandfor=marketplace-access]")
+
+    for text <- [
+          ".agents/plugins/marketplace.json",
+          "codex plugin marketplace add",
+          "Claude Code",
+          "/plugin marketplace add",
+          "Cursor",
+          "~/.cursor/plugins/local/",
+          "/marketplaces/backplane/sigma",
+          "/marketplaces/backplane/synapsis"
+        ] do
+      assert has_element?(view, dialog, text)
     end
 
-    assert has_element?(view, "button[aria-label='Copy Codex URL for backplane']")
-    assert render(view) =~ "In Sigma Settings → Plugins"
-    assert render(view) =~ "In Synapsis Settings → Plugins"
+    refute render(view) =~ "/codex.git"
+    refute render(view) =~ "/cursor.git"
+    render_hook(view, "cancel", %{})
+    refute has_element?(view, dialog)
     {:ok, newer_candidate} = Plugins.import_files(package("newer draft"))
 
     {:ok, view, _} =
@@ -944,8 +1069,12 @@ defmodule Backplane.Admin.PluginsLiveTest do
     market = Plugins.Marketplaces.backplane!()
     {:ok, _} = Plugins.Marketplaces.update(market, %{release_ids: [local.id, remote.id]})
     {:ok, view, _} = live(conn, "/plugins/marketplace")
-    assert has_element?(view, "li", "Renamed upstream")
-    refute has_element?(view, "li", String.slice(local.artifact_digest, 0, 12))
+    assert has_element?(view, "#published-plugins-table tr", "Renamed upstream")
+
+    refute has_element?(
+             view,
+             "#published-plugins-table a[href='/plugins/#{local.plugin_id}?release_id=#{local.id}']"
+           )
 
     {:ok, editor, _} = live(conn, "/plugins/marketplace/backplane/edit")
     render_hook(editor, "marketplace-search", %{"q" => "renamed upstream"})
@@ -954,8 +1083,12 @@ defmodule Backplane.Admin.PluginsLiveTest do
 
     {:ok, _} = Plugins.set_enabled(remote.plugin_id, false)
     {:ok, view, _} = live(conn, "/plugins/marketplace")
-    refute has_element?(view, "li", "Renamed upstream")
-    assert has_element?(view, "li", String.slice(local.artifact_digest, 0, 12))
+    refute has_element?(view, "#published-plugins-table tr", "Renamed upstream")
+
+    assert has_element?(
+             view,
+             "#published-plugins-table a[href='/plugins/#{local.plugin_id}?release_id=#{local.id}']"
+           )
   end
 
   test "a submitted name cannot create or modify a different marketplace", %{conn: conn} do

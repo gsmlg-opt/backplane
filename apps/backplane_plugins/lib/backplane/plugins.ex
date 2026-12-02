@@ -72,6 +72,26 @@ defmodule Backplane.Plugins do
         from r in Release, where: r.plugin_id == ^plugin_id, order_by: [desc: r.inserted_at]
       )
 
+  @doc "The stable release for the admin detail page, falling back to the latest import."
+  def get_detail_release(plugin_id) do
+    Repo.one(
+      from r in Release,
+        left_join: c in Channel,
+        on: c.plugin_id == r.plugin_id and c.name == "stable" and c.release_id == r.id,
+        where: r.plugin_id == ^plugin_id,
+        order_by: [asc: is_nil(c.id), desc: r.inserted_at, desc: r.id],
+        limit: 1
+    )
+  end
+
+  @doc "Fetch the requested version only if it belongs to this plugin."
+  def get_detail_release!(plugin_id, release_id) do
+    case Ecto.UUID.cast(release_id) do
+      {:ok, id} -> Repo.get_by!(Release, plugin_id: plugin_id, id: id)
+      :error -> raise Ecto.NoResultsError, queryable: Release
+    end
+  end
+
   def list_channels, do: Repo.all(from c in Channel, order_by: [c.name, c.plugin_id])
 
   @doc "Release metadata for selection lists, without loading package archives."

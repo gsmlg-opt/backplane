@@ -130,10 +130,7 @@ defmodule Backplane.Plugins.EnablementTest do
     assert {:error, :not_found} = Plugins.artifact(first.plugin_id, first.id)
     assert {:error, :not_found} = Marketplaces.artifact_by_digest("team", digest)
 
-    for agent <- ["codex", "cursor"] do
-      assert {:error, :not_found} =
-               MarketplaceGit.serve("team", agent, descriptors, :advertise, "")
-    end
+    assert {:error, :not_found} = MarketplaceGit.serve("team", descriptors, :advertise, "")
 
     {:ok, _} = Plugins.set_enabled(other.plugin_id, false)
     assert {:error, :not_found} = Plugins.artifact_by_digest(digest)

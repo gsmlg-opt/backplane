@@ -19,15 +19,28 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     next = "#catalog-pagination button.pagination-next"
     previous = "#catalog-pagination button.pagination-prev"
     {:ok, view, _} = live(conn, "/plugins")
-    refute has_element?(view, "#catalog-enable")
-    refute has_element?(view, "#catalog-disable")
-    assert dom_count(view, "#plugin-catalog tbody tr") == 25
+
+    assert has_element?(
+             view,
+             "header #catalog-selection-actions #catalog-enable[disabled][aria-label='Enable selected plugins'] svg"
+           )
+
+    assert has_element?(
+             view,
+             "header #catalog-selection-actions #catalog-disable[disabled][aria-label='Disable selected plugins'] svg"
+           )
+
+    render_click(view, "catalog-enable", %{"enabled" => "false"})
+    refute render(view) =~ "0 plugins updated"
+    assert dom_count(view, "#plugin-catalog tbody tr") == 20
     assert has_element?(view, header <> "[aria-checked=false]")
 
     view |> element("#catalog-select-#{first}") |> render_click()
+    assert has_element?(view, "#catalog-enable:not([disabled])")
+    assert has_element?(view, "#catalog-disable:not([disabled])")
     assert has_element?(view, header <> "[aria-checked=mixed]")
     view |> element(next) |> render_click()
-    assert dom_count(view, "#plugin-catalog tbody tr") == 2
+    assert dom_count(view, "#plugin-catalog tbody tr") == 7
     assert has_element?(view, header <> "[aria-checked=false]")
     view |> element("#catalog-select-#{last}") |> render_click()
     assert has_element?(view, header <> "[aria-checked=mixed]")
@@ -36,19 +49,19 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     assert has_element?(view, "#catalog-select-#{first}[checked]")
     view |> element(header) |> render_click()
     assert has_element?(view, header <> "[aria-checked=true][checked]")
-    assert dom_count(view, "#plugin-catalog tbody input[checked]") == 25
-    assert has_element?(view, "[role=status]", "26 selected")
+    assert dom_count(view, "#plugin-catalog tbody input[checked]") == 20
+    assert has_element?(view, "#catalog-pagination-selected", "21 selected")
 
     view |> element(header) |> render_click()
     assert has_element?(view, header <> "[aria-checked=false]")
-    assert has_element?(view, "[role=status]", "1 selected")
+    assert has_element?(view, "#catalog-pagination-selected", "1 selected")
     view |> element("#catalog-select-#{first}") |> render_click()
     view |> element(next) |> render_click()
     assert has_element?(view, "#catalog-select-#{last}[checked]")
     assert dom_count(view, "#plugin-catalog tbody input[checked]") == 1
     view |> element("#catalog-disable") |> render_click()
-    refute has_element?(view, "#catalog-enable")
-    refute has_element?(view, "#catalog-disable")
+    assert has_element?(view, "#catalog-enable[disabled]")
+    assert has_element?(view, "#catalog-disable[disabled]")
 
     assert MapSet.new(Enum.reject(Plugins.list_plugins(), & &1.enabled), & &1.id) ==
              MapSet.new([first, last])
@@ -57,9 +70,9 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     assert has_element?(view, "#plugin-catalog tr", ~r/plugin-101.*Disabled/s)
     assert has_element?(view, "#plugin-catalog tr", ~r/plugin-102.*Enabled/s)
     view |> element(header) |> render_click()
-    assert has_element?(view, "[role=status]", "25 selected")
+    assert has_element?(view, "#catalog-pagination-selected", "20 selected")
     view |> element("#catalog-enable") |> render_click()
-    refute has_element?(view, "#catalog-enable")
+    assert has_element?(view, "#catalog-enable[disabled]")
     assert Enum.map(Enum.reject(Plugins.list_plugins(), & &1.enabled), & &1.id) == [last]
   end
 
@@ -76,21 +89,24 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     last = List.last(ids)
     {:ok, view, _} = live(conn, "/plugins")
     header = "#catalog-select-all"
-    stale_page = ids |> Enum.take(25) |> Enum.join(",")
+    stale_page = ids |> Enum.take(20) |> Enum.join(",")
 
     view |> element("#catalog-pagination button.pagination-next") |> render_click()
     view |> element("#catalog-select-#{last}") |> render_click()
     render_hook(view, "catalog-filter", %{"q" => "plugin-101"})
     assert has_element?(view, "#catalog-pagination-range", "1–1/1")
-    assert has_element?(view, "[role=status]", "1 selected. 1 outside this page")
+    assert has_element?(view, "#catalog-pagination-selected", "1 selected")
+    assert has_element?(view, "#catalog-pagination-selected span", "1 outside this page")
 
     render_click(view, "catalog-selection", %{"id" => "page", "visible" => stale_page})
     refute has_element?(view, "#catalog-select-#{first}[checked]")
 
     view |> element(header) |> render_click()
-    assert has_element?(view, "[role=status]", "2 selected. 1 outside this page")
+    assert has_element?(view, "#catalog-pagination-selected", "2 selected")
+    assert has_element?(view, "#catalog-pagination-selected span", "1 outside this page")
     view |> element(header) |> render_click()
-    assert has_element?(view, "[role=status]", "1 selected. 1 outside this page")
+    assert has_element?(view, "#catalog-pagination-selected", "1 selected")
+    assert has_element?(view, "#catalog-pagination-selected span", "1 outside this page")
     view |> element(header) |> render_click()
     view |> element("#catalog-disable") |> render_click()
 
@@ -111,9 +127,9 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     pager = "#catalog-pagination"
     {:ok, view, _} = live(conn, "/plugins")
 
-    assert dom_count(view, table) == 25
-    assert has_element?(view, pager <> "-range", "1–25/27")
-    assert has_element?(view, pager <> " select option[value='25'][selected]")
+    assert dom_count(view, table) == 20
+    assert has_element?(view, pager <> "-range", "1–20/27")
+    assert has_element?(view, pager <> " select option[value='20'][selected]")
     view |> element("#catalog-select-#{first}") |> render_click()
     view |> form(pager <> "-size", %{"page_size" => "10"}) |> render_change()
 
@@ -125,6 +141,7 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
 
     assert has_element?(view, pager <> " [aria-current=page]", "3")
     assert has_element?(view, pager <> "-range", "21–27/27")
+    assert has_element?(view, pager <> "-selected", "1 selected")
     assert dom_count(view, table) == 7
     assert has_element?(view, table, "plugin-127")
     refute has_element?(view, table, "plugin-101")
@@ -135,7 +152,7 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     assert has_element?(view, pager <> "-range", "1–20/27")
     assert dom_count(view, table) == 20
     assert has_element?(view, "#catalog-select-#{first}[checked]")
-    assert has_element?(view, "[role=status]", "2 selected")
+    assert has_element?(view, pager <> "-selected", "2 selected")
   end
 
   test "Craft and Upstreams page through the local plugins and the configured sources", %{
@@ -153,49 +170,12 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
           {"/plugins/upstreams", "#plugin-sources", "#sources-pagination", "Source 126"}
         ] do
       {:ok, view, _} = live(conn, route)
-      assert dom_count(view, table <> " tbody tr") == 25
+      assert dom_count(view, table <> " tbody tr") == 20
       refute has_element?(view, table, final_item)
       view |> element(pager <> " button.pagination-next") |> render_click()
-      assert dom_count(view, table <> " tbody tr") == 1
+      assert dom_count(view, table <> " tbody tr") == 6
       assert has_element?(view, table, final_item)
     end
-  end
-
-  test "plugin details paginate release history and each release's installation reports separately",
-       %{conn: conn} do
-    releases =
-      for n <- 101..126 do
-        {:ok, release} =
-          Plugins.import_files(%{
-            "plugin.json" => manifest("tool"),
-            "version.txt" => to_string(n)
-          })
-
-        release
-      end
-
-    first = hd(releases)
-    latest = List.last(releases)
-    {:ok, _} = Plugins.publish_release(latest.id)
-
-    for n <- 101..126 do
-      {:ok, installation} = Plugins.set_desired("agent:#{n}", latest.plugin_id, latest.id)
-      {:ok, _} = Plugins.report_installation(installation.id, %{actual_release_id: latest.id})
-    end
-
-    {:ok, view, _} = live(conn, "/plugins/#{latest.plugin_id}")
-    assert dom_count(view, "[id^='plugin-release-']") == 25
-    refute has_element?(view, "#plugin-release-#{first.id}")
-    report_table = "#plugin-component-reports-#{latest.id}"
-    assert dom_count(view, report_table <> " tbody tr") == 25
-    view |> element("#reports-#{latest.id}-pagination button.pagination-next") |> render_click()
-    assert dom_count(view, report_table <> " tbody tr") == 1
-    assert has_element?(view, report_table, "agent:126")
-    assert has_element?(view, "#releases-pagination [aria-current=page]", "1")
-    view |> element("#releases-pagination button.pagination-next") |> render_click()
-    assert dom_count(view, "[id^='plugin-release-']") == 1
-    assert has_element?(view, "#plugin-release-#{first.id}")
-    refute has_element?(view, "#plugin-release-#{latest.id}")
   end
 
   defp dom_count(view, selector) do

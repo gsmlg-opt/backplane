@@ -4,6 +4,7 @@ defmodule Backplane.Admin.PluginsLive do
 
   import Backplane.Admin.Components.OutboundProxySelect
   import Backplane.Admin.Components.Pagination
+  alias Backplane.Admin.PluginContents
   alias Backplane.Admin.PluginTablePage
   alias Backplane.Plugins
   alias Backplane.Plugins.Source
@@ -19,11 +20,7 @@ defmodule Backplane.Admin.PluginsLive do
      |> assign(
        current_path: "/plugins",
        plugins: [],
-       releases: [],
-       release_details: %{},
-       channels: [],
        sources: [],
-       installations: [],
        selected: nil,
        modal: nil,
        form_error: nil,
@@ -31,8 +28,6 @@ defmodule Backplane.Admin.PluginsLive do
        catalog_selection: MapSet.new(),
        catalog_filters: %{"q" => ""},
        list_page: PluginTablePage.page([]),
-       report_pages: %{},
-       support_page: %{},
        source_form: to_form(%{}, as: :source),
        editing_source: nil,
        builtin_sources: Presets.list(),
@@ -51,7 +46,7 @@ defmodule Backplane.Admin.PluginsLive do
         _ -> "/plugins"
       end
 
-    selected = Plugins.get_plugin(params["id"])
+    selected = if socket.assigns.live_action == :show, do: Plugins.get_plugin(params["id"])
 
     if socket.assigns.live_action == :show and is_nil(selected),
       do: raise(Ecto.NoResultsError, queryable: Backplane.Plugins.Plugin)
@@ -62,11 +57,10 @@ defmodule Backplane.Admin.PluginsLive do
      |> assign(
        current_path: path,
        selected: selected,
+       release_id: params["release_id"],
        catalog_selection: MapSet.new(),
        catalog_filters: %{"q" => ""},
-       list_page: PluginTablePage.page([]),
-       report_pages: %{},
-       support_page: %{}
+       list_page: PluginTablePage.page([])
      )
      |> reload()}
   end
@@ -88,21 +82,6 @@ defmodule Backplane.Admin.PluginsLive do
      socket
      |> assign(catalog_filters: filters)
      |> paginate(%{socket.assigns.list_page | page: 1})}
-  end
-
-  def handle_event("report-page-" <> id, params, socket) do
-    if Enum.any?(socket.assigns.list_page.rows, &(&1.id == id)) do
-      report_pages = socket.assigns.report_pages
-      request = PluginTablePage.request(Map.get(report_pages, id, %{}), params)
-      {:noreply, assign(socket, :report_pages, Map.put(report_pages, id, request))}
-    else
-      {:noreply, socket}
-    end
-  end
-
-  def handle_event("support-page", params, socket) do
-    request = PluginTablePage.request(socket.assigns.support_page, params)
-    {:noreply, assign(socket, :support_page, request)}
   end
 
   def handle_event(
@@ -143,15 +122,16 @@ defmodule Backplane.Admin.PluginsLive do
         %{assigns: %{live_action: :index}} = socket
       )
       when value in ["true", "false"] do
-    ids = MapSet.to_list(socket.assigns.catalog_selection)
-
-    case Plugins.set_enabled(ids, value == "true") do
-      {:ok, count} ->
-        {:noreply,
-         socket
-         |> assign(catalog_selection: MapSet.new())
-         |> reload()
-         |> put_flash(:info, dgettext("admin", "%{count} plugins updated", count: count))}
+    with [_ | _] = ids <- MapSet.to_list(socket.assigns.catalog_selection),
+         {:ok, count} <- Plugins.set_enabled(ids, value == "true") do
+      {:noreply,
+       socket
+       |> assign(catalog_selection: MapSet.new())
+       |> reload()
+       |> put_flash(:info, dgettext("admin", "%{count} plugins updated", count: count))}
+    else
+      [] ->
+        {:noreply, socket}
 
       {:error, :source_disabled} ->
         {:noreply,
@@ -169,6 +149,10 @@ defmodule Backplane.Admin.PluginsLive do
            dgettext("errors", "The selected plugins could not be updated.")
          )}
     end
+  end
+
+  def handle_event("connect-marketplace", _, %{assigns: %{live_action: :marketplace}} = socket) do
+    {:noreply, assign(socket, modal: :marketplace_access)}
   end
 
   def handle_event("add-source", _, socket) do
@@ -195,29 +179,6 @@ defmodule Backplane.Admin.PluginsLive do
 
   def handle_event("cancel", _, socket),
     do: {:noreply, reset_modal(socket)}
-
-  def handle_event("inspect-package", %{"id" => id}, %{assigns: %{live_action: :show}} = socket) do
-    if Enum.any?(socket.assigns.releases, &(&1.id == id)) do
-      details =
-        Map.put_new_lazy(socket.assigns.release_details, id, fn ->
-          component_details(Plugins.get_release(id))
-        end)
-
-      {:noreply, assign(socket, release_details: details)}
-    else
-      {:noreply, socket}
-    end
-  end
-
-  def handle_event("publish", %{"release" => %{"id" => id, "channel" => channel}}, socket) do
-    result =
-      if socket.assigns.live_action == :show and is_binary(channel) and String.trim(channel) != "" and
-           Enum.any?(socket.assigns.releases, &(&1.id == id)),
-         do: Plugins.publish_release(id, String.trim(channel)),
-         else: {:error, :invalid_selection}
-
-    finish(socket, result, dgettext("admin", "Global channel updated"))
-  end
 
   def handle_event("edit-source", %{"id" => id}, socket) do
     case Plugins.get_source(id) do
@@ -373,22 +334,32 @@ defmodule Backplane.Admin.PluginsLive do
     )
   end
 
-  defp marketplace_urls(marketplace) do
-    for {client, suffix, guidance} <- [
-          {"Codex", "codex.git", "Add this Git URL as a plugin marketplace."},
-          {"Cursor", "cursor.git",
-           "Clone this Git repository for local installation, or publish it to a GitHub team marketplace."},
-          {"Sigma", "sigma",
-           "In Sigma Settings → Plugins, save this marketplace URL and select a plugin to install."},
-          {"Synapsis", "synapsis",
-           "In Synapsis Settings → Plugins, save this marketplace URL and select a plugin to install."}
-        ] do
-      %{
-        client: client,
-        url: Backplane.WebOrigins.api_url("/marketplaces/#{marketplace.slug}/#{suffix}"),
-        guidance: guidance
-      }
-    end
+  defp reload(%{assigns: %{live_action: :show, selected: plugin}} = socket) do
+    release =
+      case socket.assigns.release_id do
+        nil -> Plugins.get_detail_release(plugin.id)
+        id -> Plugins.get_detail_release!(plugin.id, id)
+      end
+
+    source = plugin.source_id && Plugins.get_source(plugin.source_id)
+    manifest = if release, do: release.manifest, else: %{}
+
+    metadata = [
+      {dgettext("admin", "Version"), release && release.upstream_version},
+      {dgettext("admin", "Source"), if(source, do: source.name, else: plugin.publisher)},
+      {dgettext("admin", "Author"), get_in(manifest, ["author", "name"])},
+      {dgettext("admin", "License"), manifest["license"]},
+      {dgettext("admin", "Homepage"), manifest["homepage"]},
+      {dgettext("admin", "Repository"), manifest["repository"]},
+      {dgettext("admin", "Keywords"), Enum.join(manifest["keywords"] || [], ", ")}
+    ]
+
+    assign(socket,
+      detail_name: manifest["name"] || plugin.name,
+      description: manifest["description"],
+      contents: if(release, do: PluginContents.read(release), else: :no_release),
+      metadata: Enum.reject(metadata, fn {_label, value} -> value in [nil, ""] end)
+    )
   end
 
   defp reload(socket) do
@@ -396,9 +367,6 @@ defmodule Backplane.Admin.PluginsLive do
     sources = Plugins.list_sources()
     source_names = Map.new(sources, &{&1.id, &1.name})
     plugin_labels = Map.new(plugins, &{&1.id, plugin_label(&1, source_names)})
-    selected = socket.assigns.selected
-
-    releases = if selected, do: Plugins.list_release_summaries(selected.id), else: []
 
     marketplace = if socket.assigns.live_action == :marketplace, do: Marketplaces.backplane!()
 
@@ -419,19 +387,7 @@ defmodule Backplane.Admin.PluginsLive do
       plugins: plugins,
       plugin_labels: plugin_labels,
       source_names: source_names,
-      releases: releases,
-      release_details: %{},
-      channels:
-        if(selected,
-          do: Enum.filter(Plugins.list_channels(), &(&1.plugin_id == selected.id)),
-          else: []
-        ),
       sources: sources,
-      installations:
-        if(selected,
-          do: Enum.filter(Plugins.list_installations(), &(&1.plugin_id == selected.id)),
-          else: []
-        ),
       marketplace: marketplace,
       published: published,
       credentials:
@@ -448,8 +404,8 @@ defmodule Backplane.Admin.PluginsLive do
       case socket.assigns.live_action do
         :index -> catalog_rows(socket.assigns)
         :craft -> Enum.filter(socket.assigns.plugins, &Craft.local?/1)
+        :marketplace -> socket.assigns.published
         :upstreams -> socket.assigns.sources
-        :show -> socket.assigns.releases
         _ -> []
       end
 
@@ -488,82 +444,12 @@ defmodule Backplane.Admin.PluginsLive do
     assigns.catalog_selection |> MapSet.difference(page_ids) |> MapSet.size()
   end
 
-  defp component_details(nil), do: %{status: dgettext("errors", "Release is unavailable")}
-
-  defp component_details(release) do
-    with {:ok, files} <- Backplane.PluginProtocol.Archive.unpack(release.artifact),
-         {:ok, package} <- Backplane.PluginProtocol.load(files) do
-      %{
-        skills: Enum.map(package.skills, &Map.take(&1, [:name, :path])),
-        mcp_servers: Map.keys(package.mcp_servers),
-        files: Enum.sort(Map.keys(files)),
-        client_extensions:
-          if(is_map(release.manifest["extensions"]),
-            do: Map.keys(release.manifest["extensions"]),
-            else: []
-          )
-      }
-    else
-      _ -> %{status: dgettext("errors", "Artifact validation failed")}
-    end
-  end
-
-  defp release_label(release),
-    do:
-      (release.upstream_version || dgettext("admin", "Unversioned")) <>
-        " · " <> String.slice(release.artifact_digest, 0, 12)
-
   defp plugin_label(plugin, source_names) do
     if Craft.local?(plugin) do
       plugin.identity
     else
       Map.get(source_names, plugin.source_id, plugin.publisher) <> "/" <> plugin.name
     end
-  end
-
-  defp compatibility_rows do
-    [
-      %{
-        client: dgettext("admin", "Shared Runtime"),
-        portable: dgettext("admin", "Portable skills and MCP supported"),
-        extensions: dgettext("admin", "Proprietary extensions are not implemented"),
-        evidence:
-          dgettext(
-            "admin",
-            "Shared host implementation; component availability depends on the consumer environment"
-          )
-      },
-      %{
-        client: "Codex",
-        portable: dgettext("admin", "Native client interprets the package"),
-        extensions:
-          dgettext(
-            "admin",
-            "Interpreted by the native client; support for all extensions is not established"
-          ),
-        evidence: dgettext("admin", "Codex 0.163.0 sample skill and stdio MCP verified")
-      },
-      %{
-        client: "Sigma",
-        portable: dgettext("admin", "Marketplace plugins with skills and MCP servers"),
-        extensions: dgettext("admin", "Proprietary extensions are not implemented"),
-        evidence:
-          dgettext(
-            "admin",
-            "Install the selected marketplace version in Sigma Settings → Plugins."
-          )
-      },
-      %{
-        client: "Synapsis",
-        portable: dgettext("admin", "Marketplace plugins with skills and MCP servers"),
-        extensions: dgettext("admin", "Proprietary extensions are not implemented"),
-        evidence:
-          dgettext(
-            "admin",
-            "Install the selected marketplace version in Synapsis Settings → Plugins."
-          )
-      }
-    ]
   end
 
   defp catalog_header(assigns) do
@@ -586,13 +472,6 @@ defmodule Backplane.Admin.PluginsLive do
     """
   end
 
-  defp release_installations(installations, release_id),
-    do:
-      Enum.filter(
-        installations,
-        &(&1.actual_release_id == release_id or &1.desired_release_id == release_id)
-      )
-
   defp page_title(:upstreams), do: dgettext("navigation", "Upstreams")
   defp page_title(:marketplace), do: dgettext("admin", "Backplane Marketplace")
   defp page_title(:craft), do: dgettext("admin", "Plugin Craft")
@@ -603,13 +482,6 @@ defmodule Backplane.Admin.PluginsLive do
       dgettext(
         "admin",
         "Synchronize all plugins from upstream marketplaces and plugin repositories."
-      )
-
-  defp page_description(:marketplace),
-    do:
-      dgettext(
-        "admin",
-        "Choose plugins from your Backplane catalog and publish them to your own marketplace."
       )
 
   defp page_description(:craft),
@@ -629,30 +501,109 @@ defmodule Backplane.Admin.PluginsLive do
   defp source_title(nil), do: dgettext("admin", "Add upstream marketplace")
   defp source_title(source), do: dgettext("admin", "Edit %{name} source", name: source.name)
 
+  defp content_name(assigns) do
+    ~H"""
+    {@entry.name}
+    <.dm_badge :if={@entry[:transport]} size="sm" variant="neutral" class="ml-1 align-middle">
+      {@entry.transport}
+    </.dm_badge>
+    """
+  end
+
+  defp marketplace_access(assigns) do
+    assigns =
+      assign(assigns, :git_url, Backplane.WebOrigins.api_url("/marketplaces/#{assigns.slug}.git"))
+
+    ~H"""
+    <.dm_modal id="marketplace-access" size="lg" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
+      <:title>{dgettext("admin", "Connect a client")}</:title>
+      <:body class="space-y-5">
+        <section aria-labelledby="marketplace-git-heading" class="space-y-2">
+          <h3 id="marketplace-git-heading" class="font-semibold">{dgettext("admin", "Marketplace Git URL")}</h3>
+          <div class="flex min-w-0 items-center gap-2">
+            <code class="min-w-0 break-all text-sm">{@git_url}</code>
+            <.dm_tooltip :let={attrs} content={dgettext("admin", "Copy URL")} position="bottom">
+              <.dm_btn {attrs} id="copy-marketplace-url" type="button" size="sm" shape="circle" variant="ghost" aria-label={dgettext("admin", "Copy marketplace Git URL")} phx-click={JS.dispatch("phx:copy-to-clipboard", detail: %{text: @git_url})}>
+                <.dm_mdi name="content-copy" class="size-4" />
+              </.dm_btn>
+            </.dm_tooltip>
+          </div>
+          <p class="text-sm text-on-surface-variant">{dgettext("admin", "Clone this repository to read the standard index at .agents/plugins/marketplace.json and the plugin directories it references.")}</p>
+        </section>
+        <dl class="space-y-3 text-sm">
+          <div>
+            <dt class="font-semibold">Codex</dt>
+            <dd><code class="break-words">codex plugin marketplace add &lt;git-url&gt;</code><br /><code class="break-words">codex plugin add &lt;plugin-name&gt;@{@slug}</code></dd>
+          </div>
+          <div>
+            <dt class="font-semibold">Claude Code</dt>
+            <dd><code class="break-words">/plugin marketplace add &lt;git-url&gt;</code><br /><code class="break-words">/plugin install &lt;plugin-name&gt;@{@slug}</code></dd>
+          </div>
+          <div>
+            <dt class="font-semibold">Cursor</dt>
+            <dd>{dgettext("admin", "Clone the repository and find the plugin’s source directory in .cursor-plugin/marketplace.json. Copy that directory into ~/.cursor/plugins/local/ and reload Cursor. For a team marketplace, mirror the repository to a supported Git host and choose Import from Repo.")}</dd>
+          </div>
+        </dl>
+        <section aria-labelledby="marketplace-registry-heading" class="space-y-2">
+          <h3 id="marketplace-registry-heading" class="font-semibold">{dgettext("admin", "Sigma and Synapsis")}</h3>
+          <p class="text-sm text-on-surface-variant">{dgettext("admin", "In Settings → Plugins, add the registry URL for your client and select a plugin to install.")}</p>
+          <dl class="space-y-1 text-sm">
+            <div :for={client <- ["Sigma", "Synapsis"]}>
+              <dt class="font-medium">{client}</dt>
+              <dd><code class="break-all">{Backplane.WebOrigins.api_url("/marketplaces/#{@slug}/#{String.downcase(client)}")}</code></dd>
+            </div>
+          </dl>
+        </section>
+      </:body>
+    </.dm_modal>
+    """
+  end
+
   @impl true
   def render(assigns) do
     ~H"""
     <div class="w-full min-w-0 space-y-6">
       <header class="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div class="flex flex-wrap items-baseline gap-3">
-            <h1 class="text-3xl font-bold">{if @selected, do: @plugin_labels[@selected.id], else: page_title(@live_action)}</h1>
+        <div class="min-w-0">
+          <div class={["flex gap-3", if(@selected, do: "items-center", else: "flex-wrap items-baseline")]}>
+            <.dm_tooltip :if={@selected} :let={attrs} content={dgettext("admin", "Back to catalog")} position="bottom">
+              <.dm_btn {attrs} id="back-to-catalog" navigate={~p"/plugins"} shape="circle" variant="ghost" size="sm" aria-label={dgettext("admin", "Back to catalog")}>
+                <.dm_mdi name="arrow-left" class="h-5 w-5" />
+              </.dm_btn>
+            </.dm_tooltip>
+            <h1 class="min-w-0 break-words text-3xl font-bold">{if @selected, do: @detail_name, else: page_title(@live_action)}</h1>
             <span :if={@live_action == :index} class="text-sm text-on-surface-variant">{dgettext("admin", "%{count} plugins", count: length(@plugins))}</span>
           </div>
-          <p :if={!@selected and @live_action != :index} class="text-sm text-on-surface-variant">{page_description(@live_action)}</p>
-          <.dm_link :if={@selected} navigate={~p"/plugins"}>{dgettext("admin", "Back to catalog")}</.dm_link>
+          <p :if={!@selected and @live_action not in [:index, :marketplace]} class="text-sm text-on-surface-variant">{page_description(@live_action)}</p>
+          <p :if={@selected && @description} class="mt-1 break-words text-sm text-on-surface-variant">{@description}</p>
+        </div>
+        <div :if={@live_action == :index} id="catalog-selection-actions" class="ml-auto flex shrink-0 items-center gap-2">
+          <.dm_tooltip
+            :for={{id, enabled, icon, label} <- [
+              {"catalog-enable", "true", "play", dgettext("admin", "Enable selected plugins")},
+              {"catalog-disable", "false", "pause", dgettext("admin", "Disable selected plugins")}
+            ]}
+            :let={attrs}
+            id={id}
+            content={label}
+            position="bottom"
+          >
+            <.dm_btn {attrs} id={id} type="button" size="sm" shape="circle" variant="outline"
+              aria-label={label} disabled={MapSet.size(@catalog_selection) == 0}
+              phx-click="catalog-enable" phx-value-enabled={enabled}>
+              <.dm_mdi name={icon} class="size-4" aria-hidden="true" />
+            </.dm_btn>
+          </.dm_tooltip>
         </div>
         <.dm_btn :if={@live_action == :craft} id="add-plugin" type="button" variant="primary" navigate={~p"/plugins/craft/new"}>{dgettext("common", "Add")}</.dm_btn>
         <.dm_btn :if={@live_action == :upstreams} id="add-plugin-source" type="button" variant="primary" phx-click={JS.push("add-source") |> JS.push_focus()}>{dgettext("admin", "Add upstream")}</.dm_btn>
-        <.dm_btn :if={@live_action == :marketplace} id="configure-marketplace" type="button" variant="primary" navigate={~p"/plugins/marketplace/backplane/edit"}>{dgettext("admin", "Configure marketplace")}</.dm_btn>
+        <div :if={@live_action == :marketplace} class="flex flex-wrap items-center gap-2">
+          <.dm_btn id="connect-marketplace" type="button" variant="outline" aria-haspopup="dialog" phx-click={JS.push("connect-marketplace") |> JS.push_focus()}>{dgettext("admin", "Connect a client")}</.dm_btn>
+          <.dm_btn id="configure-marketplace" type="button" variant="primary" navigate={~p"/plugins/marketplace/backplane/edit"}>{dgettext("admin", "Configure marketplace")}</.dm_btn>
+        </div>
       </header>
       <div :if={@live_action == :index} class="space-y-4">
         <p :if={@plugins == []}>{dgettext("admin", "No plugins yet.")}</p>
-        <div :if={MapSet.size(@catalog_selection) > 0} class="flex flex-wrap items-center gap-2 rounded-lg bg-surface-container px-3 py-2">
-          <span role="status" class="text-sm">{dgettext("admin", "%{count} selected", count: MapSet.size(@catalog_selection))}. {dgettext("admin", "%{count} outside this page", count: catalog_hidden_count(assigns))}</span>
-          <.dm_btn id="catalog-enable" size="sm" variant="outline" phx-click="catalog-enable" phx-value-enabled="true">{dgettext("admin", "Enable selected")}</.dm_btn>
-          <.dm_btn id="catalog-disable" size="sm" variant="outline" phx-click="catalog-enable" phx-value-enabled="false">{dgettext("admin", "Disable selected")}</.dm_btn>
-        </div>
         <div :if={@plugins != []} class="overflow-x-auto">
           <.admin_data_grid id="plugin-catalog" data={@list_page.rows} class="[&>thead]:table-header-group!" compact hover server_page
             keyword_field="q" filter_event="catalog-filter" filter_values={@catalog_filters}>
@@ -673,7 +624,7 @@ defmodule Backplane.Admin.PluginsLive do
           </.admin_data_grid>
         </div>
         <p :if={@plugins != [] and @list_page.rows == []} class="text-on-surface-variant">{dgettext("admin", "No plugins match the current filters.")}</p>
-        <.pagination id="catalog-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
+        <.pagination id="catalog-pagination" selected_count={MapSet.size(@catalog_selection)} outside_page_count={catalog_hidden_count(assigns)} event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
       </div>
 
       <div :if={@live_action == :craft} class="overflow-x-auto">
@@ -688,83 +639,56 @@ defmodule Backplane.Admin.PluginsLive do
         <.pagination id="craft-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
       </div>
 
-      <div :if={@marketplace} class="space-y-6">
-        <section id={"plugin-marketplace-#{@marketplace.id}"} class="space-y-4 rounded-lg border border-outline-variant p-4">
-          <h2 class="text-lg font-semibold">{dgettext("admin", "Selected plugins")}</h2>
-          <p :if={@published == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No plugins available in this marketplace.")}</p>
-          <ul :if={@published != []} class="list-disc pl-5 text-sm">
-            <li :for={release <- @published}>{release.name} · {release_label(release)} · {release.source_name}</li>
-          </ul>
-          <div :for={endpoint <- marketplace_urls(@marketplace)} class="space-y-1">
-            <h3 class="font-medium">{endpoint.client}</h3>
-            <div class="flex min-w-0 items-start gap-2">
-              <code class="min-w-0 flex-1 break-all text-xs">{endpoint.url}</code>
-              <.dm_tooltip :let={attrs} content={dgettext("admin", "Copy URL")} position="bottom">
-                <.dm_btn {attrs} id={"copy-marketplace-#{@marketplace.id}-#{endpoint.client}"} type="button" size="xs" shape="circle" variant="ghost" aria-label={"Copy #{endpoint.client} URL for #{@marketplace.slug}"} phx-click={JS.dispatch("phx:copy-to-clipboard", detail: %{text: endpoint.url})}><.dm_mdi name="content-copy" class="h-4 w-4" /></.dm_btn>
-              </.dm_tooltip>
-            </div>
-            <p class="text-xs text-on-surface-variant">{endpoint.guidance}</p>
-          </div>
-        </section>
-      </div>
-
-      <.dm_card :if={@live_action == :show}>
-        <:title>{dgettext("admin", "Version history")}</:title>
-        <p :if={@releases == []}>{dgettext("admin", "No candidates or published releases.")}</p>
-        <div :for={release <- @list_page.rows} id={"plugin-release-" <> release.id} class="border-b border-outline-variant py-4 space-y-3">
-          <p class="font-semibold">{release_label(release)}</p>
-          <.dm_badge variant={if release.published_at, do: "success", else: "secondary"}>{if release.published_at, do: dgettext("admin", "Published"), else: dgettext("admin", "Candidate")}</.dm_badge>
-          <p :for={channel <- Enum.filter(@channels, &(&1.release_id == release.id))} class="text-sm font-medium text-primary">{dgettext("admin", "Selected for channel: %{name}", name: channel.name)}</p>
-          <details id={"plugin-validation-" <> release.id} class="space-y-2">
-            <summary class="cursor-pointer">{dgettext("admin", "Source and package validation")}</summary>
-            <dl class="text-sm break-all"><dt>{dgettext("admin", "Artifact SHA-256")}</dt><dd>{release.artifact_digest}</dd><dt>{dgettext("admin", "Source commit")}</dt><dd>{release.source_commit || dgettext("admin", "Uploaded / composed")}</dd></dl>
-
-            <h3 class="font-semibold">{dgettext("admin", "Package validation")}</h3>
-            <p :if={release.diagnostics == []} class="text-sm">{dgettext("admin", "No package validation diagnostics.")}</p>
-            <p :for={diagnostic <- release.diagnostics} class="text-sm">{diagnostic["severity"]} · {diagnostic["code"]} · {diagnostic["path"]}: {diagnostic["message"]}</p>
-          </details>
-          <% report = PluginTablePage.page(release_installations(@installations, release.id), Map.get(@report_pages, release.id, %{})) %>
-          <details id={"plugin-actual-state-" <> release.id} class="space-y-2">
-            <summary class="cursor-pointer">{dgettext("admin", "Actual consumer state")}</summary>
-            <p :if={report.rows == []} class="text-sm">{dgettext("admin", "No consumer reports for this release.")}</p>
-            <div :if={report.rows != []} class="overflow-x-auto" role="region" aria-label={dgettext("admin", "Consumer component reports")} tabindex="0">
-              <.admin_data_grid id={"plugin-component-reports-" <> release.id} data={report.rows} style="min-width: 48rem" zebra pagination={false}>
-                <:col :let={installation} label={dgettext("admin", "Target")}>{installation.target}</:col>
-                <:col :let={installation} label={dgettext("admin", "Actual release")}>{installation.actual_release_id || dgettext("admin", "Not reported")}</:col>
-                <:col :let={installation} label={dgettext("admin", "State")}>{installation.status}</:col>
-                <:col :let={installation} label={dgettext("admin", "Components")}><pre class="text-xs whitespace-pre-wrap">{Formata.JSON.encode!(installation.components, pretty: true)}</pre></:col>
-              </.admin_data_grid>
-            </div>
-            <.pagination id={"reports-#{release.id}-pagination"} event={"report-page-#{release.id}"} page={report.page} page_size={report.page_size} total={report.total} />
-          </details>
-          <details><summary class="cursor-pointer" phx-click="inspect-package" phx-value-id={release.id}>{dgettext("admin", "Manifest, components and diagnostics (JSON)")}</summary><pre :if={@release_details[release.id]} class="text-xs whitespace-pre-wrap break-all">{Formata.JSON.encode!(%{manifest: release.manifest, diagnostics: release.diagnostics, provenance: release.provenance, components: @release_details[release.id]}, pretty: true)}</pre></details>
-        </div>
-        <.pagination id="releases-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
-        <details :if={@releases != []} id="plugin-global-channels" class="mt-4 space-y-3">
-          <summary class="cursor-pointer font-semibold">{dgettext("admin", "Manage global channels")}</summary>
-          <p class="text-sm">{dgettext("admin", "Choose a version to publish or roll back a global channel.")}</p>
-          <.form for={to_form(%{}, as: :release)} id="plugin-global-channel-form" phx-submit="publish" class="flex flex-wrap items-end gap-3">
-            <.dm_input name="release[channel]" label={dgettext("admin", "Channel")} value="stable" required />
-            <.dm_select name="release[id]" label={dgettext("admin", "Version")} options={Enum.map(@releases, &{&1.id, release_label(&1)})} value={Enum.find_value(@channels, hd(@releases).id, &(&1.name == "stable" && &1.release_id))} />
-            <.dm_btn type="submit" variant="secondary">{dgettext("admin", "Update channel")}</.dm_btn>
-          </.form>
-        </details>
-      </.dm_card>
-
-      <details :if={@live_action == :show} class="min-w-0 space-y-2">
-        <summary class="cursor-pointer font-semibold">{dgettext("admin", "Client support")}</summary>
-        <p class="text-sm text-on-surface-variant">{dgettext("admin", "Package validation, client capabilities and actual component state are separate results.")}</p>
-        <div class="overflow-x-auto" role="region" aria-label={dgettext("admin", "Client support table")} tabindex="0">
-          <% support = PluginTablePage.page(compatibility_rows(), @support_page) %>
-          <.admin_data_grid id="plugin-client-support" data={support.rows} style="min-width: 48rem" zebra pagination={false}>
-            <:col :let={row} label={dgettext("admin", "Client")}>{row.client}</:col>
-            <:col :let={row} label={dgettext("admin", "Skills and MCP")}>{row.portable}</:col>
-            <:col :let={row} label={dgettext("admin", "Extensions")}>{row.extensions}</:col>
-            <:col :let={row} label={dgettext("admin", "Evidence and limits")}>{row.evidence}</:col>
+      <section :if={@marketplace} id="published-plugins" aria-label={dgettext("admin", "Published plugins")} class="space-y-4">
+        <p :if={@published == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No plugins published in this marketplace.")}</p>
+        <div :if={@published != []} class="overflow-x-auto">
+          <.admin_data_grid id="published-plugins-table" data={@list_page.rows} hover zebra pagination={false}>
+            <:col :let={release} label={dgettext("admin", "Plugin")}><.dm_link navigate={~p"/plugins/#{release.plugin_id}?#{[release_id: release.release_id]}"}>{release.name}</.dm_link></:col>
+            <:col :let={release} label={dgettext("admin", "Version")}>{release.upstream_version || dgettext("admin", "Unversioned")}</:col>
+            <:col :let={release} label={dgettext("admin", "Source")}>{release.source_name}</:col>
           </.admin_data_grid>
-          <.pagination id="client-support-pagination" event="support-page" page={support.page} page_size={support.page_size} total={support.total} />
         </div>
-      </details>
+        <.pagination :if={@list_page.total > Enum.min(page_sizes())} id="published-plugins-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
+      </section>
+      <.marketplace_access :if={@modal == :marketplace_access} slug={@marketplace.slug} />
+
+      <section :if={@live_action == :show} id="plugin-contents" aria-labelledby="plugin-contents-heading" class="min-w-0 space-y-4">
+        <h2 id="plugin-contents-heading" class="text-xl font-semibold">{dgettext("admin", "Contents")}</h2>
+        <%= case @contents do %>
+          <% :no_release -> %>
+            <p class="text-sm text-on-surface-variant">{dgettext("admin", "No package has been imported yet.")}</p>
+          <% :error -> %>
+            <p class="text-sm text-error">{dgettext("errors", "Could not read the plugin package.")}</p>
+          <% {:ok, []} -> %>
+            <p class="text-sm text-on-surface-variant">{dgettext("admin", "No plugin components found.")}</p>
+          <% {:ok, groups} -> %>
+            <section :for={{label, entries} <- groups} class="min-w-0 rounded-lg border border-outline-variant p-4">
+              <h3 class="mb-2 flex items-baseline gap-2 font-semibold">
+                {label} <span class="text-sm font-normal text-on-surface-variant">{length(entries)}</span>
+              </h3>
+              <ul class="grid gap-x-6 gap-y-1 sm:grid-cols-2">
+                <li :for={entry <- entries} class="min-w-0 break-words text-sm">
+                  <details :if={entry.detail}>
+                    <summary class="cursor-pointer py-1 font-medium"><.content_name entry={entry} /></summary>
+                    <code :if={entry[:transport]} class="block break-all whitespace-pre-wrap pb-2 text-xs text-on-surface-variant">{entry.detail}</code>
+                    <p :if={!entry[:transport]} class="pb-2 text-on-surface-variant">{entry.detail}</p>
+                  </details>
+                  <span :if={!entry.detail} class="block py-1 font-medium"><.content_name entry={entry} /></span>
+                </li>
+              </ul>
+            </section>
+        <% end %>
+      </section>
+
+      <section :if={@live_action == :show} id="plugin-metadata" aria-labelledby="plugin-metadata-heading" class="min-w-0 space-y-2">
+        <h2 id="plugin-metadata-heading" class="text-lg font-semibold">{dgettext("admin", "Metadata")}</h2>
+        <dl class="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+          <div :for={{label, value} <- @metadata} class="min-w-0">
+            <dt class="text-on-surface-variant">{label}</dt>
+            <dd class="break-words">{value}</dd>
+          </div>
+        </dl>
+      </section>
 
       <div :if={@live_action == :upstreams} class="space-y-6">
         <section class="space-y-4" aria-labelledby="builtin-marketplaces-heading">
@@ -820,11 +744,11 @@ defmodule Backplane.Admin.PluginsLive do
         </section>
       </div>
 
-      <.dm_modal :if={@modal != nil} id="plugin-modal" size="xl" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
+      <.dm_modal :if={@modal == :source} id="plugin-modal" size="xl" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
         <:title>{source_title(@editing_source)}</:title>
         <:body>
           <p :if={@form_error} id="plugin-form-error" role="alert" class="mb-4 text-sm text-error">{@form_error}</p>
-          <.form :if={@modal == :source} for={@source_form} id="plugin-source-form" phx-submit="save-source" phx-change="change-source" class="space-y-4">
+          <.form for={@source_form} id="plugin-source-form" phx-submit="save-source" phx-change="change-source" class="space-y-4">
             <.dm_input field={@source_form[:name]} label={dgettext("common", "Name")} required autofocus />
             <.dm_input field={@source_form[:url]} label={dgettext("admin", "GitHub repository URL")} required />
             <.outbound_proxy_select field={@source_form[:outbound_proxy_id]} />

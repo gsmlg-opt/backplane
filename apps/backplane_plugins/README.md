@@ -62,15 +62,20 @@ Source snapshots use Git with hooks disabled and never check out source content.
 Regular Git files are supported; symlinks/submodules are rejected. Local repository
 URLs are supported only through the explicit `allow_local: true` test option.
 
-The admin offers four Plugins menus. Plugin tables show 25 rows per page. The Catalog header checkbox selects or clears the current page. The marketplace configuration header checkbox selects or clears eligible plugins across all pages. Both tables retain selections when changing pages.
+The admin offers four Plugins menus. Plugin tables default to 20 rows per page and use the shared admin page size selector. The Catalog header checkbox selects or clears the current page. The marketplace configuration header checkbox selects or clears eligible plugins across all pages. Both tables retain selections when changing pages.
 
-- **Marketplace** (`/plugins/marketplace`) opens first. The instance includes a marketplace named `backplane`. **Configure marketplace** opens its dedicated checkbox table with every local plugin and its current selection. Saving publishes the checked versions, including candidates, through the marketplace endpoints. Global channel assignments and the marketplace's exact release choices are independent.
-- **Catalog** (`/plugins`) lists plugin names alongside their upstream source name or local publisher. Select rows to enable or disable plugins in bulk. Disabling hides them from the global registry and all marketplaces. Enabling restores access through their existing channels and marketplace pins. Open a plugin to inspect its origin, validation and consumer reports, or to publish and roll back a global channel.
+- **Marketplace** (`/plugins/marketplace`) lists the plugins, versions and sources published by the built-in `backplane` marketplace. **Connect a client** shows the shared read-only Git URL and client setup instructions. **Configure marketplace** opens its dedicated checkbox table with every local plugin and its current selection. Saving publishes the checked versions, including candidates, through the marketplace endpoints. Global channel assignments and the marketplace's exact release choices are independent.
+- **Catalog** (`/plugins`) lists plugin names alongside their upstream source name or local publisher. Select rows to enable or disable plugins in bulk. Disabling hides them from the global registry and all marketplaces. Enabling restores access through their existing channels and marketplace pins. The detail page shows package contents and metadata for the stable release, or the latest import if there is no stable release. Opening a plugin from Marketplace shows the release pinned there.
 - **Craft** (`/plugins/craft`) opens a dedicated creation page from **Add**. Check skills by name to pin their current revisions, optionally include hosted MCP endpoints, or import a complete archive. New plugins use the local publisher `local` automatically. **New version** starts with the package and skill pins from the release selected when the form opened. Saving creates a candidate. To upgrade a marketplace, select that candidate on the marketplace edit page and publish the change.
 - **Upstreams** (`/plugins/upstreams`) synchronizes an entire external marketplace or a standalone plugin repository. The built-in OpenAI and Cursor sources can each be configured and synchronized in one action.
 
-Sigma and Synapsis use their respective marketplace URLs in **Settings → Plugins**.
-Each consumer downloads the chosen release and verifies its digest before installing the package.
+The public API serves one read-only Git repository at `/marketplaces/<slug>.git`.
+Codex and standard consumers read `.agents/plugins/marketplace.json`, Cursor reads
+`.cursor-plugin/marketplace.json`, and Claude Code reads `.claude-plugin/marketplace.json`.
+Each index points to packages from the same marketplace pins. The client-specific
+Git URLs redirect to this repository. Sigma and Synapsis use their respective HTTP
+registry URLs in **Settings → Plugins**.
+These two registry clients download the chosen release and verify its digest before installation.
 Codex interprets its own extensions; only the sample skill and stdio MCP behavior
 are verified with Codex 0.163.0. Original metadata and diagnostics remain viewable as JSON.
 Original executable file permissions are retained in artifacts and exports.

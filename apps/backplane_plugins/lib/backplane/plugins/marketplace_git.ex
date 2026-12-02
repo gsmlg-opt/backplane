@@ -6,7 +6,7 @@ defmodule Backplane.Plugins.MarketplaceGit do
   modes, and a fixed commit identity/date let Git negotiate the same object ID
   across HTTP requests and replicas. No package files are checked out.
   """
-  alias Backplane.Plugins.{Codex, Git, Marketplaces}
+  alias Backplane.Plugins.{Codex, Git, Marketplaces, MarketplaceSnapshot}
 
   @max_request_bytes 1_048_576
   @max_snapshot_bytes 134_217_728
@@ -16,11 +16,11 @@ defmodule Backplane.Plugins.MarketplaceGit do
   @service_line "001e# service=git-upload-pack\n0000"
 
   @doc "Serve discovery or upload-pack negotiation for the releases pinned in this marketplace."
-  def serve(_slug, _agent, _releases, :upload, body) when byte_size(body) > @max_request_bytes,
+  def serve(_slug, _releases, :upload, body) when byte_size(body) > @max_request_bytes,
     do: {:error, :request_too_large}
 
-  def serve(slug, agent, releases, action, body)
-      when agent in ["codex", "cursor"] and action in [:advertise, :upload] and is_binary(body) do
+  def serve(slug, releases, action, body)
+      when action in [:advertise, :upload] and is_binary(body) do
     with git when is_binary(git) <- System.find_executable("git"),
          releases = Enum.sort_by(releases, & &1.plugin_id),
          {:ok, files, mapping} <-
@@ -32,16 +32,19 @@ defmodule Backplane.Plugins.MarketplaceGit do
                max_snapshot_files: @max_files
              ],
              &Marketplaces.artifact_by_digest(slug, &1.artifact_digest, &1.release_id)
+           ),
+         {:ok, files, modes} <-
+           MarketplaceSnapshot.native(files, mapping, slug,
+             max_files: @max_files,
+             max_total_bytes: @max_snapshot_bytes
            ) do
-      files = native_files(agent, slug, files, releases)
-
       Git.temporary(fn directory ->
         repo = Path.join(directory, "repo.git")
         stream = Path.join(directory, "snapshot")
         request = Path.join(directory, "request")
 
         with :ok <- File.chmod(directory, 0o700),
-             :ok <- File.write(stream, import_stream(files, mapping)),
+             :ok <- File.write(stream, import_stream(files, modes)),
              :ok <- File.write(request, body),
              {:ok, _} <-
                run(git, [
@@ -65,33 +68,9 @@ defmodule Backplane.Plugins.MarketplaceGit do
     end
   end
 
-  defp native_files("codex", _slug, files, _releases), do: files
-
-  defp native_files("cursor", slug, files, releases) do
-    entries =
-      Enum.map(releases, fn release ->
-        %{"name" => release.manifest["name"], "source" => "plugins/" <> release.plugin_id}
-      end)
-
-    manifest = %{"name" => slug, "owner" => %{"name" => "Backplane"}, "plugins" => entries}
-
-    Map.put(
-      files,
-      ".cursor-plugin/marketplace.json",
-      Formata.JSON.encode!(manifest, pretty: true)
-    )
-  end
-
   # fast-import handles bytes verbatim, including payloads with Git attributes,
   # executable resources, and quoted filenames. Nothing runs smudge/clean filters.
-  defp import_stream(files, mapping) do
-    modes =
-      Map.new(
-        for report <- mapping,
-            {name, mode} <- report.file_modes,
-            do: {report.path <> "/" <> name, mode}
-      )
-
+  defp import_stream(files, modes) do
     changes =
       for {path, bytes} <- Enum.sort_by(files, &elem(&1, 0)) do
         mode =

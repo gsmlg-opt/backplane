@@ -19,9 +19,10 @@ defmodule Backplane.Api.MarketplaceTest do
     release
   end
 
-  test "the built-in backplane marketplace serves all four agents before any configuration", %{
-    conn: conn
-  } do
+  test "the built-in marketplace serves the shared Git repository and registries before configuration",
+       %{
+         conn: conn
+       } do
     market = Marketplaces.backplane!()
     assert market.release_ids == []
     assert {:error, :built_in} = Marketplaces.delete(market)
@@ -33,11 +34,15 @@ defmodule Backplane.Api.MarketplaceTest do
                %{"data" => [], "next_cursor" => nil}
     end
 
-    for agent <- ~w(codex cursor) do
-      assert <<"001e# service=git-upload-pack\n0000", _::binary>> =
-               conn
-               |> get("/marketplaces/backplane/#{agent}.git/info/refs?service=git-upload-pack")
-               |> response(200)
+    assert <<"001e# service=git-upload-pack\n0000", _::binary>> =
+             conn
+             |> get("/marketplaces/backplane.git/info/refs?service=git-upload-pack")
+             |> response(200)
+
+    for path <- ["backplane", "missing.git", "backplane.git.git"] do
+      assert conn
+             |> get("/marketplaces/#{path}/info/refs?service=git-upload-pack")
+             |> response(404)
     end
   end
 
@@ -237,32 +242,49 @@ defmodule Backplane.Api.MarketplaceTest do
     reader = put_req_header(conn, "authorization", "Bearer " <> token)
     other = put_req_header(conn, "authorization", "Bearer " <> other)
 
-    for agent <- ["codex.git", "cursor.git"] do
-      base = "/marketplaces/team/" <> agent
-      refs = base <> "/info/refs?service=git-upload-pack"
-      assert conn |> get(refs) |> response(401)
-      assert other |> get(refs) |> response(403)
+    base = "/marketplaces/team.git"
+    refs = base <> "/info/refs?service=git-upload-pack"
+    assert conn |> get(refs) |> response(401)
+    assert other |> get(refs) |> response(403)
 
-      adv =
-        reader
-        |> put_req_header("accept", "application/x-git-upload-pack-advertisement")
-        |> get(refs)
+    adv =
+      reader
+      |> put_req_header("accept", "application/x-git-upload-pack-advertisement")
+      |> get(refs)
 
-      assert get_resp_header(adv, "content-type") == [
-               "application/x-git-upload-pack-advertisement"
-             ]
+    assert get_resp_header(adv, "content-type") == [
+             "application/x-git-upload-pack-advertisement"
+           ]
 
-      assert <<"001e# service=git-upload-pack\n0000", _::binary>> = response(adv, 200)
-      [_, head] = Regex.run(~r/([0-9a-f]{40}) HEAD/, adv.resp_body)
-      request = "0032want " <> head <> "\n00000009done\n"
+    assert <<"001e# service=git-upload-pack\n0000", _::binary>> = response(adv, 200)
+    [_, head] = Regex.run(~r/([0-9a-f]{40}) HEAD/, adv.resp_body)
+    request = "0032want " <> head <> "\n00000009done\n"
 
-      assert <<"0008NAK\nPACK", _::binary>> =
-               reader
-               |> put_req_header("content-type", "application/x-git-upload-pack-request")
-               |> post(base <> "/git-upload-pack", request)
-               |> response(200)
+    for {client, status} <- [{conn, 401}, {other, 403}] do
+      assert client
+             |> put_req_header("content-type", "application/x-git-upload-pack-request")
+             |> post(base <> "/git-upload-pack", request)
+             |> response(status)
+    end
 
-      assert reader |> get(base <> "/info/refs?service=git-receive-pack") |> response(404)
+    assert <<"0008NAK\nPACK", _::binary>> =
+             reader
+             |> put_req_header("content-type", "application/x-git-upload-pack-request")
+             |> post(base <> "/git-upload-pack", request)
+             |> response(200)
+
+    assert reader |> get(base <> "/info/refs?service=git-receive-pack") |> response(404)
+
+    for client <- ~w(codex cursor) do
+      legacy = "/marketplaces/team/#{client}.git"
+      legacy_refs = legacy <> "/info/refs?service=git-upload-pack"
+      assert conn |> get(legacy_refs) |> response(401)
+      assert reader |> get(legacy_refs) |> redirected_to(308) == refs
+
+      assert reader
+             |> put_req_header("content-type", "application/x-git-upload-pack-request")
+             |> post(legacy <> "/git-upload-pack", request)
+             |> redirected_to(308) == base <> "/git-upload-pack"
     end
 
     for path <- [
