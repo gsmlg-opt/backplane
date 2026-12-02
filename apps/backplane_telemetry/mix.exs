@@ -1,7 +1,7 @@
 defmodule BackplaneTelemetry.MixProject do
   use Mix.Project
 
-  @version "1.10.121"
+  @version "1.10.122"
 
   def project do
     [
