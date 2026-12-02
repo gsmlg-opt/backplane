@@ -86,6 +86,52 @@ defmodule Backplane.HostAgent.Diagnostics.CollectorsTest do
     assert Service.parse(%{"manager" => "systemd", "name" => "--other.service"}) == nil
   end
 
+  test "corroborates logs of an absent pinned process without assigning replacement logs to it",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "process.log")
+    File.write!(path, "")
+
+    [target] =
+      Runner.targets([%{"id" => "api", "source_id" => "host", "pid" => 34, "log_path" => path}])
+
+    {_, previous} = Observation.sample(target, %{}, linux_process(91, "S"))
+    File.write!(path, ~s({"level":"error"}\n), [:append])
+    {records, stopped} = Observation.sample(target, previous, linux_process(nil, "S"))
+    exit = Enum.find(records, &(&1.fields["event_type"] == "process_exit"))
+    log = Enum.find(records, &(&1.fields["event_type"] == "log_error"))
+    assert log.fields["correlation"] == exit.fields["correlation"]
+
+    File.write!(path, ~s({"level":"error"}\n), [:append])
+    {replacement, _} = Observation.sample(target, stopped, linux_process(92, "S"))
+    new_log = Enum.find(replacement, &(&1.fields["event_type"] == "log_error"))
+    refute Map.has_key?(new_log.fields, "correlation")
+  end
+
+  test "service evidence of a successful exit suppresses both process and service crash observations" do
+    service = %{"manager" => "systemd", "name" => "worker.service"}
+    [target] = Runner.targets([%{"id" => "worker", "source_id" => "host", "service" => service}])
+    {_, before} = Observation.sample(target, %{}, systemd_env("active", 34, 0, "success", 91))
+    stopped = systemd_env("inactive", 0, 0, "success", nil)
+    command = stopped.command
+
+    env = %{
+      stopped
+      | command: fn program, args ->
+          {:ok, bytes} = command.(program, args)
+          {:ok, String.replace(bytes, "ExecMainStatus=9", "ExecMainStatus=0")}
+        end
+    }
+
+    {records, _snapshot} = Observation.sample(target, before, env)
+    exits = Enum.filter(records, &(&1.fields["event_type"] == "process_exit"))
+    assert length(exits) == 2
+
+    assert Enum.all?(exits, fn record ->
+             record.fields["result"]["reason_code"] == "normal" or
+               record.fields["evidence"]["exception"]["code"] == "normal"
+           end)
+  end
+
   test "Darwin uses only the registered launchd job and treats failed disk probes as unknown" do
     service = %{"manager" => "launchd", "name" => "test.worker"}
 

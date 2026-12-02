@@ -206,7 +206,7 @@ defmodule Backplane.Diagnostics.Issues do
             enqueue_change(issue_id, event.id, "evidence_added", event.received_at)
 
           true ->
-            :ok
+            enqueue_change(issue_id, event.id, "repeat", event.received_at)
         end
 
         issue_id
@@ -229,9 +229,8 @@ defmodule Backplane.Diagnostics.Issues do
     if issue_id = issue_for_occurrence(occurrence_id) do
       lock_issue(issue_id)
 
-      if remember_evidence(issue_id, event) do
-        enqueue_change(issue_id, event.id, "evidence_added", event.received_at)
-      end
+      kind = if remember_evidence(issue_id, event), do: "evidence_added", else: "repeat"
+      enqueue_change(issue_id, event.id, kind, event.received_at)
     end
   end
 
@@ -444,7 +443,17 @@ defmodule Backplane.Diagnostics.Issues do
     frames = stack_frames(exception)
     origin = get_in(event.body, ["quality", "origin"])
 
-    parts = [event.git_sha, event.release, exception["type"], frames, origin]
+    parts = [
+      event.git_sha,
+      event.release,
+      event.event_type,
+      exception["type"],
+      exception["code"],
+      get_in(event.body, ["result", "reason_code"]),
+      frames,
+      origin
+    ]
+
     {:ok, bytes} = Canonical.encode(parts)
     digest = Canonical.digest(bytes)
 

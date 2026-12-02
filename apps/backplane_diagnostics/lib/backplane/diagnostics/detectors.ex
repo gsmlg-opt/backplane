@@ -41,6 +41,7 @@ defmodule Backplane.Diagnostics.Detectors do
           handoff(facts, policy),
           regression(facts, policy),
           stall(facts, policy),
+          process_exit(facts),
           exception(facts)
         ],
         &is_nil/1
@@ -79,6 +80,26 @@ defmodule Backplane.Diagnostics.Detectors do
   end
 
   defp exception(_facts), do: nil
+
+  defp process_exit(%{event: %Event{event_type: "process_exit"} = event}) do
+    if get_in(event.body, ["quality", "origin"]) == "host" and
+         result(event)["certainty"] == "observed" and nonempty?(process_id(event)) and
+         result(event)["outcome"] in [nil, "failure", "unknown_outcome"] and
+         not expected?(event) do
+      category =
+        if event.error_class == "environment_failure" and code(event) in ~w(oom_kill oom_killed),
+          do: "environment_failure",
+          else: "unknown"
+
+      finding(event, "process_exit", "observed", category, "high", %{
+        "process_instance" => process_id(event),
+        "exit_observation" => code(event),
+        "cause" => if(category == "environment_failure", do: "oom", else: "unknown")
+      })
+    end
+  end
+
+  defp process_exit(_facts), do: nil
 
   defp contract(%{event: %Event{event_type: "contract_check"} = event} = facts) do
     contract = get_in(event.body, ["evidence", "contract"]) || %{}

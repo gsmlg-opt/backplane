@@ -38,6 +38,14 @@ defmodule Backplane.Diagnostics.Occurrences do
   def observe(%Event{} = event, run, finding) do
     identity = identity(event)
 
+    occurrence =
+      lock_occurrence(event.source_id, identity) || terminal_occurrence(event) ||
+        create_occurrence(event, run, finding, identity)
+
+    attach(occurrence, event, run)
+  end
+
+  defp create_occurrence(event, run, finding, identity) do
     Repo.insert_all(
       Occurrence,
       [
@@ -57,19 +65,45 @@ defmodule Backplane.Diagnostics.Occurrences do
       log: false
     )
 
-    occurrence = lock_occurrence(event.source_id, identity)
-    attach(occurrence, event, run)
+    lock_occurrence(event.source_id, identity)
   end
 
   @doc false
   def corroborate(%Event{} = event, run) do
     if explicit_identity(event.body) do
-      case lock_occurrence(event.source_id, identity(event)) do
+      case lock_occurrence(event.source_id, identity(event)) || terminal_occurrence(event) do
         nil -> nil
         occurrence -> attach(occurrence, event, run)
       end
     end
   end
+
+  defp terminal_occurrence(%Event{event_type: type, body: body} = event)
+       when type in ~w(process_exit log_error crash_artifact) do
+    process = get_in(body, ["correlation", "process_instance"])
+
+    if get_in(body, ["quality", "origin"]) == "host" and is_binary(process) do
+      Occurrence
+      |> join(:inner, [occurrence], evidence in Evidence,
+        on: evidence.occurrence_id == occurrence.id
+      )
+      |> join(:inner, [_, evidence], observed in Event, on: observed.id == evidence.event_key)
+      |> where(
+        [occurrence, _, observed],
+        occurrence.source_id == ^event.source_id and observed.source_id == ^event.source_id and
+          observed.event_type == "process_exit" and
+          fragment("?->'quality'->>'origin'", observed.body) == "host" and
+          fragment("?->'correlation'->>'process_instance'", observed.body) == ^process
+      )
+      |> order_by([occurrence], asc: occurrence.id)
+      |> limit(1)
+      |> lock("FOR UPDATE")
+      |> select([occurrence], occurrence)
+      |> Repo.one()
+    end
+  end
+
+  defp terminal_occurrence(_event), do: nil
 
   defp lock_occurrence(source_id, identity) do
     Occurrence
@@ -118,6 +152,11 @@ defmodule Backplane.Diagnostics.Occurrences do
     cond do
       is_binary(correlation["occurrence_hint"]) ->
         ["hint", correlation["occurrence_hint"]]
+
+      body["event_type"] in ~w(process_exit log_error crash_artifact) and
+        get_in(body, ["quality", "origin"]) == "host" and
+          is_binary(correlation["process_instance"]) ->
+        ["process_exit", correlation["process_instance"]]
 
       is_binary(subject["run_id"]) and is_binary(subject["attempt_id"]) and
           is_binary(subject["tool_invocation_id"]) ->

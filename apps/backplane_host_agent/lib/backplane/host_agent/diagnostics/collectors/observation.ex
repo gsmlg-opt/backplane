@@ -9,8 +9,9 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Observation do
   def sample(target, previous, env) do
     service = if target.service, do: Service.sample(target.service, env)
     old_process = previous["process"]
-    process = current_process(target, service, old_process, env)
-    {process, process_events, process_snapshot} = process_state(target, process, old_process, env)
+    probe = current_process(target, service, old_process, env)
+    {process, process_events, process_snapshot} = process_state(target, probe, old_process, env)
+    process_events = classify_service_exit(process_events, service)
 
     {service_events, service_snapshot} =
       service_state(service, previous["service"], process, old_process)
@@ -22,7 +23,8 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Observation do
 
     baseline = resource_event(target, process, service, log_status, artifact_status, env)
 
-    records = process_events ++ service_events ++ log_events ++ artifact_events ++ [baseline]
+    corroboration = correlate_process(log_events ++ artifact_events, process_snapshot, probe)
+    records = process_events ++ service_events ++ corroboration ++ [baseline]
 
     snapshot = %{
       "process" => process_snapshot,
@@ -120,6 +122,38 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Observation do
 
   defp maybe_process_exit(_target, _, _), do: []
 
+  defp classify_service_exit(records, %{status: status, exit_status: 0, exit_reason: nil})
+       when status in @down_states do
+    normal_exit(records)
+  end
+
+  defp classify_service_exit(records, %{status: status, exit_reason: "normal"})
+       when status in @down_states do
+    normal_exit(records)
+  end
+
+  defp classify_service_exit(records, _service), do: records
+
+  defp normal_exit(records) do
+    Enum.map(records, fn record ->
+      put_in(record, [:fields, "result", "reason_code"], "normal")
+    end)
+  end
+
+  defp correlate_process(records, %{"instance" => process, "status" => "exited"}, %{
+         status: status
+       })
+       when status in [:absent, :exited] do
+    Enum.map(records, fn record ->
+      put_in(record, [:fields, "correlation"], %{
+        "process_instance" => process,
+        "occurrence_hint" => Probes.fingerprint({:terminal_identity, process})
+      })
+    end)
+  end
+
+  defp correlate_process(records, _snapshot, _probe), do: records
+
   defp service_state(nil, _previous, _process, _old), do: {[], nil}
   defp service_state(%{status: "unavailable"}, previous, _process, _old), do: {[], previous}
 
@@ -155,7 +189,8 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Observation do
                 host_observation(
                   "process_exit",
                   "host_service",
-                  service.exit_reason || "service_stopped",
+                  service.exit_reason ||
+                    if(service.exit_status == 0, do: "normal", else: "service_stopped"),
                   instance
                 )
                 |> put_in(

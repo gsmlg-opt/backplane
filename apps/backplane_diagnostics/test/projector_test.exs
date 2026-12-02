@@ -4,6 +4,7 @@ defmodule Backplane.Diagnostics.ProjectorTest do
   import Ecto.Query
 
   alias Backplane.Diagnostics.{
+    Analyses,
     Events,
     Findings,
     Issues,
@@ -11,6 +12,8 @@ defmodule Backplane.Diagnostics.ProjectorTest do
     Outbox,
     Projector,
     Queries,
+    Reports,
+    ReportScheduler,
     Resolutions,
     Runs,
     Sources
@@ -56,6 +59,133 @@ defmodule Backplane.Diagnostics.ProjectorTest do
     assert Issues.counts(issue.id) == %{events: 4, occurrences: 2, runs: 1}
     assert pending_count(ctx.source) == 0
     assert %Issues.Change{kind: "opened"} = Repo.get!(Issues.Change, issue.id)
+  end
+
+  test "an independently observed Host exit creates a report and budgeted analysis without an application exception" do
+    model_key = "diagnostics.analysis.model"
+    original_model = :ets.lookup(:backplane_settings, model_key)
+
+    on_exit(fn ->
+      case original_model do
+        [] -> :ets.delete(:backplane_settings, model_key)
+        [row] -> :ets.insert(:backplane_settings, row)
+      end
+    end)
+
+    :ets.insert(:backplane_settings, {model_key, "exit-fixture"})
+    ctx = register_source()
+    exit = received(ctx, 1, host_exit("process-1"))
+    assert {:ok, :processed} = Projector.project(exit.id)
+    issue = lookup_issue(ctx.source)
+    assert %Issues.Issue{category: "unknown", severity: "high", occurrence_count: 1} = issue
+
+    assert [%Findings.Finding{rule: "process_exit", details: %{"cause" => "unknown"}}] =
+             Findings.for_event(exit.id)
+
+    assert exit.body["quality"]["stack"] == "unavailable"
+    assert {:ok, :refreshed} = ReportScheduler.drain_once()
+
+    assert %Reports.Report{body: %{"occurrences" => 1, "category" => "unknown"}} =
+             Reports.get(issue.id)
+
+    assert %Analyses.Job{status: "queued"} = Analyses.latest(issue.id)
+
+    parent = self()
+    supervisor = start_supervised!(Task.Supervisor)
+
+    model = fn _bundle, "exit-fixture", _policy ->
+      send(parent, :exit_analysis_requested)
+      {:error, :not_dispatched}
+    end
+
+    assert {:ok, %Analyses.Job{status: "retrying"}} =
+             Analyses.run_once(
+               model_client: model,
+               task_supervisor: supervisor
+             )
+
+    assert_receive :exit_analysis_requested
+    assert %Analyses.Budget{calls: 1} = Repo.one!(Analyses.Budget)
+
+    for {type, sequence} <- Enum.with_index(~w(process_exit log_error crash_artifact), 2) do
+      observation = host_exit("process-1") |> Map.put("event_type", type)
+      event = received(ctx, sequence, observation)
+      assert {:ok, :processed} = Projector.project(event.id)
+    end
+
+    assert Issues.get(issue.id).occurrence_count == 1
+    assert Issues.counts(issue.id) == %{events: 4, occurrences: 1, runs: 0}
+    assert {:ok, :refreshed} = ReportScheduler.drain_once()
+
+    assert %Reports.Report{body: %{"events" => 4, "occurrences" => 1}} =
+             Reports.get(issue.id)
+  end
+
+  test "Host normal exits, cancellation and disconnected observations do not create a crash issue" do
+    ctx = register_source()
+    normal = put_in(host_exit("normal-process"), ["result", "reason_code"], "normal")
+    cancelled = put_in(host_exit("cancelled-process"), ["result", "outcome"], "cancelled")
+    heartbeat = Map.put(host_exit("unreachable-process"), "event_type", "collector_health")
+    missing_identity = Map.delete(host_exit("missing-process"), "correlation")
+    uncertain = put_in(host_exit("uncertain-process"), ["result", "certainty"], "unknown")
+    log = Map.put(host_exit("log-process"), "event_type", "log_error")
+    artifact = Map.put(host_exit("artifact-process"), "event_type", "crash_artifact")
+
+    for {attrs, sequence} <-
+          Enum.with_index(
+            [normal, cancelled, heartbeat, missing_identity, uncertain, log, artifact],
+            1
+          ) do
+      event = received(ctx, sequence, attrs)
+      assert {:ok, :processed} = Projector.project(event.id)
+      assert Findings.for_event(event.id) == []
+    end
+
+    refute lookup_issue(ctx.source)
+  end
+
+  defp host_exit(process) do
+    %{
+      "event_type" => "process_exit",
+      "correlation" => %{
+        "process_instance" => process,
+        "occurrence_hint" => "terminal-" <> process
+      },
+      "result" => %{
+        "certainty" => "observed",
+        "outcome" => "unknown_outcome",
+        "error_class" => "unknown"
+      },
+      "evidence" => %{"exception" => %{"code" => "process_disappeared"}},
+      "quality" => %{
+        "origin" => "host",
+        "stack" => "unavailable",
+        "redaction_policy_version" => 1
+      }
+    }
+  end
+
+  test "Host process identity joins terminal evidence across adapters with different hints" do
+    ctx = register_source()
+
+    observation =
+      host_exit("process-without-hint")
+      |> update_in(["correlation"], &Map.delete(&1, "occurrence_hint"))
+
+    observations = [
+      host_exit("process-without-hint"),
+      observation,
+      put_in(observation, ["correlation", "occurrence_hint"], "another-adapter"),
+      Map.put(observation, "event_type", "log_error")
+    ]
+
+    for {attrs, sequence} <- Enum.with_index(observations, 1) do
+      event = received(ctx, sequence, attrs)
+      assert {:ok, :processed} = Projector.project(event.id)
+    end
+
+    issue = lookup_issue(ctx.source)
+    assert Issues.counts(issue.id) == %{events: 4, occurrences: 1, runs: 0}
   end
 
   test "keeps an unsuccessful retry and expected control flow in the source's successful run" do

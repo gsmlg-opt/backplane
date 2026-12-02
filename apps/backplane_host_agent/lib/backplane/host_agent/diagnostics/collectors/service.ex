@@ -95,7 +95,7 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Service do
         restarts: Probes.unsigned(fields["NRestarts"]),
         exit_status: systemd_exit_status(fields),
         invocation: checked_token(fields["InvocationID"], 32),
-        exit_reason: if(fields["Result"] == "oom-kill", do: "oom_kill")
+        exit_reason: systemd_exit_reason(fields["Result"])
       }
     else
       _ -> unavailable("systemd", "service_unavailable")
@@ -107,6 +107,10 @@ defmodule Backplane.HostAgent.Diagnostics.Collectors.Service do
        do: Probes.unsigned(status)
 
   defp systemd_exit_status(_), do: nil
+
+  defp systemd_exit_reason("oom-kill"), do: "oom_kill"
+  defp systemd_exit_reason("success"), do: "normal"
+  defp systemd_exit_reason(_), do: nil
 
   defp parse_launchd(bytes, name) do
     reported = launchd_field(bytes, ~r/^\s*"Label"\s*=\s*"([a-zA-Z0-9_.-]+)";?\s*$/m)
