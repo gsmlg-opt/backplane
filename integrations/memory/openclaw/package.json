@@ -1,6 +1,6 @@
 {
   "name": "backplane-memory",
-  "version": "1.10.118",
+  "version": "1.10.119",
   "type": "module",
   "openclaw": {
     "extensions": [
