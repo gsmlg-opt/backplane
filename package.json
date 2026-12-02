@@ -1,9 +1,9 @@
 {
+  "dependencies": {
+    "ws": "8.23.1"
+  },
   "private": true,
   "workspaces": [
     "apps/*"
-  ],
-  "dependencies": {
-    "ws": "8.23.0"
-  }
+  ]
 }
