@@ -189,6 +189,19 @@ defmodule Backplane.AgentRuntime.CodexQuickbeamRunnerTest do
     close_runner(port)
   end
 
+  test "exhausting the runner timer budget stays a host failure", %{runner: runner} do
+    registry = start_supervised!(ResourceRegistry)
+
+    assert {:error, %{class: :budget_exceeded}} =
+             CodeMode.execute(
+               registry,
+               "timer-budget",
+               "for (let i = 0; i <= 1024; i++) setTimeout(() => {}, 60000);",
+               code_mode_runner: runner,
+               dispatcher: fn _, _ -> flunk("unexpected nested tool") end
+             )
+  end
+
   test "out-of-order callbacks cannot move completion ahead of output, store or tool submission" do
     port = Port.open({:spawn_executable, System.find_executable("cat")}, [:binary, :exit_status])
     on_exit(fn -> if Port.info(port), do: Port.close(port) end)

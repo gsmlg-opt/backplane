@@ -153,7 +153,7 @@ defmodule Backplane.AgentRuntime.Codex.CodeMode.Runner do
       timer = Process.send_after(self(), {:timer, id, generation}, delay)
       {:reply, true, put_timer(state, id, {generation, timer, nil})}
     else
-      {:reply, {:error, "Code Mode timer limit exceeded"}, state}
+      stop_protocol(state, "budget_exceeded", "Code Mode timer limit exceeded")
     end
   end
 

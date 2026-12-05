@@ -431,6 +431,24 @@ defmodule Backplane.AgentRuntime.HeadlessTest do
     assert {:error, %Error{class: :timeout}} = Headless.await(owner, timeout: 2_000)
   end
 
+  test "a JavaScript exception after a yield settles the tool and fails the headless run" do
+    run = "headless-throw-after-yield"
+    {opts, store} = options(run)
+    {:ok, owner} = Headless.start_link(opts)
+
+    assert {:ok, _} =
+             Headless.execute(owner, "text('before'); yield 1; throw new Error('cell failed');")
+
+    assert {:error, %Error{class: :execution_failure, message: "cell failed"} = error} =
+             Headless.await(owner, timeout: 5_000)
+
+    assert {:ok, %{run: record}} = EphemeralStore.load(store, run)
+    assert record.state == :failed
+
+    assert [%{is_error: true, error: ^error, output: [%{"text" => "before"}]}] =
+             Map.values(record.tool_results)
+  end
+
   test "module-only source receives the same explicit JSON input" do
     {opts, _} = options("headless-module-input")
     {:ok, owner} = Headless.start_link(opts)

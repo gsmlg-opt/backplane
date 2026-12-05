@@ -88,6 +88,41 @@ defmodule Backplane.AgentRuntime.CodexCodeModeOSCleanupTest do
     assert DynamicSupervisor.which_children(workers) == []
   end
 
+  @tag :tmp_dir
+  test "malformed errors and unconfirmed execution failures stay host errors", %{tmp_dir: dir} do
+    registry = start_supervised!(ResourceRegistry)
+    launcher = Path.join(dir, "error-runner")
+    protocol = CodeMode.Runner.protocol_version()
+
+    File.write!(launcher, """
+    #!/bin/sh
+    echo '{"type":"ready","protocol":#{protocol},"engine":"test"}'
+    IFS= read -r command || exit 0
+    cat "$0.frame"
+    IFS= read -r command
+    """)
+
+    File.chmod!(launcher, 0o755)
+
+    for {frame, expected} <- [
+          {%{error: %{class: "execution_failure", message: "worker failure"}},
+           :execution_failure},
+          {%{source: "javascript", error: nil}, :malformed_result},
+          {%{source: "javascript", error: %{class: "execution_failure", message: nil}},
+           :malformed_result},
+          {%{source: "javascript", error: %{class: "unknown_class", message: "bad class"}},
+           :malformed_result}
+        ] do
+      File.write!(launcher <> ".frame", JSON.encode!(Map.put(frame, :type, "error")) <> "\n")
+
+      assert {:error, %Error{class: ^expected}} =
+               CodeMode.execute(registry, "runner-error", "return 1;",
+                 code_mode_runner: launcher,
+                 dispatcher: fn _, _ -> flunk("unexpected nested tool") end
+               )
+    end
+  end
+
   defp await_worker(supervisor, deadline) do
     case DynamicSupervisor.which_children(supervisor) do
       [{_, pid, _, _}] ->

@@ -1146,8 +1146,18 @@ defmodule Backplane.AgentRuntime.Codex.CodeMode do
         {:ok, %{"type" => "complete"} = message} ->
           deliver_value(state, :completed, message["value"])
 
+        {:ok,
+         %{
+           "type" => "error",
+           "source" => "javascript",
+           "error" => %{"class" => "execution_failure", "message" => message}
+         }}
+        when is_binary(message) ->
+          error = Error.new(:execution_failure, message)
+          finish(state, {:ok, %{status: :completed, is_error: true, error: error}})
+
         {:ok, %{"type" => "error", "error" => error}} ->
-          settle_cell_error(state, decode_error(error))
+          fail(state, decode_error(error))
 
         _ ->
           fail(state, Error.new(:malformed_result, "invalid code mode worker response"))
@@ -1694,27 +1704,11 @@ defmodule Backplane.AgentRuntime.Codex.CodeMode do
       end
     end
 
-    # A confirmed JavaScript exception is a known outcome. Settling it lets a
-    # non-read-only exec continue so the model can correct the program.
-    # Protocol, budget, and other classes stay host errors. finish/2 still
-    # reports unknown_outcome when nested tools or OS cleanup are unconfirmed.
-    defp settle_cell_error(state, %Error{class: :execution_failure} = error),
-      do: finish(state, {:ok, %{is_error: true, error: error}})
+    @error_classes ~w(validation forbidden approval_required not_found timeout cancelled transient_transport resource_conflict execution_failure malformed_result budget_exceeded unsupported_capability unknown_outcome overloaded)
+    defp decode_error(%{"class" => class, "message" => message})
+         when class in @error_classes and is_binary(message),
+         do: Error.new(String.to_existing_atom(class), message)
 
-    defp settle_cell_error(state, %Error{} = error), do: finish(state, {:error, error})
-
-    defp decode_error(%{"class" => class, "message" => message}) when is_binary(class) do
-      allowed =
-        ~w(validation forbidden approval_required not_found timeout cancelled transient_transport resource_conflict execution_failure malformed_result budget_exceeded unsupported_capability unknown_outcome overloaded)a
-
-      normalized =
-        if class in Enum.map(allowed, &Atom.to_string/1),
-          do: String.to_existing_atom(class),
-          else: :execution_failure
-
-      Error.new(normalized, message)
-    end
-
-    defp decode_error(_), do: Error.new(:execution_failure, "JavaScript execution failed")
+    defp decode_error(_), do: Error.new(:malformed_result, "invalid code mode error frame")
   end
 end

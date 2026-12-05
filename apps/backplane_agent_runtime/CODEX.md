@@ -393,7 +393,8 @@ the program. Worker exit, malformed protocol, budget failure, timeout, and
 unconfirmed OS cleanup stay host errors. An exception that arrives while a nested
 tool is still unsettled remains `unknown_outcome`. `typeof tools.<name>` stays
 `"undefined"` when that name is not admitted, including after a tool leaves the
-code-mode catalog.
+code-mode catalog. Rebuild the packaged runner when upgrading: older runners do
+not identify the source of an execution failure, so their errors remain host errors.
 
 JavaScript may issue several nested calls with `Promise.all` or `Promise.allSettled`.
 The worker submits native calls in JavaScript order through the existing

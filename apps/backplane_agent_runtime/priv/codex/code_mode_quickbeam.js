@@ -91,7 +91,9 @@
   };
   const reportError = error => error && error.codexExit
     ? terminal({type:'complete'})
-    : terminal({type:'error', error:{class:'execution_failure', message:String(error && error.message || error)}});
+    : terminal({type:'error', source:'javascript', error:{class:'execution_failure', message:String(error && error.message || error)}});
+  const reportBridgeError = error =>
+    terminal({type:'error', error:{class:'malformed_result', message:String(error && error.message || error)}});
   const controlPump = async () => {
     // Keep exactly one control request alive, including while the generator is
     // yielded or a module awaits a tool. The next poll acknowledges application.
@@ -108,7 +110,7 @@
   const startControl = () => {
     if (controlStarted) return;
     controlStarted = true;
-    controlPump().catch(error => { background(reportError(error)); });
+    controlPump().catch(error => { background(reportBridgeError(error)); });
   };
   const advance = async value => {
     if (advancing) throw new Error('cell is already advancing');
@@ -116,7 +118,7 @@
     phase = 'running';
     try {
       const result = await iterator.next(value);
-      if (bridgeError) throw bridgeError;
+      if (bridgeError) return await reportBridgeError(bridgeError);
       if (result.done) return await terminal({type:'complete', value:result.value});
       phase = 'yielded';
       await publish({type:'yield', value:result.value});
@@ -193,9 +195,9 @@
       Promise.resolve(hostCall('host.timer', id)).then(fired => {
         timers.delete(id);
         if (timer.canceled || phase === 'done') return;
-        if (typeof fired !== 'boolean') throw new Error('invalid timer result');
+        if (typeof fired !== 'boolean') return reportBridgeError('invalid timer result');
         if (fired) callback(...args);
-      }).catch(error => { background(reportError(error)); });
+      }, reportBridgeError).catch(error => { background(reportError(error)); });
       return id;
     },
     clearTimeout: clearTimer,

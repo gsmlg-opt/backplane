@@ -351,20 +351,23 @@ defmodule Backplane.AgentRuntime.CodexSourceConformanceTest do
       receive do: (:never -> {:ok, "late"})
     end
 
-    task =
-      Task.async(fn ->
-        CodeMode.execute(
-          registry,
-          "unawaited",
-          "codex.tool('write', {}); await new Promise(r => setTimeout(r, 80));",
-          Keyword.put(opts, :dispatcher, block)
-        )
-      end)
+    for {owner, terminal} <- [
+          {"unawaited", "return;"},
+          {"unawaited-exception", "throw new Error('source exception');"}
+        ] do
+      code = "codex.tool('write', {}); await new Promise(r => setTimeout(r, 80)); " <> terminal
 
-    assert_receive {:inflight_callback, callback}, 5_000
-    monitor = Process.monitor(callback)
-    assert {:error, %Error{class: :unknown_outcome}} = Task.await(task, 5_000)
-    assert_receive {:DOWN, ^monitor, :process, ^callback, _}, 5_000
+      task =
+        Task.async(fn ->
+          CodeMode.execute(registry, owner, code, Keyword.put(opts, :dispatcher, block))
+        end)
+
+      assert_receive {:inflight_callback, callback}, 5_000
+      monitor = Process.monitor(callback)
+      assert {:error, %Error{class: :unknown_outcome}} = Task.await(task, 5_000)
+      assert_receive {:DOWN, ^monitor, :process, ^callback, _}, 5_000
+    end
+
     crash = fn _, _ -> exit(:effect_outcome_unknown) end
 
     assert {:error, %Error{class: :unknown_outcome}} =
@@ -461,15 +464,15 @@ defmodule Backplane.AgentRuntime.CodexSourceConformanceTest do
     run = "source-js-error"
     {_conversation, provider, _profile} = start_conversation(registry, run, 1)
 
-    send(
-      provider,
-      {:events, [call("bad-exec", "exec", "throw new Error('source exception');"), done()]}
-    )
+    code = "text('before the exception'); throw new Error('source exception');"
+    send(provider, {:events, [call("bad-exec", "exec", code), done()]})
 
     assert_receive {:source_provider, %{messages: messages}, next}, 5_000
 
     assert %{
+             status: :completed,
              is_error: true,
+             output: [%{"type" => "text", "text" => "before the exception"}],
              error: %Error{class: :execution_failure, message: "source exception"}
            } = List.last(messages).result
 
