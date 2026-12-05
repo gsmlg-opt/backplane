@@ -387,6 +387,13 @@ supplies the current dispatcher, authority, and catalog. Attached notifications
 emit a `custom_tool_call_output` event immediately; detached notifications are
 retained for the next wait. No callback from an expired invocation can grant
 access. Unsettled or crashed nested callbacks remain `unknown_outcome`.
+A confirmed JavaScript exception, including a call to a missing `tools.*` name,
+settles as `is_error: true` with class `execution_failure`. The model can correct
+the program. Worker exit, malformed protocol, budget failure, timeout, and
+unconfirmed OS cleanup stay host errors. An exception that arrives while a nested
+tool is still unsettled remains `unknown_outcome`. `typeof tools.<name>` stays
+`"undefined"` when that name is not admitted, including after a tool leaves the
+code-mode catalog.
 
 JavaScript may issue several nested calls with `Promise.all` or `Promise.allSettled`.
 The worker submits native calls in JavaScript order through the existing

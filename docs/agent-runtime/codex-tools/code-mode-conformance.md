@@ -55,7 +55,9 @@ tests. In addition to the reference programs, the assertions cover:
 - Stored data is isolated by owner and incarnation. Released handles, mismatched
   incarnations and closed owners cannot write late state.
 - Unawaited in-flight callbacks and crashed dispatchers retain `unknown_outcome`;
-  callback processes shut down. Ordinary JavaScript exceptions remain distinct.
+  callback processes shut down. A confirmed JavaScript exception settles as
+  `is_error: true` with class `execution_failure` and the conversation continues.
+  Worker exit and malformed protocol frames stay host errors.
 - Detached notifications obey the hard retained-output bound. File reads,
   ambient engine access and network fetches do not succeed.
 

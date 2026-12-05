@@ -1147,7 +1147,7 @@ defmodule Backplane.AgentRuntime.Codex.CodeMode do
           deliver_value(state, :completed, message["value"])
 
         {:ok, %{"type" => "error", "error" => error}} ->
-          finish(state, {:error, decode_error(error)})
+          settle_cell_error(state, decode_error(error))
 
         _ ->
           fail(state, Error.new(:malformed_result, "invalid code mode worker response"))
@@ -1693,6 +1693,15 @@ defmodule Backplane.AgentRuntime.Codex.CodeMode do
           )
       end
     end
+
+    # A confirmed JavaScript exception is a known outcome. Settling it lets a
+    # non-read-only exec continue so the model can correct the program.
+    # Protocol, budget, and other classes stay host errors. finish/2 still
+    # reports unknown_outcome when nested tools or OS cleanup are unconfirmed.
+    defp settle_cell_error(state, %Error{class: :execution_failure} = error),
+      do: finish(state, {:ok, %{is_error: true, error: error}})
+
+    defp settle_cell_error(state, %Error{} = error), do: finish(state, {:error, error})
 
     defp decode_error(%{"class" => class, "message" => message}) when is_binary(class) do
       allowed =

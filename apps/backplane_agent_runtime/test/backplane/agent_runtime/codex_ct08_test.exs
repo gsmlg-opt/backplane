@@ -176,7 +176,11 @@ defmodule Backplane.AgentRuntime.CodexCt08Test do
   } do
     denied = fn _request, _context -> {:error, Error.new(:forbidden, "tool is not granted")} end
 
-    assert {:error, %Error{class: :execution_failure}} =
+    assert {:ok,
+            %{
+              is_error: true,
+              error: %Error{class: :execution_failure, message: "tool is not granted"}
+            }} =
              CodeMode.execute(
                registry,
                "run-a",
@@ -184,7 +188,11 @@ defmodule Backplane.AgentRuntime.CodexCt08Test do
                opts(denied)
              )
 
-    assert {:error, %Error{class: :execution_failure}} =
+    assert {:ok,
+            %{
+              is_error: true,
+              error: %Error{class: :execution_failure, message: "network access is disabled"}
+            }} =
              CodeMode.execute(
                registry,
                "run-a",

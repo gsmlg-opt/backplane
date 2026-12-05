@@ -375,8 +375,23 @@ defmodule Backplane.AgentRuntime.CodexSourceConformanceTest do
                Keyword.put(opts, :dispatcher, crash)
              )
 
-    assert {:error, %Error{class: :execution_failure}} =
+    assert {:ok,
+            %{
+              is_error: true,
+              error: %Error{class: :execution_failure, message: "source exception"}
+            }} =
              CodeMode.execute(registry, "exception", "throw new Error('source exception');", opts)
+  end
+
+  test "calling a missing tool settles as an execution failure", %{registry: registry, opts: opts} do
+    assert {:ok,
+            %{is_error: true, error: %Error{class: :execution_failure, message: "not a function"}}} =
+             CodeMode.execute(
+               registry,
+               "missing-tool",
+               "await tools.mcp__backplane__web__fetch({url: 'https://example.invalid'});",
+               opts
+             )
   end
 
   test "detached notifications obey the hard output bound and close terminal resources", %{
@@ -407,13 +422,16 @@ defmodule Backplane.AgentRuntime.CodexSourceConformanceTest do
     registry: registry,
     opts: opts
   } do
-    for {owner, code} <- [
-          {"no-network", "await fetch('https://example.invalid');"},
+    for {owner, code, message} <- [
+          {"no-network", "await fetch('https://example.invalid');", "network access is disabled"},
           {"no-filesystem",
-           "const fs = await import('node:fs/promises'); await fs.readFile('/etc/passwd');"}
+           "const fs = await import('node:fs/promises'); await fs.readFile('/etc/passwd');", nil}
         ] do
-      assert {:error, %Error{class: :execution_failure}} =
+      assert {:ok, %{is_error: true, error: %Error{class: :execution_failure} = error}} =
                CodeMode.execute(registry, owner, code, opts)
+
+      assert is_binary(error.message)
+      if message, do: assert(error.message == message)
     end
 
     assert {:ok, %{output: [%{"text" => "undefined"}]}} =
@@ -435,6 +453,29 @@ defmodule Backplane.AgentRuntime.CodexSourceConformanceTest do
     assert_receive {:source_provider, %{messages: messages}, _next}, 5_000
     assert %{is_error: false, output: [%{"text" => "completed"}]} = List.last(messages).result
     assert :ok = Conversation.cancel(conversation)
+  end
+
+  test "a confirmed JavaScript exception settles and the conversation continues", %{
+    registry: registry
+  } do
+    run = "source-js-error"
+    {_conversation, provider, _profile} = start_conversation(registry, run, 1)
+
+    send(
+      provider,
+      {:events, [call("bad-exec", "exec", "throw new Error('source exception');"), done()]}
+    )
+
+    assert_receive {:source_provider, %{messages: messages}, next}, 5_000
+
+    assert %{
+             is_error: true,
+             error: %Error{class: :execution_failure, message: "source exception"}
+           } = List.last(messages).result
+
+    send(next, {:events, [done()]})
+    assert_receive {:agent_runtime, ^run, %{type: :run_completed}}, 5_000
+    refute_receive {:agent_runtime, ^run, %{type: :run_failed}}, 50
   end
 
   test "timesliced nested dispatch uses the newly committed Conversation catalog and authority",
