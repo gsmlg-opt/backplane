@@ -112,13 +112,18 @@ defmodule Backplane.Plugins.Codex do
     end
   end
 
-  @doc "Explicitly commit and push a marketplace to the configured HTTPS Git repository, using a vault credential."
+  @doc """
+  Commit and push a marketplace to the target HTTPS Git repository.
+  The target accepts an optional `credential_name` and `outbound_proxy_id`.
+  """
   def publish_git(config, opts \\ []) do
     url = value(config, :url)
     branch = value(config, :branch, "main")
     opts = Keyword.put(opts, :credential_name, value(config, :credential_name))
 
-    with {:ok, env} <- Git.publish_env(url, opts),
+    with {:ok, proxy_url} <-
+           Backplane.OutboundProxies.url(%{outbound_proxy_id: value(config, :outbound_proxy_id)}),
+         {:ok, env} <- Git.publish_env(url, Keyword.put(opts, :proxy_url, proxy_url)),
          {:ok, files, mapping} <- snapshot(opts) do
       Git.temporary(fn directory ->
         with {:ok, _} <-

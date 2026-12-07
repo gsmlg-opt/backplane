@@ -163,6 +163,27 @@ defmodule Backplane.Plugins.SyncTest do
     end
   end
 
+  test "publishing uses the target proxy for the initial Git clone and rejects stale selections" do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listener)
+
+    proxy =
+      Backplane.Repo.insert!(%Backplane.OutboundProxies{
+        name: "git",
+        url: "http://127.0.0.1:#{port}"
+      })
+
+    target = %{"url" => "https://127.0.0.1:1/market.git", "outbound_proxy_id" => proxy.id}
+    publish = Task.async(fn -> Plugins.Codex.publish_git(target) end)
+    assert {:ok, socket} = :gen_tcp.accept(listener, 5_000)
+    assert {:ok, "CONNECT 127.0.0.1:1 " <> _} = :gen_tcp.recv(socket, 0, 5_000)
+    :gen_tcp.close(socket)
+    assert {:error, {:git_failed, _}} = Task.await(publish)
+
+    assert {:error, :outbound_proxy_unavailable} =
+             Plugins.Codex.publish_git(%{target | "outbound_proxy_id" => Ecto.UUID.generate()})
+  end
+
   test "Git marketplace publishing writes only an explicitly selected local fixture repository",
        %{directory: directory} do
     File.write!(Path.join(directory, "README.md"), "Fixture remains available")

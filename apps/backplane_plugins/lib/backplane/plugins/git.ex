@@ -33,8 +33,6 @@ defmodule Backplane.Plugins.Git do
 
   defp with_snapshot(url, ref, opts, callback) do
     with :ok <- validate_url(url, opts), {:ok, env} <- credential_env(url, opts) do
-      env = proxy_env(env, Keyword.get(opts, :proxy_url))
-
       temporary(fn directory ->
         with {:ok, _} <- command(["init", "--quiet", directory], env),
              {:ok, _} <- command(["-C", directory, "config", "remote.origin.url", url], env),
@@ -70,37 +68,18 @@ defmodule Backplane.Plugins.Git do
   end
 
   def credential_env(url, opts) do
-    base = [{"GIT_TERMINAL_PROMPT", "0"}, {"GIT_CONFIG_NOSYSTEM", "1"}]
+    proxy_url = Keyword.get(opts, :proxy_url)
 
     case Keyword.get(opts, :credential_name) do
       name when name in [nil, ""] ->
-        {:ok, base}
+        {:ok, git_env(proxy_url, [])}
 
       name ->
         with :ok <- validate_url(url, opts),
              {:ok, headers} <- authenticated_headers(url, name) do
-          {:ok, base ++ git_config_env([{"http.followRedirects", "false"} | headers])}
+          {:ok, git_env(proxy_url, [{"http.followRedirects", "false"} | headers])}
         end
     end
-  end
-
-  defp proxy_env(env, nil), do: env
-
-  defp proxy_env(env, url) do
-    index = env |> List.keyfind("GIT_CONFIG_COUNT", 0, {"GIT_CONFIG_COUNT", "0"}) |> elem(1)
-
-    List.keystore(
-      env,
-      "GIT_CONFIG_COUNT",
-      0,
-      {"GIT_CONFIG_COUNT", to_string(String.to_integer(index) + 1)}
-    ) ++
-      [
-        {"GIT_CONFIG_KEY_#{index}", "remote.origin.proxy"},
-        {"GIT_CONFIG_VALUE_#{index}", url},
-        {"no_proxy", nil},
-        {"NO_PROXY", nil}
-      ]
   end
 
   @doc """
@@ -158,9 +137,7 @@ defmodule Backplane.Plugins.Git do
   def publish_env(url, opts \\ []) do
     with :ok <- validate_publish_url(url, opts),
          {:ok, headers} <- publish_headers(url, Keyword.get(opts, :credential_name)) do
-      {:ok,
-       [{"GIT_TERMINAL_PROMPT", "0"}, {"GIT_CONFIG_NOSYSTEM", "1"}] ++
-         git_config_env([{"http.followRedirects", "false"} | headers])}
+      {:ok, git_env(Keyword.get(opts, :proxy_url), [{"http.followRedirects", "false"} | headers])}
     end
   end
 
@@ -183,8 +160,22 @@ defmodule Backplane.Plugins.Git do
     end
   end
 
-  defp git_config_env(settings) do
-    [{"GIT_CONFIG_COUNT", Integer.to_string(length(settings))}] ++
+  defp git_env(proxy_url, settings) do
+    # Force libcurl to bypass all proxies for direct connections, including any
+    # from Git's own configuration. A selected proxy must never be bypassed.
+    {settings, bypass} =
+      case proxy_url do
+        nil -> {settings, "*"}
+        url -> {[{"remote.origin.proxy", url} | settings], nil}
+      end
+
+    [
+      {"GIT_TERMINAL_PROMPT", "0"},
+      {"GIT_CONFIG_NOSYSTEM", "1"},
+      {"no_proxy", bypass},
+      {"NO_PROXY", bypass},
+      {"GIT_CONFIG_COUNT", Integer.to_string(length(settings))}
+    ] ++
       Enum.flat_map(Enum.with_index(settings), fn {{key, value}, index} ->
         [{"GIT_CONFIG_KEY_#{index}", key}, {"GIT_CONFIG_VALUE_#{index}", value}]
       end)

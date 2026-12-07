@@ -43,6 +43,50 @@ defmodule Backplane.Plugins.GitTest do
              ])
   end
 
+  @tag :tmp_dir
+  test "Git dials directly or tunnels through the configured proxy regardless of the environment",
+       %{tmp_dir: directory} do
+    assert {:ok, _} = Git.command(["init", "--quiet", directory])
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listener)
+    url = "https://127.0.0.1:#{port}/plugins.git"
+    proxy = "http://127.0.0.1:#{port}"
+    {:ok, direct} = Git.credential_env(url, [])
+    {:ok, publish} = Git.publish_env(url)
+    {:ok, configured} = Git.credential_env(url, proxy_url: proxy)
+
+    # The same listener recognizes either an origin TLS handshake or an HTTP proxy CONNECT.
+    for {env, bypass, prefix} <- [
+          {direct, nil, <<22, 3>>},
+          {publish, nil, <<22, 3>>},
+          {configured, "*", "CONNECT "}
+        ] do
+      env =
+        %{
+          "https_proxy" => proxy,
+          "HTTPS_PROXY" => proxy,
+          "no_proxy" => bypass,
+          "NO_PROXY" => bypass,
+          "GIT_CONFIG_GLOBAL" => "/dev/null"
+        }
+        |> Map.merge(Map.new(env))
+        |> Map.to_list()
+
+      request =
+        Task.async(fn ->
+          Git.command(
+            ["-C", directory, "-c", "remote.origin.url=#{url}", "ls-remote", "origin"],
+            env
+          )
+        end)
+
+      assert {:ok, socket} = :gen_tcp.accept(listener, 5_000)
+      assert {:ok, ^prefix} = :gen_tcp.recv(socket, byte_size(prefix), 5_000)
+      :gen_tcp.close(socket)
+      assert {:error, {:git_failed, _}} = Task.await(request)
+    end
+  end
+
   test "synchronization rejects credentials, query, fragment, traversal and non-HTTPS targets" do
     for url <- [
           nil,
