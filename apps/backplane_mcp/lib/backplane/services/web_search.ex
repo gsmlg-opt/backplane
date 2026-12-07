@@ -8,6 +8,7 @@ defmodule Backplane.Services.WebSearch do
 
   alias Backplane.HTTPClient
   alias Backplane.HTTPClient.Response
+  alias Backplane.OutboundProxies
   alias Backplane.Settings
   alias Backplane.Settings.Credentials
 
@@ -38,9 +39,11 @@ defmodule Backplane.Services.WebSearch do
          {:ok, backend} <- resolve_backend(params),
          {:ok, options} <- validate_options(params, backend),
          :ok <- ensure_backend_enabled(backend),
+         {:ok, proxy} <-
+           OutboundProxies.resolve_binding("services.web_search.#{backend}.outbound_proxy_id"),
          {:ok, credential_name} <- resolve_credential(params, backend),
          {:ok, api_key} <- fetch_credential(credential_name),
-         {:ok, response} <- request_search(backend, query, options, api_key) do
+         {:ok, response} <- request_search(backend, query, options, api_key, proxy) do
       {:ok, normalize_response(backend, query, response, options)}
     else
       {:error, reason} -> error(reason)
@@ -508,7 +511,7 @@ defmodule Backplane.Services.WebSearch do
     end
   end
 
-  defp request_search(backend, query, options, api_key) do
+  defp request_search(backend, query, options, api_key, proxy) do
     %{base_url: base_url, path: path} = backend_config(backend)
 
     request_options =
@@ -519,6 +522,7 @@ defmodule Backplane.Services.WebSearch do
         receive_timeout: receive_timeout(backend, options)
       ]
       |> Keyword.merge(Application.get_env(:backplane, :web_search_http_options, []))
+      |> Keyword.put(:proxy, proxy)
 
     case HTTPClient.post(request_options) do
       {:ok, %Response{status: status, body: body}} when status in 200..299 ->

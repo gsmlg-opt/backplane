@@ -1,6 +1,9 @@
 defmodule Backplane.Admin.ManagedServiceSettingsLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.OutboundProxySelect
+
+  alias Backplane.OutboundProxies
   alias Backplane.Settings
   alias Backplane.Settings.Credentials
 
@@ -34,6 +37,8 @@ defmodule Backplane.Admin.ManagedServiceSettingsLive do
     }
   ]
   @fetch_backends [%{id: "direct"}, %{id: "firecrawl"}]
+  @proxy_backends Enum.map(@fetch_backends, &("web_fetch." <> &1.id)) ++
+                    Enum.map(@search_backends, &("web_search." <> &1.id)) ++ ["web_x_search"]
   @firecrawl_base_url "https://api.firecrawl.dev"
 
   @impl true
@@ -179,6 +184,11 @@ defmodule Backplane.Admin.ManagedServiceSettingsLive do
     x_search_configured? = credential_exists?(x_search_credential, credential_names)
 
     assign(socket,
+      proxy_options: Enum.map(OutboundProxies.list(), &{&1.id, &1.name}),
+      proxy_ids:
+        Map.new(@proxy_backends, fn backend ->
+          {backend, OutboundProxies.binding_id(proxy_binding_key(backend))}
+        end),
       fetch_default_backend:
         configured_choice("services.web_fetch.default_backend", fetch_backend_ids(), "direct"),
       fetch_backend_options: Enum.map(@fetch_backends, &{&1.id, fetch_backend_label(&1.id)}),
@@ -219,8 +229,21 @@ defmodule Backplane.Admin.ManagedServiceSettingsLive do
   end
 
   defp save_web_search_settings(params) do
-    with {:ok, settings} <- validate_web_settings(params) do
-      save_settings(settings)
+    selections = Map.get(params, "proxies", %{})
+
+    with {:ok, settings} <- validate_web_settings(params),
+         true <- is_map(selections),
+         :ok <- Settings.set_with_proxy_bindings(settings, proxy_bindings(selections)) do
+      :ok
+    else
+      {:error, message} when is_binary(message) ->
+        {:error, message}
+
+      {:error, :outbound_proxy_unavailable} ->
+        {:error, dgettext("errors", "Selected outbound proxy is unavailable")}
+
+      _ ->
+        {:error, dgettext("errors", "Could not save web settings")}
     end
   end
 
@@ -317,13 +340,12 @@ defmodule Backplane.Admin.ManagedServiceSettingsLive do
   defp validate_x_search_settings(_params),
     do: {:error, dgettext("errors", "X Search settings were not submitted correctly")}
 
-  defp save_settings(settings) do
-    Enum.reduce_while(settings, :ok, fn {key, value}, :ok ->
-      case Settings.set(key, value) do
-        :ok -> {:cont, :ok}
-        {:error, _reason} -> {:halt, {:error, dgettext("errors", "Could not save web settings")}}
-      end
-    end)
+  defp proxy_binding_key(backend), do: "services.#{backend}.outbound_proxy_id"
+
+  defp proxy_bindings(selections) do
+    selections
+    |> Map.take(@proxy_backends)
+    |> Map.new(fn {backend, id} -> {proxy_binding_key(backend), id} end)
   end
 
   defp parse_choice(value, choices) do
@@ -622,6 +644,13 @@ defmodule Backplane.Admin.ManagedServiceSettingsLive do
             options={@fetch_backend_options}
             value={@fetch_default_backend}
           />
+          <.outbound_proxy_select
+            id="web-fetch-direct-proxy"
+            name="settings[proxies][web_fetch.direct]"
+            label={dgettext("admin", "Direct fetch outbound proxy")}
+            value={@proxy_ids["web_fetch.direct"]}
+            options={@proxy_options}
+          />
           <.dm_input
             id="web-fetch-firecrawl-base-url"
             name="settings[fetch][firecrawl][base_url]"
@@ -634,6 +663,13 @@ defmodule Backplane.Admin.ManagedServiceSettingsLive do
             label={dgettext("admin", "Firecrawl Credential")}
             options={@firecrawl_credential_options}
             value={@firecrawl_credential}
+          />
+          <.outbound_proxy_select
+            id="web-fetch-firecrawl-proxy"
+            name="settings[proxies][web_fetch.firecrawl]"
+            label={dgettext("admin", "Firecrawl outbound proxy")}
+            value={@proxy_ids["web_fetch.firecrawl"]}
+            options={@proxy_options}
           />
         </div>
       </.dm_card>
@@ -664,7 +700,7 @@ defmodule Backplane.Admin.ManagedServiceSettingsLive do
         <div class="space-y-5">
           <div
             :for={backend <- @backends}
-            class="grid grid-cols-1 gap-3 border-b border-outline-variant pb-5 last:border-b-0 last:pb-0 lg:grid-cols-[12rem_minmax(16rem,1fr)_minmax(16rem,1fr)]"
+            class="grid grid-cols-1 gap-3 border-b border-outline-variant pb-5 last:border-b-0 last:pb-0 lg:grid-cols-4"
           >
             <div>
               <div class="flex items-center gap-2">
@@ -698,6 +734,13 @@ defmodule Backplane.Admin.ManagedServiceSettingsLive do
               label={dgettext("admin", "Credential")}
               options={backend.credential_options}
               value={backend.configured_credential}
+            />
+            <.outbound_proxy_select
+              id={"web-search-proxy-#{backend.id}"}
+              name={"settings[proxies][web_search.#{backend.id}]"}
+              label={dgettext("admin", "%{backend} outbound proxy", backend: backend.label)}
+              value={@proxy_ids["web_search.#{backend.id}"]}
+              options={@proxy_options}
             />
           </div>
         </div>
@@ -740,6 +783,13 @@ defmodule Backplane.Admin.ManagedServiceSettingsLive do
             label={dgettext("admin", "Model")}
             value={@x_search_model}
             placeholder="grok-4.3"
+          />
+          <.outbound_proxy_select
+            id="web-x-search-proxy"
+            name="settings[proxies][web_x_search]"
+            label={dgettext("admin", "xAI outbound proxy")}
+            value={@proxy_ids["web_x_search"]}
+            options={@proxy_options}
           />
         </div>
       </.dm_card>

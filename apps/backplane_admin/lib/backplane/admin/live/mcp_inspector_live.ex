@@ -6,6 +6,9 @@ defmodule Backplane.Admin.McpInspectorLive do
   """
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.OutboundProxySelect
+
+  alias Backplane.OutboundProxies
   alias Backplane.Settings.Credentials
   alias Backplane.Registry.Namespace
   alias Backplane.Registry.ToolRegistry
@@ -24,6 +27,7 @@ defmodule Backplane.Admin.McpInspectorLive do
        # Transport: "http" | "stdio"
        transport: "http",
        # HTTP fields
+       outbound_proxy_id: "",
        url: "",
        credential: "",
        auth_scheme: "none",
@@ -77,43 +81,10 @@ defmodule Backplane.Admin.McpInspectorLive do
   # ── Events ──────────────────────────────────────────────────────────────────
 
   @impl true
-  def handle_event("update_config", params, socket) do
-    transport = params["transport"] || socket.assigns.transport
-    config_changed = connection_config_changed?(socket.assigns, params, transport)
+  def handle_event("update_config", params, socket), do: {:noreply, update_config(socket, params)}
 
-    socket =
-      if config_changed do
-        socket = maybe_close_port(socket)
-
-        assign(socket,
-          connected: false,
-          server_info: nil,
-          tools: [],
-          expanded_tools: MapSet.new(),
-          tool_calls: %{},
-          error: nil,
-          pending_requests: %{},
-          pending_timers: %{},
-          request_log: []
-        )
-      else
-        socket
-      end
-
-    {:noreply,
-     assign(socket,
-       transport: transport,
-       url: params["url"] || socket.assigns.url,
-       auth_scheme: params["auth_scheme"] || socket.assigns.auth_scheme,
-       credential: params["credential"] || socket.assigns.credential,
-       command: params["command"] || socket.assigns.command,
-       args: params["args"] || socket.assigns.args,
-       env: params["env"] || socket.assigns.env
-     )}
-  end
-
-  def handle_event("connect", _params, socket) do
-    socket = assign(socket, loading: true, error: nil)
+  def handle_event("connect", params, socket) do
+    socket = socket |> update_config(params) |> assign(loading: true, error: nil)
 
     case socket.assigns.transport do
       "http" -> handle_http_connect(socket)
@@ -493,10 +464,9 @@ defmodule Backplane.Admin.McpInspectorLive do
     if url == "" do
       assign(socket, error: dgettext("errors", "Please enter an MCP server URL"), loading: false)
     else
-      headers = build_http_headers(socket.assigns)
       request_json = Formata.JSON.encode!(request, pretty: true)
 
-      case do_http_post(url, request, headers) do
+      case do_http_post(url, request, socket.assigns) do
         {:ok, response, response_headers} ->
           socket = capture_http_session(socket, response, response_headers)
           response_json = Formata.JSON.encode!(response, pretty: true)
@@ -564,10 +534,19 @@ defmodule Backplane.Admin.McpInspectorLive do
     end
   end
 
-  defp do_http_post(url, body, headers) do
-    req_headers = Map.new(headers)
+  defp do_http_post(url, body, assigns) do
+    with {:ok, proxy} <- OutboundProxies.resolve(assigns) do
+      post_mcp_request(url, body, build_http_headers(assigns), proxy)
+    end
+  end
 
-    case Backplane.HTTPClient.post(url, json: body, headers: req_headers, receive_timeout: 30_000) do
+  defp post_mcp_request(url, body, headers, proxy) do
+    case Backplane.HTTPClient.post(url,
+           json: body,
+           headers: headers,
+           proxy: proxy,
+           receive_timeout: 30_000
+         ) do
       {:ok, %Backplane.HTTPClient.Response{status: status, body: body, headers: response_headers}}
       when status in 200..299 ->
         case parse_mcp_response(body) do
@@ -1029,11 +1008,47 @@ defmodule Backplane.Admin.McpInspectorLive do
     }
   end
 
+  defp update_config(socket, params) do
+    transport = params["transport"] || socket.assigns.transport
+    config_changed = connection_config_changed?(socket.assigns, params, transport)
+
+    socket =
+      if config_changed do
+        socket = maybe_close_port(socket)
+
+        assign(socket,
+          connected: false,
+          server_info: nil,
+          tools: [],
+          expanded_tools: MapSet.new(),
+          tool_calls: %{},
+          error: nil,
+          pending_requests: %{},
+          pending_timers: %{},
+          request_log: []
+        )
+      else
+        socket
+      end
+
+    assign(socket,
+      transport: transport,
+      url: params["url"] || socket.assigns.url,
+      outbound_proxy_id: Map.get(params, "outbound_proxy_id", socket.assigns.outbound_proxy_id),
+      auth_scheme: params["auth_scheme"] || socket.assigns.auth_scheme,
+      credential: params["credential"] || socket.assigns.credential,
+      command: params["command"] || socket.assigns.command,
+      args: params["args"] || socket.assigns.args,
+      env: params["env"] || socket.assigns.env
+    )
+  end
+
   defp connection_config_changed?(assigns, params, transport) do
     transport != assigns.transport or
       Enum.any?(
         [
           {"url", assigns.url},
+          {"outbound_proxy_id", assigns.outbound_proxy_id},
           {"auth_scheme", assigns.auth_scheme},
           {"credential", assigns.credential},
           {"command", assigns.command},
@@ -1369,6 +1384,9 @@ defmodule Backplane.Admin.McpInspectorLive do
                 />
               </div>
             </div>
+            <div class="max-w-sm">
+              <.outbound_proxy_select id="inspector-outbound-proxy" name="outbound_proxy_id" value={@outbound_proxy_id} />
+            </div>
             <div :if={@auth_scheme != "none"} class="max-w-sm">
               <.dm_select
                 id="inspector-credential"
@@ -1425,7 +1443,7 @@ defmodule Backplane.Admin.McpInspectorLive do
               id="inspector-connect"
               size="sm"
               variant="primary"
-              phx-click="connect"
+              native_submit
               disabled={@loading}
             >
               <.dm_mdi name="power-plug" class="w-4 h-4 mr-1" />

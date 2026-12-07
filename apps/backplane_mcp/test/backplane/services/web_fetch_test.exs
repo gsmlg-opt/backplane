@@ -1,6 +1,7 @@
 defmodule Backplane.Services.WebFetchTest do
   use BackplaneMcp.DataCase, async: false
 
+  alias Backplane.OutboundProxies
   alias Backplane.Services.{Web, WebFetch}
   alias Backplane.Settings
   alias Backplane.Settings.Credentials
@@ -36,6 +37,7 @@ defmodule Backplane.Services.WebFetchTest do
   test "direct fetch remains the default and returns cleaned markdown" do
     HTTP.Test.stub(WebFetch, fn request ->
       assert request.method == :get
+      assert request.transport_options[:proxy] == nil
 
       HTTP.Test.html("""
       <!doctype html>
@@ -67,8 +69,16 @@ defmodule Backplane.Services.WebFetchTest do
              WebFetch.handle_fetch(%{"url" => "https://example.test/missing"})
   end
 
-  test "direct fetch follows up to five redirects" do
+  test "direct fetch follows up to five redirects through the selected proxy" do
+    {:ok, proxy} =
+      OutboundProxies.save(%OutboundProxies{}, %{name: "fetch", url: "http://fetch.test:3128"})
+
+    :ok =
+      OutboundProxies.set_bindings(%{"services.web_fetch.direct.outbound_proxy_id" => proxy.id})
+
     HTTP.Test.stub(WebFetch, fn request ->
+      assert request.transport_options[:proxy] == {:http, "fetch.test", 3128, []}
+
       case request.url.path do
         "/hop/" <> count ->
           next = String.to_integer(count) + 1
@@ -83,6 +93,8 @@ defmodule Backplane.Services.WebFetchTest do
              WebFetch.handle_fetch(%{"url" => "https://example.test/hop/0"})
 
     HTTP.Test.stub(WebFetch, fn request ->
+      assert request.transport_options[:proxy] == {:http, "fetch.test", 3128, []}
+
       case request.url.path do
         "/start" -> HTTP.Test.response(301, "", [{"location", "https://other.test/final"}])
         "/final" -> HTTP.Test.text("arrived")
@@ -95,6 +107,14 @@ defmodule Backplane.Services.WebFetchTest do
   end
 
   test "firecrawl fetch uses configured URL, bearer credential, and normalized metadata" do
+    {:ok, proxy} =
+      OutboundProxies.save(%OutboundProxies{}, %{name: "firecrawl", url: "http://crawl.test:8080"})
+
+    :ok =
+      OutboundProxies.set_bindings(%{
+        "services.web_fetch.firecrawl.outbound_proxy_id" => proxy.id
+      })
+
     {:ok, _} = Credentials.store("firecrawl-key", "firecrawl-secret", "service")
     Settings.set("services.web_fetch.default_backend", "firecrawl")
     Settings.set("services.web_fetch.firecrawl.base_url", "https://crawl.example.test/api")
@@ -102,6 +122,7 @@ defmodule Backplane.Services.WebFetchTest do
 
     HTTP.Test.stub(WebFetch, fn request ->
       assert request.method == :post
+      assert request.transport_options[:proxy] == {:http, "crawl.test", 8080, []}
       assert request.url.host == "crawl.example.test"
       assert request.url.path == "/api/v2/scrape"
       assert HTTP.Headers.get(request.headers, "authorization") == "Bearer firecrawl-secret"

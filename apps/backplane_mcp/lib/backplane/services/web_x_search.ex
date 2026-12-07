@@ -10,9 +10,9 @@ defmodule Backplane.Services.WebXSearch do
 
   alias Backplane.HTTPClient
   alias Backplane.HTTPClient.Response
+  alias Backplane.OutboundProxies
   alias Backplane.Settings
   alias Backplane.Settings.Credentials
-  alias Backplane.Settings.OAuthRefresher
 
   @default_base_url "https://api.x.ai"
   @default_model "grok-4.3"
@@ -21,10 +21,12 @@ defmodule Backplane.Services.WebXSearch do
   def handle_x_search(%{"query" => query}) when is_binary(query) do
     with :ok <- ensure_enabled(),
          {:ok, query} <- validate_query(query),
+         {:ok, proxy} <-
+           OutboundProxies.resolve_binding("services.web_x_search.outbound_proxy_id"),
          {:ok, credential_name} <- resolve_credential(),
          {:ok, api_key} <- fetch_credential(credential_name),
          {:ok, request} <- build_request(query),
-         {:ok, response} <- request_x_search(request, api_key) do
+         {:ok, response} <- request_x_search(request, api_key, proxy) do
       {:ok, normalize_response(response, query)}
     else
       {:error, %{code: _, message: _} = error} -> {:error, error}
@@ -113,22 +115,22 @@ defmodule Backplane.Services.WebXSearch do
     end)
   end
 
-  defp request_x_search(body, api_key) do
+  defp request_x_search(body, api_key, proxy) do
     url = base_url() <> "/v1/responses"
 
     options =
-      url
-      |> OAuthRefresher.request_options()
-      |> Keyword.merge(
+      [
         url: url,
         headers: [
           {"authorization", "Bearer " <> api_key},
           {"accept", "application/json"}
         ],
         json: body,
-        receive_timeout: 60_000
-      )
+        receive_timeout: 60_000,
+        inet6: true
+      ]
       |> Keyword.merge(Application.get_env(:backplane, :web_x_search_http_options, []))
+      |> Keyword.put(:proxy, proxy)
 
     case HTTPClient.post(options) do
       {:ok, %Response{status: status, body: body}} when status in 200..299 ->

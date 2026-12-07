@@ -1,6 +1,7 @@
 defmodule Backplane.Admin.ManagedServiceSettingsLiveTest do
   use Backplane.Admin.LiveCase, async: false
 
+  alias Backplane.OutboundProxies
   alias Backplane.Settings
   alias Backplane.Settings.Credentials
   alias Backplane.Services.WebFetch
@@ -193,6 +194,65 @@ defmodule Backplane.Admin.ManagedServiceSettingsLiveTest do
     assert html =~ "Web settings saved"
     assert Settings.get("services.web_x_search.credential") == "xai-search-key"
     assert Settings.get("services.web_x_search.model") == "grok-4.3"
+  end
+
+  test "each web backend retains its selected proxy and only submitted selections change", %{
+    conn: conn
+  } do
+    backends =
+      ~w(web_fetch.direct web_fetch.firecrawl web_search.exa web_search.tavily web_search.ollama web_search.minimax web_x_search)
+
+    selections =
+      Map.new(backends, fn backend ->
+        {:ok, proxy} =
+          OutboundProxies.save(%OutboundProxies{}, %{name: backend, url: "http://proxy.test:3128"})
+
+        {backend, proxy.id}
+      end)
+
+    {:ok, view, _} = live(conn, "/mcp/managed/web")
+
+    html =
+      view
+      |> form("#web-search-settings-form", %{"settings" => %{"proxies" => selections}})
+      |> render_submit()
+
+    assert html =~ "Web settings saved"
+
+    {:ok, reopened, _} = live(conn, "/mcp/managed/web")
+
+    for {backend, id} <- selections do
+      assert OutboundProxies.binding_id("services.#{backend}.outbound_proxy_id") == id
+
+      assert has_element?(
+               reopened,
+               ~s(select[name="settings[proxies][#{backend}]"] option[value="#{id}"][selected])
+             )
+    end
+
+    params = valid_web_settings() |> Map.put("proxies", %{"web_fetch.direct" => ""})
+    assert render_submit(reopened, "save", %{"settings" => params}) =~ "Web settings saved"
+    assert OutboundProxies.binding_id("services.web_fetch.direct.outbound_proxy_id") == nil
+
+    assert OutboundProxies.binding_id("services.web_x_search.outbound_proxy_id") ==
+             selections["web_x_search"]
+
+    invalid =
+      params
+      |> Map.put("default_backend", "tavily")
+      |> Map.put("proxies", %{
+        "web_fetch.direct" => selections["web_fetch.direct"],
+        "web_x_search" => Ecto.UUID.generate()
+      })
+
+    assert render_submit(reopened, "save", %{"settings" => invalid}) =~
+             "Selected outbound proxy is unavailable"
+
+    assert Settings.get("services.web_search.default_backend") == "exa"
+    assert OutboundProxies.binding_id("services.web_fetch.direct.outbound_proxy_id") == nil
+
+    assert OutboundProxies.binding_id("services.web_x_search.outbound_proxy_id") ==
+             selections["web_x_search"]
   end
 
   test "validates the full form before writing any settings", %{conn: conn} do

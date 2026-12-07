@@ -1,6 +1,7 @@
 defmodule Backplane.Admin.McpInspectorLiveTest do
   use Backplane.Admin.LiveCase, async: false
 
+  alias Backplane.OutboundProxies
   alias Backplane.Registry.Tool
 
   defmodule HTTPPlug do
@@ -42,6 +43,7 @@ defmodule Backplane.Admin.McpInspectorLiveTest do
     {:ok, _view, html} = live(conn, "/mcp/inspector/internal")
 
     refute html =~ "/github:: (upstream)"
+    refute html =~ "inspector-outbound-proxy"
     assert html =~ "github:: (upstream)"
   end
 
@@ -70,6 +72,7 @@ defmodule Backplane.Admin.McpInspectorLiveTest do
     render_click(view, "connect")
     Process.sleep(50)
 
+    refute has_element?(view, "#inspector-outbound-proxy")
     assert render(view) =~ "Timed out waiting for stdio initialize response"
   end
 
@@ -193,6 +196,77 @@ defmodule Backplane.Admin.McpInspectorLiveTest do
     render_click(view, "connect")
 
     assert_receive {:mcp_request, "initialize", _request, [], []}
+  end
+
+  test "external HTTP uses its temporary proxy for initialization and follow-up requests", %{
+    conn: conn
+  } do
+    test_pid = self()
+
+    callback = fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      request = Formata.JSON.decode!(body)
+
+      send(
+        test_pid,
+        {:proxied, request["method"], Plug.Conn.get_req_header(conn, "mcp-session-id")}
+      )
+
+      case request["method"] do
+        "initialize" ->
+          conn
+          |> Plug.Conn.put_resp_header("mcp-session-id", "proxy-session")
+          |> json_response(request, %{
+            "protocolVersion" => "2025-11-25",
+            "capabilities" => %{},
+            "serverInfo" => %{}
+          })
+
+        "notifications/initialized" ->
+          Plug.Conn.resp(conn, 202, "")
+
+        "ping" ->
+          json_response(conn, request, %{})
+      end
+    end
+
+    listener =
+      start_supervised!(
+        {Gaoxy.HTTP,
+         plug: {HTTPPlug, callback}, ip: {127, 0, 0, 1}, port: 0, limits: %{drain_timeout: 1}}
+      )
+
+    %{local: {:ok, {_, port}}} = Gaoxy.info(listener, :http)
+
+    {:ok, proxy} =
+      OutboundProxies.save(%OutboundProxies{}, %{
+        name: "inspector",
+        url: "http://127.0.0.1:#{port}"
+      })
+
+    {:ok, view, _} = live(conn, "/mcp/inspector")
+
+    view
+    |> form("#mcp-inspector-external-form", %{
+      "url" => "http://inspector-upstream.invalid/mcp",
+      "outbound_proxy_id" => proxy.id
+    })
+    |> render_submit()
+
+    assert_receive {:proxied, "initialize", []}
+    assert_receive {:proxied, "notifications/initialized", ["proxy-session"]}
+    render_click(view, "ping")
+    assert_receive {:proxied, "ping", ["proxy-session"]}
+
+    assert render_change(view, "update_config", %{"outbound_proxy_id" => ""}) =~ "Disconnected"
+    refute has_element?(view, "#inspector-outbound-proxy option[value='#{proxy.id}'][selected]")
+
+    assert render_submit(view, "connect", %{
+             "url" => "http://127.0.0.1:#{port}/mcp",
+             "outbound_proxy_id" => Ecto.UUID.generate()
+           }) =~ "outbound_proxy_unavailable"
+
+    refute_receive {:proxied, "initialize", _}
   end
 
   defp json_response(conn, request, result) do

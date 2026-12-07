@@ -15,6 +15,7 @@ defmodule Backplane.Services.WebFetch do
 
   alias Backplane.HTTPClient
   alias Backplane.HTTPClient.Response
+  alias Backplane.OutboundProxies
   alias Backplane.Settings
   alias Backplane.Settings.Credentials
 
@@ -22,7 +23,9 @@ defmodule Backplane.Services.WebFetch do
     with :ok <- ensure_enabled(),
          :ok <- validate_url(url),
          {:ok, backend} <- resolve_backend(params),
-         {:ok, result} <- fetch(backend, url) do
+         {:ok, proxy} <-
+           OutboundProxies.resolve_binding("services.web_fetch.#{backend}.outbound_proxy_id"),
+         {:ok, result} <- fetch(backend, url, proxy) do
       {:ok, result}
     else
       {:error, reason} -> error(reason)
@@ -51,14 +54,14 @@ defmodule Backplane.Services.WebFetch do
   defp normalize_backend(backend) when is_binary(backend), do: String.downcase(backend)
   defp normalize_backend(backend), do: backend
 
-  defp fetch("direct", url) do
-    with {:ok, response} <- fetch_url(url),
+  defp fetch("direct", url, proxy) do
+    with {:ok, response} <- fetch_url(url, proxy),
          {:ok, markdown, metadata} <- convert_to_markdown(response) do
       {:ok, Map.put(metadata, :content, markdown)}
     end
   end
 
-  defp fetch("firecrawl", url), do: firecrawl_fetch(url)
+  defp fetch("firecrawl", url, proxy), do: firecrawl_fetch(url, proxy)
 
   defp validate_url(url) do
     case URI.parse(url) do
@@ -70,8 +73,8 @@ defmodule Backplane.Services.WebFetch do
     end
   end
 
-  defp fetch_url(url) do
-    case follow_redirects(url, 0) do
+  defp fetch_url(url, proxy) do
+    case follow_redirects(url, 0, proxy) do
       {:ok, %Response{status: status, body: body} = resp} when status in 200..299 ->
         if byte_size(body) <= @max_body_bytes do
           {:ok, %{response: resp, url: url}}
@@ -89,7 +92,7 @@ defmodule Backplane.Services.WebFetch do
 
   # Redirects are followed here rather than by the client so the hop limit
   # stays at @max_redirects (http_fetch's own follow limit is fixed at 20).
-  defp follow_redirects(url, hops) do
+  defp follow_redirects(url, hops, proxy) do
     options =
       [
         url: url,
@@ -98,6 +101,7 @@ defmodule Backplane.Services.WebFetch do
         decode_body: false
       ]
       |> Keyword.merge(Application.get_env(:backplane, :web_fetch_http_options, []))
+      |> Keyword.put(:proxy, proxy)
       |> Keyword.put(:redirect, false)
 
     with {:ok, %Response{} = response} <- HTTPClient.get(options) do
@@ -109,7 +113,7 @@ defmodule Backplane.Services.WebFetch do
           {:error, "too many redirects (#{@max_redirects})"}
 
         location ->
-          url |> URI.merge(location) |> URI.to_string() |> follow_redirects(hops + 1)
+          url |> URI.merge(location) |> URI.to_string() |> follow_redirects(hops + 1, proxy)
       end
     end
   end
@@ -155,10 +159,10 @@ defmodule Backplane.Services.WebFetch do
     end
   end
 
-  defp firecrawl_fetch(url) do
+  defp firecrawl_fetch(url, proxy) do
     with {:ok, credential_name} <- firecrawl_credential(),
          {:ok, api_key} <- fetch_credential(credential_name),
-         {:ok, body} <- request_firecrawl(url, api_key),
+         {:ok, body} <- request_firecrawl(url, api_key, proxy),
          {:ok, result} <- normalize_firecrawl(body, url) do
       {:ok, result}
     end
@@ -179,7 +183,7 @@ defmodule Backplane.Services.WebFetch do
     end
   end
 
-  defp request_firecrawl(url, api_key) do
+  defp request_firecrawl(url, api_key, proxy) do
     base_url = setting("services.web_fetch.firecrawl.base_url", @firecrawl_base_url)
 
     options =
@@ -190,6 +194,7 @@ defmodule Backplane.Services.WebFetch do
         receive_timeout: 30_000
       ]
       |> Keyword.merge(Application.get_env(:backplane, :web_fetch_http_options, []))
+      |> Keyword.put(:proxy, proxy)
 
     case HTTPClient.post(options) do
       {:ok, %Response{status: status, body: body}} when status in 200..299 ->

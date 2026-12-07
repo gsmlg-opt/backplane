@@ -1,9 +1,11 @@
 defmodule Backplane.Services.WebXSearchTest do
   use BackplaneMcp.DataCase, async: false
 
+  alias Backplane.OutboundProxies
   alias Backplane.Services.Web
   alias Backplane.Settings
   alias Backplane.Settings.Credentials
+  alias Backplane.Settings.OAuthRefresher
 
   setup do
     previous = Application.get_env(:backplane, :web_x_search_http_options)
@@ -49,6 +51,7 @@ defmodule Backplane.Services.WebXSearchTest do
       body = IO.iodata_to_binary(request.body)
 
       assert request.url.path == "/v1/responses"
+      assert request.transport_options[:proxy] == nil
       assert HTTP.Headers.get(request.headers, "authorization") == "Bearer xai-secret"
 
       decoded = Formata.JSON.decode!(body)
@@ -146,6 +149,59 @@ defmodule Backplane.Services.WebXSearchTest do
              })
 
     assert result["result"] == "OAuth-backed X result."
+  end
+
+  test "an expired OAuth credential and the X Search request use their independent proxies" do
+    {:ok, auth_proxy} =
+      OutboundProxies.save(%OutboundProxies{}, %{name: "auth", url: "http://auth-proxy.test:3128"})
+
+    {:ok, api_proxy} =
+      OutboundProxies.save(%OutboundProxies{}, %{name: "data", url: "http://data-proxy.test:3128"})
+
+    :ok =
+      OutboundProxies.set_bindings(%{"services.web_x_search.outbound_proxy_id" => api_proxy.id})
+
+    previous = Application.get_env(:backplane, OAuthRefresher)
+
+    Application.put_env(:backplane, OAuthRefresher,
+      http_options: [adapter: {HTTP.Test, OAuthRefresher}]
+    )
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:backplane, OAuthRefresher, previous),
+        else: Application.delete_env(:backplane, OAuthRefresher)
+    end)
+
+    credential = "xai-refresh-with-proxy"
+
+    {:ok, _credential} =
+      Credentials.store_device_token(
+        credential,
+        "xai_oauth",
+        %{
+          "access_token" => "expired",
+          "refresh_token" => "refresh-token",
+          "expires_at" => System.system_time(:millisecond) - 1000
+        },
+        %{},
+        outbound_proxy_id: auth_proxy.id
+      )
+
+    :ok = Settings.set("services.web_x_search.credential", credential)
+
+    HTTP.Test.expect(OAuthRefresher, fn request ->
+      assert request.transport_options[:proxy] == {:http, "auth-proxy.test", 3128, []}
+      HTTP.Test.json(%{"access_token" => "refreshed", "expires_in" => 3600})
+    end)
+
+    HTTP.Test.expect(Backplane.Services.WebXSearch, fn request ->
+      assert request.transport_options[:proxy] == {:http, "data-proxy.test", 3128, []}
+      assert HTTP.Headers.get(request.headers, "authorization") == "Bearer refreshed"
+      HTTP.Test.json(%{"output_text" => "Search result"})
+    end)
+
+    assert {:ok, _result} = x_search_tool().handler.(%{"query" => "elixir"})
   end
 
   defp x_search_tool do

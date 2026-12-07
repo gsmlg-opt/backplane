@@ -1,6 +1,7 @@
 defmodule Backplane.Services.WebSearchTest do
   use BackplaneMcp.DataCase, async: false
 
+  alias Backplane.OutboundProxies
   alias Backplane.Services.{Web, WebSearch}
   alias Backplane.Settings
   alias Backplane.Settings.Credentials
@@ -39,6 +40,41 @@ defmodule Backplane.Services.WebSearchTest do
 
     assert {:error, %{message: message}} = WebSearch.handle_search(%{"query" => "elixir"})
     assert message == "exa web search credential is not configured"
+  end
+
+  test "each search backend uses only its own proxy selection" do
+    {:ok, _} = Credentials.store("search-key", "secret", "service")
+
+    for backend <- @backends do
+      Settings.set("services.web_search.#{backend}.enabled", true)
+
+      {:ok, proxy} =
+        OutboundProxies.save(%OutboundProxies{}, %{
+          name: backend,
+          url: "http://#{backend}.test:3128"
+        })
+
+      :ok =
+        OutboundProxies.set_bindings(%{
+          "services.web_search.#{backend}.outbound_proxy_id" => proxy.id
+        })
+    end
+
+    for backend <- @backends do
+      params = %{"query" => "elixir", "backend" => backend, "credential" => "search-key"}
+      key = "services.web_search.#{backend}.outbound_proxy_id"
+
+      for expected <- [{:http, "#{backend}.test", 3128, []}, nil] do
+        if is_nil(expected), do: OutboundProxies.set_bindings(%{key => nil})
+
+        HTTP.Test.expect(WebSearch, fn request ->
+          assert request.transport_options[:proxy] == expected
+          HTTP.Test.json(if backend == "minimax", do: %{organic: []}, else: %{results: []})
+        end)
+
+        assert {:ok, %{"backend" => ^backend}} = WebSearch.handle_search(params)
+      end
+    end
   end
 
   test "missing enable settings default Exa and Tavily on, Ollama and MiniMax off" do
