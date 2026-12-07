@@ -366,6 +366,7 @@ These workflows run only when their owning app directories, workflow files, or p
 - `docs/deploy/backplane.md`: gateway deployment and release configuration
 - `docs/deploy/host_agent.md`: host-agent deployment
 - `docs/proxy-llm/backplane-openai-codex-direct-proxy-task.md`: provider-scoped Codex Responses proxy design
+- [Managed Image MCP](docs/image-mcp.md) covers image generation, editing, asset storage and recovery.
 - `docs/usage/openai-codex.md`: direct-token Codex usage polling and stability caveats
 - `docs/skill-protocol/contract-v1.md`: skill protocol compatibility contract
 - `docs/operations/memory.md`: memory operations and security boundary
