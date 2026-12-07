@@ -172,7 +172,7 @@ Backplane connects directly by default. Register HTTP forward proxies under **Sy
 
 | Outbound request | Where to select its proxy |
 | --- | --- |
-| LLM traffic, model discovery and MiniMax speech/transcription | Llama provider. Linked embedding models use the same provider. Independent remote embedding connections have their own selection under **Llama → Embeddings → Manage embedding connections**. |
+| LLM traffic, model discovery, image generation/editing and MiniMax speech/transcription | Llama provider. Linked embedding models use the same provider. Independent remote embedding connections have their own selection under **Llama → Embeddings → Manage embedding connections**. |
 | API Usage and Plan Usage | API account or plan under **System → Monitor**. A plan's selection also applies when its refresh requires an OAuth token exchange. |
 | OAuth credential login, exchange and background refresh | **System → Credentials**. Select the proxy when connecting or importing the credential, or edit its binding later. |
 | MCP upstream, GitHub skill source and plugin source | The corresponding upstream or source form. The MCP Inspector has a separate selection for manual HTTP requests. |

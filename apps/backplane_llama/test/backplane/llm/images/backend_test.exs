@@ -16,15 +16,6 @@ defmodule Backplane.LLM.Images.BackendTest do
            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
          )
 
-  setup do
-    restore_env(
-      ~w(HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy)
-    )
-
-    System.put_env("NO_PROXY", "*")
-    :ok
-  end
-
   test "Platform request returns decoded bytes with upstream usage and safe correlation fields" do
     server =
       HTTPServer.open("POST", "/v1/images/generations", fn conn ->
@@ -398,7 +389,10 @@ defmodule Backplane.LLM.Images.BackendTest do
     on_exit(fn -> Application.put_env(:backplane, OAuthRefresher, previous) end)
   end
 
-  test "configured proxy overrides environment bypass and a failed connection never falls back to direct" do
+  test "image requests use the bound proxy and connect directly after unbinding" do
+    restore_env(~w(HTTP_PROXY NO_PROXY))
+    System.put_env("NO_PROXY", "*")
+
     server =
       HTTPServer.open("POST", "/v1/images/generations", fn conn ->
         respond(conn, 200, %{data: [%{b64_json: Base.encode64(@image)}]})
@@ -414,8 +408,6 @@ defmodule Backplane.LLM.Images.BackendTest do
     {:ok, _} = Provider.update(proxied, %{outbound_proxy_id: nil})
     System.put_env("HTTP_PROXY", "http://127.0.0.1:1")
     System.put_env("NO_PROXY", "other.invalid")
-    assert {:error, :unknown_outcome, :may_have_been_sent, nil} = submit(:generate, @args)
-    System.put_env("NO_PROXY", "127.0.0.1")
     assert {:ok, %{bytes: @image}} = submit(:generate, @args)
   end
 

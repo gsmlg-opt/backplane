@@ -12,7 +12,6 @@ defmodule Backplane.LLM.Images.Backend do
   alias Backplane.LLM.Images.{BackendProtocol, Operation, Store}
   alias Backplane.LLM.OpenAI.Service
   alias Backplane.Settings.Credentials
-  alias Relayixir.Proxy.EnvironmentProxy
 
   @doc "Latest operation per service, restricted to non-sensitive fields for the operator UI."
   def last_operations([]), do: %{}
@@ -73,7 +72,7 @@ defmodule Backplane.LLM.Images.Backend do
          {:ok, current} <- active_route(snapshot, action, args),
          :ok <- request_fits(body, current.service.max_request_bytes),
          {:ok, url} <- url(current, path),
-         {:ok, connect} <- connect_options(current.provider, url),
+         {:ok, proxy} <- OutboundProxies.resolve(current.provider),
          :ok <- rate_limit(current.provider) do
       service = current.service
 
@@ -81,7 +80,7 @@ defmodule Backplane.LLM.Images.Backend do
         url: url,
         headers: HeaderPolicy.merge_ordered([headers, [{"content-type", "application/json"}]]),
         body: body,
-        connect_options: connect,
+        proxy: proxy,
         receive_timeout: min(snapshot["request_timeout_ms"], service.request_timeout_ms),
         max_body_bytes: min(service.max_response_bytes, 4 * div(output_limit + 2, 3) + 1_048_576),
         redirect: false,
@@ -244,21 +243,6 @@ defmodule Backplane.LLM.Images.Backend do
     case RateLimiter.check(provider.id, provider.rpm_limit) do
       :ok -> :ok
       _ -> {:error, :rate_limited}
-    end
-  end
-
-  defp connect_options(provider, url) do
-    case OutboundProxies.relay(provider) do
-      :environment ->
-        uri = URI.parse(url)
-        scheme = if uri.scheme == "https", do: :https, else: :http
-        {:ok, EnvironmentProxy.connect_options(scheme, uri.host, uri.port)}
-
-      {:error, _} ->
-        {:error, :outbound_proxy_unavailable}
-
-      proxy ->
-        {:ok, [proxy: proxy]}
     end
   end
 end
