@@ -168,6 +168,19 @@ BACKPLANE_ADMIN_PORT=4101
 
 Export these environment variables before starting the process. For an installed OTP release, also set `PHX_SERVER=true` to enable the HTTP endpoints. `BACKPLANE_API_URL` and `BACKPLANE_ADMIN_URL` set the canonical resource/OAuth URLs; their defaults use `PHX_HOST` and the respective listen ports.
 
+Backplane connects directly by default. Register HTTP forward proxies under **System → Proxies** (`/system/proxies`), then select **Outbound proxy** on the resource that makes the request. When upgrading from `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY`, assign a proxy to each resource that needs one. Leave resources that should connect directly unassigned, including hosts previously listed in `NO_PROXY`.
+
+| Outbound request | Where to select its proxy |
+| --- | --- |
+| LLM traffic, model discovery and MiniMax speech/transcription | Llama provider. Linked embedding models use the same provider. Independent remote embedding connections have their own selection under **Llama → Embeddings → Manage embedding connections**. |
+| API Usage and Plan Usage | API account or plan under **System → Monitor**. A plan's selection also applies when its refresh requires an OAuth token exchange. |
+| OAuth credential login, exchange and background refresh | **System → Credentials**. Select the proxy when connecting or importing the credential, or edit its binding later. |
+| MCP upstream, GitHub skill source and plugin source | The corresponding upstream or source form. The MCP Inspector has a separate selection for manual HTTP requests. |
+| Managed Web fetch and search | Web settings under **MCP → Managed MCP**. Direct fetch, Firecrawl, Exa, Tavily, Ollama, MiniMax and xAI each have a separate selector. |
+| GitHub, Google and Apple sign-in | Each sign-in provider under **Auth → Sign-in Providers**. |
+| Postmark account mail | **System → Config → Public accounts**, alongside the Postmark credential. |
+| Git marketplace publishing | Set `outbound_proxy_id` in the target map passed to `Backplane.Plugins.Codex.publish_git/2` for clone and push. |
+
 Production public/API HTTP binding is controlled by `BACKPLANE_API_PORT`, `BACKPLANE_PORT`, or `PORT`; if none is set, it defaults to `4100`.
 Production admin HTTP binding is controlled by `BACKPLANE_ADMIN_PORT`; if it is not set, it defaults to `4101`.
 Development binds the admin endpoint to `0.0.0.0:4221`. Production binds both endpoints to `0.0.0.0`; restrict admin access at the network or reverse-proxy boundary. The TOML `[backplane]` host/port fields do not override the Phoenix endpoint bindings above.
@@ -278,6 +291,8 @@ API accounts independently of subscription Plan Usage. Add a named API-provider
 account using an existing LLM/service API-key credential from the
 vault. Account definitions store credential names, not keys. This configuration
 page does not display usage figures or request usage snapshots.
+
+Set **Outbound proxy** on the API account or under **System → Monitor → Plan Usage** on the subscription plan. The selection applies to each request in a refresh, including paginated usage, OpenRouter management credits, and any OAuth exchange or refresh the plan needs. Existing accounts and plans start with direct connections. Changing the proxy on an LLM provider or another monitor leaves this selection independent.
 
 **Dashboard → API Usage** (`/dashboard/usage/api`) displays balances, spending,
 limits, availability, last-success timestamps and errors, with manual refresh.
