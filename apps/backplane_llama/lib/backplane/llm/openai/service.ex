@@ -9,7 +9,7 @@ defmodule Backplane.LLM.OpenAI.Service do
   import Ecto.Changeset
   import Ecto.Query
 
-  alias Backplane.LLM.{CredentialPlug, HeaderPolicy, Provider, ProviderApi}
+  alias Backplane.LLM.{CredentialPlug, HeaderPolicy, OpenAICodex, Provider, ProviderApi}
   alias Backplane.Repo
   alias Backplane.Settings.Credential
 
@@ -94,18 +94,54 @@ defmodule Backplane.LLM.OpenAI.Service do
     __MODULE__ |> where([service], service.provider_id == ^provider_id) |> Repo.all()
   end
 
-  def eligible_provider?(%Provider{host_service_id: nil} = provider) do
-    with %ProviderApi{} = api <-
-           Repo.get_by(ProviderApi, provider_id: provider.id, api_surface: :openai),
-         :ok <- api_target(api),
-         :ok <- api_key(provider) do
-      true
+  def eligible_provider?(provider, kind \\ nil)
+
+  def eligible_provider?(%Provider{host_service_id: nil} = provider, kind) do
+    with %ProviderApi{} = api <- openai_api(provider),
+         :ok <- api_target(api) do
+      match?({:ok, _}, backend(provider, api, kind))
     else
       _ -> false
     end
   end
 
-  def eligible_provider?(_provider), do: false
+  def eligible_provider?(_provider, _kind), do: false
+
+  @doc "Eligible managed Images connections. Discovery and resolution never fetch an access token."
+  def image_routes(operation) when operation in [:image_generation, :image_edit] do
+    for service <- list(:images),
+        service.enabled and operation_enabled?(service, operation),
+        %{enabled: true, deleted_at: nil, host_service_id: nil} = provider <- [service.provider],
+        %ProviderApi{enabled: true} = api <- [openai_api(provider)],
+        :ok == api_target(api),
+        {:ok, backend} <- [backend(provider, api, :images)] do
+      %{service: service, provider: provider, api: api, backend: backend}
+    end
+  end
+
+  defp openai_api(provider),
+    do: Repo.get_by(ProviderApi, provider_id: provider.id, api_surface: :openai)
+
+  defp backend(%Provider{preset_key: "openai-codex"} = provider, api, :images) do
+    host =
+      api.base_url
+      |> URI.parse()
+      |> Map.fetch!(:host)
+      |> String.downcase()
+      |> String.trim_trailing(".")
+
+    with true <- host != "api.openai.com" and OpenAICodex.enabled?(provider, api),
+         %Credential{kind: kind, metadata: %{"auth_type" => "openai_oauth"}}
+         when kind in ["llm", "service"] <- Repo.get_by(Credential, name: provider.credential) do
+      {:ok, "codex"}
+    else
+      _ -> :error
+    end
+  end
+
+  defp backend(provider, _api, _kind) do
+    with :ok <- api_key(provider), do: {:ok, "platform"}
+  end
 
   def get(id), do: __MODULE__ |> preload(:provider) |> Repo.get(id)
   def create(attrs), do: %__MODULE__{} |> changeset(attrs) |> Repo.insert()
@@ -149,6 +185,25 @@ defmodule Backplane.LLM.OpenAI.Service do
   end
 
   def resolve_explicit(_, _, _), do: {:error, :invalid_model}
+
+  defp do_resolve(:images, model, operation, mode)
+       when operation in [:image_generation, :image_edit] do
+    requested_provider = requested_provider(model)
+
+    matches =
+      for route <- image_routes(operation),
+          is_nil(requested_provider) or route.provider.name == requested_provider,
+          explicit_mode_allowed?(route.service, model, requested_provider, mode),
+          {:ok, raw} <- [matching_model(route.service, route.provider, model)] do
+        Map.merge(route, %{requested_model: model || raw, raw_model: raw})
+      end
+
+    case matches do
+      [%{backend: "platform"} = route] -> {:ok, route}
+      [_, _ | _] -> {:error, :ambiguous_model}
+      _ -> {:error, :model_unavailable}
+    end
+  end
 
   defp do_resolve(kind, model, operation, mode) do
     requested_provider = requested_provider(model)
@@ -336,19 +391,17 @@ defmodule Backplane.LLM.OpenAI.Service do
         changeset
 
       id ->
-        with %Provider{host_service_id: nil} = provider <- Repo.get(Provider, id),
-             %ProviderApi{} = api <-
-               Repo.get_by(ProviderApi, provider_id: id, api_surface: :openai),
-             :ok <- api_target(api),
-             :ok <- api_key(provider) do
+        kind = get_field(changeset, :kind)
+
+        if eligible_provider?(Repo.get(Provider, id), kind) do
           changeset
         else
-          _ ->
-            add_error(
-              changeset,
-              :provider_id,
-              "must have a direct OpenAI API surface and API-key credential"
-            )
+          message =
+            if kind == :images,
+              do: "must have a direct Platform API-key or Codex OAuth Images connection",
+              else: "must have a direct OpenAI API surface and API-key credential"
+
+          add_error(changeset, :provider_id, message)
         end
     end
   end

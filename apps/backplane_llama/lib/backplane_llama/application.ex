@@ -14,6 +14,7 @@ defmodule BackplaneLlama.Application do
         Backplane.LLM.ModelResolver,
         route_loader_child(),
         Backplane.LLM.RateLimiter,
+        image_worker_child(),
         {Task.Supervisor, name: Backplane.LLM.Titles.TaskSupervisor},
         Backplane.LLM.Titles.Executor,
         {DynamicSupervisor,
@@ -39,6 +40,11 @@ defmodule BackplaneLlama.Application do
       maybe_attach_usage_collector()
       {:ok, pid}
     end
+  end
+
+  defp image_worker_child do
+    if Application.get_env(:backplane_llama, :image_worker_enabled, true),
+      do: Backplane.LLM.Images.Worker
   end
 
   defp route_loader_child do

@@ -11,6 +11,7 @@ config :backplane_system, Backplane.Repo,
   pool_size: max(System.schedulers_online() * 2, 10),
   types: Backplane.PostgrexTypes
 
+config :backplane_llama, image_worker_enabled: false
 config :backplane, env: :test
 config :backplane_diagnostics, workers_enabled: false
 config :backplane_system, start_audit_writer: false

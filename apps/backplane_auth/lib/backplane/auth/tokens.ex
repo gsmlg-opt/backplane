@@ -107,6 +107,22 @@ defmodule Backplane.Auth.Tokens do
     end
   end
 
+  @doc "Recheck a previously authenticated grant before executing deferred work, without storing a bearer."
+  def revalidate_resource_grant(id, client_id, subject, resource, scope) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         %Token{type: "access_token", sub: ^subject, client_id: ^client_id} = token <-
+           Repo.get(Token, id, QueryOptions.credentials()),
+         true <- active_token?(token),
+         {:ok, ^resource} <- TokenResources.resource_for_token(token),
+         {:ok, _} <- Grants.validate(id, client_id, subject, token.scope),
+         scopes when is_binary(scopes) <- token.scope,
+         true <- Backplane.Clients.scope_matches?(String.split(scopes), scope) do
+      :ok
+    else
+      _ -> {:error, :forbidden}
+    end
+  end
+
   @spec verify_resource_access_token(String.t(), Resources.key()) ::
           {:ok, map()} | {:error, :invalid_token} | :not_oauth
   def verify_resource_access_token(encoded, resource) do

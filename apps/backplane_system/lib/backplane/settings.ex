@@ -176,6 +176,74 @@ defmodule Backplane.Settings do
       desc: "Backplane MCP sources proxied by host agents"
     },
     # Managed Services
+    "services.image.enabled" => %{
+      value: false,
+      type: "boolean",
+      desc: "Allow the managed MCP image service"
+    },
+    "image.accept_submissions" => %{
+      value: true,
+      type: "boolean",
+      desc: "Accept new image operations"
+    },
+    "image.default_generate_service" => %{
+      value: nil,
+      type: "string",
+      desc: "Default generation service ID"
+    },
+    "image.default_edit_service" => %{value: nil, type: "string", desc: "Default edit service ID"},
+    "image.storage_dir" => %{
+      value: nil,
+      type: "string",
+      desc: "Persistent absolute image directory"
+    },
+    "image.concurrency" => %{
+      value: 4,
+      type: "integer",
+      desc: "Maximum concurrently executing image operations"
+    },
+    "image.owner_concurrency" => %{
+      value: 2,
+      type: "integer",
+      desc: "Maximum concurrent image operations per owner"
+    },
+    "image.queue_limit" => %{value: 64, type: "integer", desc: "Maximum queued image operations"},
+    "image.reference_limit" => %{
+      value: 5,
+      type: "integer",
+      desc: "Maximum reference images per operation"
+    },
+    "image.upload_max_bytes" => %{
+      value: 10_485_760,
+      type: "integer",
+      desc: "Maximum uploaded image bytes"
+    },
+    "image.output_max_bytes" => %{
+      value: 33_554_432,
+      type: "integer",
+      desc: "Maximum original output bytes"
+    },
+    "image.preview_max_bytes" => %{
+      value: 2_097_152,
+      type: "integer",
+      desc: "Maximum encoded preview bytes"
+    },
+    "image.resource_max_bytes" => %{
+      value: 2_097_152,
+      type: "integer",
+      desc: "Maximum encoded inline MCP resource bytes"
+    },
+    "image.max_pixels" => %{
+      value: 32_000_000,
+      type: "integer",
+      desc: "Maximum decoded image pixels"
+    },
+    "image.asset_days" => %{value: 30, type: "integer", desc: "Image asset retention days"},
+    "image.operation_days" => %{
+      value: 90,
+      type: "integer",
+      desc: "Operation and idempotency retention days"
+    },
     "services.day.enabled" => %{
       value: true,
       type: "boolean",
@@ -396,6 +464,9 @@ defmodule Backplane.Settings do
     GenServer.call(__MODULE__, {:set, key, value})
   end
 
+  @doc "Publish a group of related settings after the entire database transaction commits."
+  def set_many(values) when is_map(values), do: GenServer.call(__MODULE__, {:set_many, values})
+
   @type expectation :: {String.t(), term()}
 
   @doc "Get several setting values from one serialized snapshot."
@@ -484,6 +555,32 @@ defmodule Backplane.Settings do
 
   def handle_call({:set, key, value}, _from, state) do
     persist_setting(key, value, state)
+  end
+
+  def handle_call({:set_many, values}, _from, state) do
+    result =
+      Repo.transaction(fn ->
+        Enum.each(Enum.sort(values), fn {key, value} ->
+          case write_setting(key, value) do
+            {:ok, _} -> :ok
+            {:error, reason} -> Repo.rollback(reason)
+          end
+        end)
+      end)
+
+    case result do
+      {:ok, _} ->
+        :ets.insert(@table, Map.to_list(values))
+
+        Enum.each(values, fn {key, value} ->
+          Phoenix.PubSub.broadcast(@pubsub, @topic, {:setting_changed, key, value})
+        end)
+
+        {:reply, :ok, state}
+
+      error ->
+        {:reply, error, state}
+    end
   end
 
   def handle_call({:set_if, key, value, expectations}, _from, state) do
