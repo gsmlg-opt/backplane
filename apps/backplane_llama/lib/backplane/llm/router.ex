@@ -8,6 +8,7 @@ defmodule Backplane.LLM.Router do
   - GET  /v1/models                    — aggregated model listing
   - GET  /v1/codex/models               — explicit Codex model catalog
   - GET  /v1/realtime/models            — configured Realtime model listing
+  - GET / POST /v1/live/sessions        — OpenAI Live WebSocket / WebRTC session creation
   - POST /v1/messages                  — Anthropic Messages API
   - POST /v1/embeddings                — OpenAI-compatible Embeddings API
   - POST /v1/chat/completions          — OpenAI Chat Completions API
@@ -199,6 +200,10 @@ defmodule Backplane.LLM.Router do
 
   get "/v1/realtime" do
     Backplane.LLM.OpenAI.RealtimeWebSocket.call(conn)
+  end
+
+  get "/v1/live/sessions" do
+    Backplane.LLM.OpenAI.LiveWebSocket.call(conn)
   end
 
   get "/v1/responses/:response_id" do

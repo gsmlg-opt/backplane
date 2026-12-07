@@ -7352,3 +7352,18 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "← Host agent"
 msgstr ""
+
+#: lib/backplane/admin/live/openai_proxy_live.ex:90
+#, elixir-autogen, elixir-format
+msgid "OpenAI Live"
+msgstr ""
+
+#: lib/backplane/admin/live/openai_proxy_live.ex:91
+#, elixir-autogen, elixir-format
+msgid "Configure GPT-Live voice sessions over WebSocket or WebRTC."
+msgstr ""
+
+#: lib/backplane/admin/live/openai_proxy_live.ex:518
+#, elixir-autogen, elixir-format
+msgid "Set session.model to provider/model when starting a Live session."
+msgstr ""

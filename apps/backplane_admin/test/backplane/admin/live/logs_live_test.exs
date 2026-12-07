@@ -402,7 +402,7 @@ defmodule Backplane.Admin.LogsLiveTest do
     groups = [
       {"images", "Image Logs", ~w(images/generations images/edits)},
       {"audio", "Audio Logs",
-       ~w(audio/speech audio/transcriptions audio.speech audio.transcriptions audio.preview.speech realtime/client_secrets realtime/calls realtime.connection)},
+       ~w(audio/speech audio/transcriptions audio.speech audio.transcriptions audio.preview.speech realtime/client_secrets realtime/calls realtime.connection live/sessions live.connection)},
       {"decisions", "Decision Logs", ~w(decisions)},
       {"embeddings", "Embedding Logs", ~w(embeddings)},
       {"llm", "LLM Logs", ~w(responses)}

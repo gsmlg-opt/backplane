@@ -41,6 +41,7 @@ defmodule Backplane.Admin.Router do
     live("/llama/openai/speech", OpenAIProxyLive, :speech)
     live("/llama/openai/transcription", OpenAIProxyLive, :transcription)
     live("/llama/openai/realtime", OpenAIProxyLive, :realtime)
+    live("/llama/openai/live", OpenAIProxyLive, :live)
     get("/api-proxy/embeddings", PageController, :legacy_embedding)
     get("/api-proxy/audio", PageController, :legacy_audio)
     get("/api-proxy/openai/:kind", PageController, :legacy_openai)

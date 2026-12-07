@@ -240,6 +240,115 @@ defmodule Backplane.LLM.OpenAI.HTTPTest do
     assert result.status == 401
   end
 
+  test "Live WebRTC setup rewrites the session model and preserves the SDP and delegation", %{
+    token: token
+  } do
+    session = %{
+      "model" => "native-openai/gpt-live-1.1",
+      "delegation" => %{"type" => "responses", "responses" => %{"model" => "worker-model"}}
+    }
+
+    transport = %{"type" => "webrtc", "sdp" => "v=0\r\na=sendrecv\r\n"}
+    body = %{"session" => session, "transport" => transport}
+    answer = ~s({"session":{"id":"live_123"},"transport":{"type":"webrtc","sdp":"answer"}})
+
+    server =
+      BackplaneLlama.Test.HTTPServer.open("POST", "/v1/live/sessions", fn upstream ->
+        {:ok, received, upstream} = read_body(upstream)
+
+        assert Formata.JSON.decode!(received) ==
+                 put_in(body, ["session", "model"], "gpt-live-1.1")
+
+        assert get_req_header(upstream, "authorization") == ["Bearer native-upstream-key"]
+        assert get_req_header(upstream, "cookie") == []
+        assert get_req_header(upstream, "api-key") == []
+        assert get_req_header(upstream, "x-backplane-diagnostics-origin-token") == []
+        assert get_req_header(upstream, "openai-safety-identifier") == ["hashed-user"]
+
+        upstream = upstream |> put_resp_content_type("application/json") |> send_chunked(201)
+        {:ok, upstream} = chunk(upstream, answer)
+        upstream
+      end)
+
+    configure(:live, "gpt-live-1.1", server.port)
+
+    result =
+      conn(:post, "/v1/live/sessions", Formata.JSON.encode!(body))
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("authorization", "Bearer #{token}")
+      |> put_req_header("api-key", "private-client-key")
+      |> put_req_header("cookie", "private-client-cookie")
+      |> put_req_header("x-backplane-diagnostics-origin-token", "internal-token")
+      |> put_req_header("openai-safety-identifier", "hashed-user")
+      |> ProxyPlug.call([])
+
+    assert result.status == 201
+    assert result.resp_body == answer
+  end
+
+  test "Live WebRTC enforces the response budget for chunked signaling answers", %{token: token} do
+    path = "/v1/live/sessions"
+
+    server =
+      BackplaneLlama.Test.HTTPServer.open("POST", path, fn upstream ->
+        upstream = upstream |> put_resp_content_type("application/json") |> send_chunked(201)
+        {:ok, upstream} = chunk(upstream, String.duplicate("x", 33))
+        upstream
+      end)
+
+    service = configure(:live, "voice", server.port)
+    {:ok, _} = Service.update(service, %{max_response_bytes: 32})
+
+    body =
+      Formata.JSON.encode!(%{
+        session: %{model: "voice"},
+        transport: %{type: "webrtc", sdp: "v=0"}
+      })
+
+    result = request(token, path, body)
+    assert result.status == 502
+    assert result.private[:relayixir_proxy_error] == :response_too_large
+  end
+
+  test "Live WebRTC creation requires an independent route, session model and WebRTC offer", %{
+    token: token
+  } do
+    path = "/v1/live/sessions"
+
+    body = %{
+      "session" => %{"model" => "voice"},
+      "transport" => %{"type" => "webrtc", "sdp" => "v=0"}
+    }
+
+    realtime = configure(:realtime, "voice", 1)
+    assert request(token, path, Formata.JSON.encode!(body)).status == 404
+
+    {:ok, _} =
+      Service.create(%{
+        provider_id: realtime.provider_id,
+        kind: :live,
+        models: ["voice"],
+        default_model: "voice"
+      })
+
+    assert conn(:post, path, "invalid") |> ProxyPlug.call([]) |> Map.fetch!(:status) == 401
+    assert request(token, path, "v=0", "application/sdp").status == 415
+    assert request(token, path <> "?model=other", Formata.JSON.encode!(body)).status == 400
+
+    assert request(token, path, Formata.JSON.encode!(put_in(body, ["session", "model"], "other"))).status ==
+             404
+
+    for invalid <- [
+          Map.put(body, "session", %{}),
+          put_in(body, ["session", "model"], " "),
+          put_in(body, ["session", "model"], " voice "),
+          Map.put(body, "transport", %{"type" => "sip", "destination" => "+12025550100"}),
+          Map.put(body, "transport", %{"type" => "webrtc"})
+        ] do
+      assert request(token, path, Formata.JSON.encode!(invalid)).status == 400
+    end
+  end
+
   test "Realtime client secrets preserve nested session options and returned ephemeral credentials",
        %{token: token} do
     server =

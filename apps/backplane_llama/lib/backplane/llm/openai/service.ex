@@ -13,7 +13,7 @@ defmodule Backplane.LLM.OpenAI.Service do
   alias Backplane.Repo
   alias Backplane.Settings.Credential
 
-  @kinds [:decisions, :images, :embeddings, :speech, :transcription, :realtime]
+  @kinds [:decisions, :images, :embeddings, :speech, :transcription, :realtime, :live]
   @primary_key {:id, :binary_id, autogenerate: true}
   @timestamps_opts [type: :utc_datetime_usec]
   schema "llm_openai_services" do
@@ -304,7 +304,7 @@ defmodule Backplane.LLM.OpenAI.Service do
   end
 
   defp validate_realtime_budgets(changeset) do
-    if get_field(changeset, :kind) == :realtime do
+    if get_field(changeset, :kind) in [:realtime, :live] do
       changeset
       |> validate_required([:realtime_max_input_bytes, :realtime_max_output_bytes])
       |> validate_number(:realtime_max_input_bytes,

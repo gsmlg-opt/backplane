@@ -136,7 +136,8 @@ defmodule Backplane.Admin.LayoutsTest do
           "/llama/embedding",
           "/llama/openai/speech",
           "/llama/openai/transcription",
-          "/llama/openai/realtime"
+          "/llama/openai/realtime",
+          "/llama/openai/live"
         ] do
       assert Enum.any?(llama, &(&1.path == path))
       assert Layouts.active_top_nav?(path, :llama)

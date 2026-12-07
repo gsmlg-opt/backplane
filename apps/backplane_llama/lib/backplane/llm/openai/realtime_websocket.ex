@@ -20,21 +20,8 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket do
     with {:ok, model} <- query_model(conn),
          :ok <- upgrade_request(conn),
          {:ok, route} <- Service.resolve(:realtime, model),
-         {:ok, policy, headers} <- Policy.pin(route, conn),
-         {:ok, url} <- upstream_url(route),
-         {:ok, proxy} <- Backplane.OutboundProxies.resolve(route.provider),
-         {:ok, session} <-
-           DynamicSupervisor.start_child(
-             __MODULE__.Supervisor,
-             {Session,
-              owner: self(),
-              remote_ip: conn.remote_ip,
-              url: url,
-              proxy: proxy,
-              headers: headers(conn, headers),
-              policy: policy,
-              access: access(conn, route)}
-           ) do
+         access = AccessEvent.start(conn, "realtime.connection", :openai_realtime),
+         {:ok, session, policy} <- start_session(conn, route, access) do
       upgrade(conn, session, policy)
     else
       {:error, reason} when reason in [:invalid_model, :invalid_upgrade, :unsupported_query] ->
@@ -53,15 +40,30 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket do
     _ -> error(conn, 503, "realtime_unavailable")
   end
 
-  defp access(conn, route) do
-    access =
-      conn
-      |> AccessEvent.start("realtime.connection", :openai_realtime)
-      |> AccessEvent.put_requested_model(route.requested_model)
-      |> AccessEvent.put_resolution(route.provider, route.raw_model, route.api)
-      |> AccessEvent.mark_upstream_start()
+  @doc false
+  def start_session(conn, route, access) do
+    with {:ok, policy, configured} <- Policy.pin(route, conn),
+         {:ok, url} <- upstream_url(route),
+         {:ok, proxy} <- Backplane.OutboundProxies.resolve(route.provider) do
+      access =
+        access
+        |> AccessEvent.put_requested_model(route.requested_model)
+        |> AccessEvent.put_resolution(route.provider, route.raw_model, route.api)
+        |> AccessEvent.mark_upstream_start()
 
-    %{access | stream?: true}
+      opts = [
+        owner: self(),
+        remote_ip: conn.remote_ip,
+        url: url,
+        proxy: proxy,
+        headers: headers(conn, configured),
+        policy: policy,
+        access: %{access | stream?: true}
+      ]
+
+      with {:ok, session} <- DynamicSupervisor.start_child(__MODULE__.Supervisor, {Session, opts}),
+           do: {:ok, session, policy}
+    end
   end
 
   defp upgrade(conn, session, policy) do
@@ -110,7 +112,8 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket do
     _ -> {:error, :unsupported_query}
   end
 
-  defp upgrade_request(conn) do
+  @doc false
+  def upgrade_request(conn) do
     with :ok <- Adapter.validate_upgrade(conn),
          [key] <- get_req_header(conn, "sec-websocket-key"),
          {:ok, decoded} <- Base.decode64(key),
@@ -123,7 +126,13 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket do
   end
 
   defp upstream_url(route) do
-    uri = URI.parse(Service.url(route, "realtime"))
+    {path, query} =
+      case route.service.kind do
+        :realtime -> {"realtime", URI.encode_query(%{"model" => route.raw_model})}
+        :live -> {"live/sessions", nil}
+      end
+
+    uri = URI.parse(Service.url(route, path))
 
     if uri.scheme in ["http", "https"] and is_binary(uri.host) and uri.host != "" and
          is_nil(uri.userinfo) and is_nil(uri.query) and is_nil(uri.fragment) do
@@ -131,7 +140,7 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket do
        URI.to_string(%{
          uri
          | scheme: if(uri.scheme == "https", do: "wss", else: "ws"),
-           query: URI.encode_query(%{"model" => route.raw_model})
+           query: query
        })}
     else
       {:error, :invalid_upstream_endpoint}

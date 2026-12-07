@@ -12,10 +12,16 @@ defmodule Backplane.LLM.OpenAI.Dispatch do
     "/v1/images/edits" => {:images, "images/edits"},
     "/v1/audio/speech" => {:speech, "audio/speech"},
     "/v1/audio/transcriptions" => {:transcription, "audio/transcriptions"},
+    "/v1/live/sessions" => {:live, "live/sessions"},
     "/v1/realtime/client_secrets" => {:realtime, "realtime/client_secrets"},
     "/v1/realtime/calls" => {:realtime, "realtime/calls"}
   }
   def init(opts), do: opts
+
+  def call(%{method: "POST", request_path: "/v1/live/sessions", query_string: query} = conn, _)
+      when query != "" do
+    error(conn, :unsupported_query) |> halt()
+  end
 
   def call(%{method: "POST", request_path: path} = conn, _) when is_map_key(@paths, path) do
     {kind, upstream_path} = Map.fetch!(@paths, path)
@@ -149,6 +155,9 @@ defmodule Backplane.LLM.OpenAI.Dispatch do
     result =
       HttpPlug.call(outgoing, upstream,
         body: body,
+        # Live signaling returns one JSON answer. Collect it under the service
+        # response limit even when the upstream omits Content-Length.
+        map_response_body: if(route.service.kind == :live, do: &Function.identity/1),
         on_response_body: fn bytes ->
           UsageAccumulator.scan_chunk(acc, bytes)
           :ok
@@ -166,6 +175,11 @@ defmodule Backplane.LLM.OpenAI.Dispatch do
     )
 
     result
+  end
+
+  defp strip_auth(%{request_path: "/v1/live/sessions"} = conn) do
+    allowed = ~w(content-type accept connection openai-safety-identifier x-client-request-id)
+    %{conn | req_headers: Enum.filter(conn.req_headers, fn {key, _} -> key in allowed end)}
   end
 
   defp strip_auth(conn) do
@@ -186,6 +200,15 @@ defmodule Backplane.LLM.OpenAI.Dispatch do
   defp request_type(%{type: :json, params: %{"session" => session}}, "realtime/client_secrets")
        when is_map(session),
        do: :ok
+
+  defp request_type(
+         %{type: :json, params: %{"transport" => %{"type" => "webrtc", "sdp" => sdp}}},
+         "live/sessions"
+       )
+       when is_binary(sdp) and sdp != "",
+       do: :ok
+
+  defp request_type(%{type: :json}, "live/sessions"), do: {:error, :invalid_transport}
 
   defp request_type(%{type: :json}, path)
        when path in [

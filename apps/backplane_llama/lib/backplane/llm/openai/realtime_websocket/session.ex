@@ -1,9 +1,9 @@
 defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Session do
   @moduledoc """
-  Owns one native Realtime upstream connection, from handshake through cleanup.
+  Owns one native Realtime or Live upstream connection, from handshake through cleanup.
 
-  A temporary supervised child is opened before the downstream upgrade. The
-  request process owns it until the WebSock callback attaches; either owner's
+  Realtime opens this child before upgrade, and Live opens it on session.start.
+  The caller owns it until the WebSock callback attaches; either owner's
   death closes the upstream. It never reconnects or replays a possible submission.
   Only one upstream message is delivered at a time, and acknowledgement follows
   the downstream server's completed local write. Cleanup is not cancellation of
@@ -103,7 +103,7 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Session do
            pending: nil,
            pending_timer: nil,
            terminal: nil,
-           error_code: "realtime_connection_closed",
+           error_code: "connection_closed",
            write: nil,
            max_outbound: message_limit
          }}
@@ -171,7 +171,7 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Session do
 
       {:error, :input_budget_exceeded} ->
         {:stop, :normal, {:error, :input_budget_exceeded},
-         %{state | terminal: 1009, error_code: "realtime_input_budget_exceeded"}}
+         %{state | terminal: 1009, error_code: "input_budget_exceeded"}}
 
       {:error, code} ->
         {:reply, {:error, code}, state}
@@ -238,7 +238,7 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Session do
       {:noreply, state}
     else
       WebSocket.acknowledge(state.socket, ref)
-      terminal(%{state | error_code: "realtime_output_budget_exceeded"}, 1009)
+      terminal(%{state | error_code: "output_budget_exceeded"}, 1009)
     end
   end
 
@@ -284,9 +284,7 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Session do
   def handle_info({:write_expired, ref}, %{write: %{ref: ref}} = state), do: terminal(state, 1011)
 
   def handle_info({:delivery_expired, ref}, %{pending: {_bytes, ref}} = state),
-    do:
-      {:stop, :normal,
-       fail_write(%{state | terminal: 1011, error_code: "realtime_delivery_timeout"})}
+    do: {:stop, :normal, fail_write(%{state | terminal: 1011, error_code: "delivery_timeout"})}
 
   def handle_info(:session_expired, state), do: {:stop, :normal, fail_write(state)}
 
@@ -325,7 +323,10 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Session do
         true -> :error
       end
 
-    # Realtime usage events remain native downstream bytes. Connection records
+    prefix = if access.api_surface == "openai_live", do: "live_", else: "realtime_"
+    error_code = prefix <> state.error_code
+
+    # Native usage events remain native downstream bytes. Connection records
     # deliberately leave token totals unavailable rather than infer billing.
     AccessEvent.finalize(
       %{access | request_bytes: state.input_bytes},
@@ -333,8 +334,8 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Session do
       outcome,
       response_bytes: state.output_bytes,
       error_kind: :transport,
-      error_code: state.error_code,
-      error_reason: state.error_code
+      error_code: error_code,
+      error_reason: error_code
     )
   end
 

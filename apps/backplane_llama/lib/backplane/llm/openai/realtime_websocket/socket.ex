@@ -1,6 +1,6 @@
 defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Socket do
   @moduledoc """
-  Native JSON text-message downstream for a caller-owned Realtime session.
+  Native JSON text-message downstream for an established Realtime or Live session.
 
   Ping/pong are hop-local. No application interrupt or cancellation is inferred
   from a Close frame or downstream disconnect.
@@ -29,11 +29,16 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Socket do
       when code in [:submission_unknown, :session_unavailable, :policy_unavailable] ->
         {:stop, :normal, {1011, "Request outcome uncertain; do not replay"}, state}
 
+      {:error, :message_too_big} ->
+        {:stop, :normal, {1009, "Message exceeds input limit"}, state}
+
       {:error, :input_budget_exceeded} ->
-        {:stop, :normal, {1009, "Realtime input budget exceeded"}, state}
+        {:stop, :normal,
+         {1009, Map.get(state, :protocol, "Realtime") <> " input budget exceeded"}, state}
 
       {:error, _} ->
-        {:stop, :normal, {1008, "Realtime event rejected"}, state}
+        {:stop, :normal, {1008, Map.get(state, :protocol, "Realtime") <> " event rejected"},
+         state}
     end
   end
 

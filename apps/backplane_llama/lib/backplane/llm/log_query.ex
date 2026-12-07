@@ -14,7 +14,8 @@ defmodule Backplane.LLM.LogQuery do
     images: ~w(images/generations images/edits),
     audio: ~w(audio/speech audio/transcriptions audio.speech audio.transcriptions
               audio.preview.speech audio.preview.transcriptions
-              realtime/client_secrets realtime/calls realtime.connection),
+              realtime/client_secrets realtime/calls realtime.connection
+              live/sessions live.connection),
     decisions: ~w(decisions),
     embeddings: ~w(embeddings)
   }

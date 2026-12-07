@@ -1,8 +1,8 @@
 defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Policy do
   @moduledoc """
-  Pins a native Realtime model and credential context for one connection.
+  Pins a native Realtime or Live model and credential context for one connection.
 
-  Realtime events are opaque JSON objects. Only model identifiers are rewritten;
+  Voice events are opaque JSON objects. Only model identifiers are rewritten;
   all other valid events retain their original bytes, including future events.
   """
 
@@ -24,6 +24,7 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Policy do
         |> Map.put(:fingerprint, fingerprint(route, credential))
 
       with :ok <- current?(policy),
+           :ok <- admit_connection(policy),
            do:
              {:ok, Map.put(policy, :revalidated_at, System.monotonic_time(:millisecond)), headers}
     else
@@ -32,11 +33,19 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Policy do
     end
   end
 
+  # Live receives its model after the downstream upgrade. Recheck the original
+  # principal and charge the new session before opening the provider connection.
+  defp admit_connection(%{service: %{kind: :live}} = policy) do
+    with :ok <- authorize(policy.principal), do: rate_limit(policy.provider)
+  end
+
+  defp admit_connection(_policy), do: :ok
+
   def prepare(policy, bytes) do
     with true <- is_binary(bytes) and byte_size(bytes) <= max_bytes(policy),
          {:ok, %{"type" => type} = event} when is_binary(type) and type != "" <- decode(bytes),
          {:ok, policy} <- revalidate(policy, type),
-         {:ok, rewritten} <- rewrite_models(event, policy),
+         {:ok, rewritten, policy} <- prepare_models(event, policy),
          :ok <- response_rate_limit(type, policy.provider),
          encoded <- if(rewritten == event, do: bytes, else: Formata.JSON.encode!(rewritten)) do
       {:ok, encoded, policy}
@@ -47,6 +56,7 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Policy do
     end
   end
 
+  def max_message_bytes, do: @max_bytes
   def max_bytes(policy), do: min(@max_bytes, policy.service.realtime_max_input_bytes)
 
   defp revalidate(policy, type) do
@@ -55,7 +65,8 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Policy do
     # Audio append events arrive many times per second. Check current authority
     # at most once per second for those events; state changes and explicit
     # generation always check immediately before upstream admission.
-    if type in ["session.update", "response.create"] or now - policy.revalidated_at >= 1_000 do
+    if type in ["session.start", "session.update", "response.create"] or
+         now - policy.revalidated_at >= 1_000 do
       with :ok <- authorize(policy.principal),
            :ok <- current?(policy),
            do: {:ok, %{policy | revalidated_at: now}}
@@ -74,11 +85,26 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Policy do
     end
   end
 
-  defp rewrite_models(event, policy) do
+  defp prepare_models(%{"type" => "session.start"}, %{live_started: true}),
+    do: {:error, :session_already_started}
+
+  defp prepare_models(%{"type" => type} = event, %{service: %{kind: :live}} = policy)
+       when type in ["session.start", "session.update"] do
+    # delegation.responses.model selects a separate backend; only the outer
+    # session model belongs to the provider route.
+    with {:ok, event} <- rewrite_nested(event, "session", policy) do
+      policy = if type == "session.start", do: Map.put(policy, :live_started, true), else: policy
+      {:ok, event, policy}
+    end
+  end
+
+  defp prepare_models(event, %{service: %{kind: :live}} = policy), do: {:ok, event, policy}
+
+  defp prepare_models(event, policy) do
     with {:ok, event} <- rewrite_model(event, policy),
          {:ok, event} <- rewrite_nested(event, "session", policy),
          {:ok, event} <- rewrite_nested(event, "response", policy) do
-      {:ok, event}
+      {:ok, event, policy}
     end
   end
 
@@ -104,7 +130,7 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Policy do
   defp rewrite_model(object, _policy), do: {:ok, object}
 
   defp current?(policy) do
-    with {:ok, route} <- Service.resolve(:realtime, policy.requested_model),
+    with {:ok, route} <- Service.resolve(policy.service.kind, policy.requested_model),
          %Credential{} = credential <- Repo.get_by(Credential, name: route.provider.credential),
          true <- route.raw_model == policy.raw_model,
          true <- fingerprint(route, credential) == policy.fingerprint do

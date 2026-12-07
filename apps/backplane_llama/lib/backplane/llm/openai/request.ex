@@ -63,6 +63,13 @@ defmodule Backplane.LLM.OpenAI.Request do
 
   def parse(_, _), do: {:error, :unsupported_media_type}
 
+  def model(%{type: :json, params: %{"session" => %{"model" => model}}}, :live)
+      when is_binary(model) and byte_size(model) in 1..1024 do
+    if String.trim(model) == model, do: {:ok, model}, else: {:error, :invalid_model}
+  end
+
+  def model(_, :live), do: {:error, :invalid_model}
+
   def model(%{type: :json, params: params}, :realtime), do: nested_model(params)
   def model(%{type: :json, params: params}, _), do: model_value(params["model"])
   def model(%{type: :sdp}, _), do: {:ok, nil}
@@ -95,7 +102,7 @@ defmodule Backplane.LLM.OpenAI.Request do
       request.body
     else
       params =
-        if kind == :realtime,
+        if kind in [:live, :realtime],
           do: put_session_model(request.params, raw),
           else: Map.put(request.params, "model", raw)
 

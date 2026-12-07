@@ -144,6 +144,11 @@ defmodule Backplane.Admin.Layouts do
             label: dgettext("navigation", "Realtime"),
             path: "/llama/openai/realtime",
             icon: "broadcast"
+          },
+          %{
+            label: dgettext("navigation", "Live"),
+            path: "/llama/openai/live",
+            icon: "waveform"
           }
         ]
 

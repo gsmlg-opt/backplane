@@ -23,6 +23,9 @@ defmodule Backplane.LLM.ResourceAuthorization do
   def required_scope(%Plug.Conn{method: "GET", request_path: "/v1/realtime"}),
     do: "llm::invoke"
 
+  def required_scope(%Plug.Conn{method: "GET", path_info: ["v1", "live", "sessions"]}),
+    do: "llm::invoke"
+
   def required_scope(%Plug.Conn{method: "GET", path_info: ["v1", "realtime", "models"]}),
     do: "llm::models"
 

@@ -1,6 +1,6 @@
 # Native OpenAI API proxy
 
-Backplane separates provider connections from API configuration under **Llama**. **Providers** stores one default Base URL and credential references. **LLM** configures protocol-specific URLs, headers, backend parameters and conversation APIs; Decisions, Images, Embeddings, Text to Speech, Transcription and Realtime have their own configuration pages. Every API configuration references an existing Provider. Opening or saving configuration does not run paid API probes.
+Backplane separates provider connections from API configuration under **Llama**. **Providers** stores one default Base URL and credential references. **LLM** configures protocol-specific URLs, headers, backend parameters and conversation APIs. Decisions, Images, Embeddings, Text to Speech, Transcription, Realtime and Live have their own configuration pages. Every API configuration references an existing Provider. Opening or saving configuration does not run paid API probes.
 
 ## Configuration
 
@@ -19,6 +19,7 @@ Provider edits do not change conversation protocols or any other API policy. Cre
 | Text to Speech | `/llama/openai/speech` | `POST /v1/audio/speech` |
 | Transcription | `/llama/openai/transcription` | `POST /v1/audio/transcriptions` |
 | Realtime | `/llama/openai/realtime` | WebSocket `GET /v1/realtime`, `POST /v1/realtime/client_secrets`, `POST /v1/realtime/calls` |
+| Live | `/llama/openai/live` | WebSocket `GET /v1/live/sessions`, WebRTC `POST /v1/live/sessions` |
 | MiniMax Audio | `/llama/audio` | Existing adapted speech/transcription and previews |
 
 ### Model selection and status
@@ -50,6 +51,30 @@ All public operations require existing Backplane `/v1` resource authentication a
 Native status codes, error bodies, content types, response bytes and streaming events pass through. Requests are submitted once. The gateway never retries a possibly accepted POST, normalizes audio/image output into chat messages or fabricates usage. Configure SDK clients with `max_retries=0` when the caller must also avoid automatic replay.
 
 Upload and output limits are local proxy policy, independent of upstream per-model limits. The native HTTP parser buffers a bounded request body to select and rewrite model fields; it does not transcode, inspect audio duration or validate media containers. Keep ingress body/concurrency limits appropriate for available memory. MiniMax media conversion and sandbox limits are separate. Payloads and API keys are not saved in configuration or CRUD audit events; access records contain safe routing and outcome metadata.
+
+## Live
+
+Apply migration `20261207000000`, then open **Llama → Live → Add**, select the OpenAI Platform provider and save. For an allowlist, enter raw voice model IDs such as `gpt-live-1.1`. Each client supplies `session.model` and a Backplane bearer credential with `llm::invoke`. Use `provider/model` to choose a specific route. Backplane injects the provider's key on the upstream connection.
+
+**WebSocket.** Connect to `/v1/live/sessions` without query parameters. Send the first text frame within 15 seconds. For a provider named `openai`, a minimal start using client delegation is:
+
+```json
+{"type":"session.start","session":{"model":"openai/gpt-live-1.1","delegation":{"type":"client"}}}
+```
+
+Wait for `session.started` before sending `session.input_audio.append` or other commands. Audio, transcripts, delegation events and provider errors use the native Live protocol. To end gracefully, send `session.close` and read `session.closed` for final provider usage. Input/output byte budgets and session lifetime come from the selected Live configuration. Disconnecting closes the upstream connection. Backplane never reconnects or replays submitted events.
+
+**WebRTC.** From a trusted application server, send JSON to `POST /v1/live/sessions` with the browser's SDP offer:
+
+```json
+{"session":{"model":"openai/gpt-live-1.1","delegation":{"type":"client"}},"transport":{"type":"webrtc","sdp":"<SDP offer>"}}
+```
+
+Use `transport.sdp` from the successful provider response as the browser's remote description. Audio and data-channel events then travel directly between the browser and OpenAI. Both transports preserve `session.delegation.responses.model` when using OpenAI-hosted Responses delegation. The voice-model allowlist governs `session.model`. Delegated model and tool use are billed separately by OpenAI.
+
+These routes create primary WebSocket and WebRTC sessions on the public LLM endpoint. Sideband attachment, stored-session operations and SIP call control are outside this integration. Before rolling back the migration, remove any Live service configurations.
+
+[OpenAI Live guide](https://developers.openai.com/api/docs/guides/live) · [WebSocket](https://developers.openai.com/api/docs/guides/voice-websockets?api=live) · [WebRTC](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live)
 
 ## Realtime
 

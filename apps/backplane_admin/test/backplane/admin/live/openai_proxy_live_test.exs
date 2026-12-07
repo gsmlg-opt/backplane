@@ -26,7 +26,8 @@ defmodule Backplane.Admin.OpenAIProxyLiveTest do
         images: "OpenAI Images",
         speech: "OpenAI Text to Speech",
         transcription: "OpenAI Transcription",
-        realtime: "OpenAI Realtime"
+        realtime: "OpenAI Realtime",
+        live: "OpenAI Live"
       ] do
     test "#{kind} has its own configuration menu", %{conn: conn} do
       {:ok, view, html} = live(conn, "/llama/openai/#{unquote(kind)}")
@@ -185,7 +186,7 @@ defmodule Backplane.Admin.OpenAIProxyLiveTest do
     conn: conn,
     provider: provider
   } do
-    for kind <- [:decisions, :images, :speech, :transcription, :realtime] do
+    for kind <- [:decisions, :images, :speech, :transcription, :realtime, :live] do
       {:ok, view, _} = live(conn, "/llama/openai/#{kind}")
       view |> element("#add-openai-service") |> render_click()
 

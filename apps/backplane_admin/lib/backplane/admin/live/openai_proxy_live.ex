@@ -85,6 +85,16 @@ defmodule Backplane.Admin.OpenAIProxyLive do
     }
   end
 
+  defp page(:live) do
+    %{
+      title: dgettext("admin", "OpenAI Live"),
+      description:
+        dgettext("admin", "Configure GPT-Live voice sessions over WebSocket or WebRTC."),
+      endpoints: ["GET /v1/live/sessions (WebSocket)", "POST /v1/live/sessions (WebRTC)"],
+      example: "gpt-live-1.1"
+    }
+  end
+
   @limits ~w(request_timeout_ms max_request_bytes max_response_bytes realtime_max_input_bytes realtime_max_output_bytes max_session_ms)
   @policy ~w(model_policy image_generation_enabled image_edit_enabled)
 
@@ -386,7 +396,7 @@ defmodule Backplane.Admin.OpenAIProxyLive do
               <code :if={service.model_policy == :allowlist} :for={model <- service.models} class="block break-all text-xs">
                 {service.provider.name}/{model}
               </code>
-              <p :if={service.default_model} class="mt-1 text-xs text-on-surface-variant">
+              <p :if={@kind != :live && service.default_model} class="mt-1 text-xs text-on-surface-variant">
                 {dgettext("admin", "Default: %{model}", model: service.default_model)}
               </p>
             </:col>
@@ -504,17 +514,18 @@ defmodule Backplane.Admin.OpenAIProxyLive do
                   {"allowlist", dgettext("admin", "Restrict to allowed models")}
                 ]} />
                 <.dm_textarea field={@form[:models_text]} label={dgettext("admin", "Allowed model IDs (one per line)")} placeholder={@page.example} rows={3} />
-                <.dm_input field={@form[:default_model]} label={dgettext("admin", "Default model (optional)")} />
-                <p class="text-xs text-on-surface-variant">{dgettext("admin", "Send provider/model to select a route explicitly. An omitted model requires an unambiguous configured default.")}</p>
+                <.dm_input :if={@kind != :live} field={@form[:default_model]} label={dgettext("admin", "Default model (optional)")} />
+                <p :if={@kind != :live} class="text-xs text-on-surface-variant">{dgettext("admin", "Send provider/model to select a route explicitly. An omitted model requires an unambiguous configured default.")}</p>
+                <p :if={@kind == :live} class="text-xs text-on-surface-variant">{dgettext("admin", "Set session.model to provider/model when starting a Live session.")}</p>
                 <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
                   <.dm_input field={@form[:request_timeout_ms]} type="number" label={dgettext("admin", "Request timeout (ms)")} min="1000" />
                   <.dm_input field={@form[:max_request_bytes]} type="number" label={dgettext("admin", "Maximum HTTP request body (bytes)")} min="1" />
                   <.dm_input field={@form[:max_response_bytes]} type="number" label={dgettext("admin", "Maximum HTTP response body (bytes)")} min="1" />
-                  <.dm_input :if={@kind == :realtime} field={@form[:realtime_max_input_bytes]} type="number" label={dgettext("admin", "Cumulative WebSocket input (bytes)")} min="1" max="2147483647" />
-                  <.dm_input :if={@kind == :realtime} field={@form[:realtime_max_output_bytes]} type="number" label={dgettext("admin", "Cumulative WebSocket output (bytes)")} min="1" max="2147483647" />
-                  <.dm_input :if={@kind == :realtime} field={@form[:max_session_ms]} type="number" label={dgettext("admin", "Session lifetime (ms)")} min="1000" />
+                  <.dm_input :if={@kind in [:realtime, :live]} field={@form[:realtime_max_input_bytes]} type="number" label={dgettext("admin", "Cumulative WebSocket input (bytes)")} min="1" max="2147483647" />
+                  <.dm_input :if={@kind in [:realtime, :live]} field={@form[:realtime_max_output_bytes]} type="number" label={dgettext("admin", "Cumulative WebSocket output (bytes)")} min="1" max="2147483647" />
+                  <.dm_input :if={@kind in [:realtime, :live]} field={@form[:max_session_ms]} type="number" label={dgettext("admin", "Session lifetime (ms)")} min="1000" />
                 </div>
-                <p :if={@kind == :realtime} class="text-xs text-on-surface-variant">{dgettext("admin", "WebSocket budgets count JSON bytes over the entire session. New routes default to 512 MiB per direction. Queue limits bound memory independently. HTTP body limits apply to setup requests. WebRTC media travels directly to OpenAI.")}</p>
+                <p :if={@kind in [:realtime, :live]} class="text-xs text-on-surface-variant">{dgettext("admin", "WebSocket budgets count JSON bytes over the entire session. New routes default to 512 MiB per direction. Queue limits bound memory independently. HTTP body limits apply to setup requests. WebRTC media travels directly to OpenAI.")}</p>
               </div>
             </details>
             <div class="flex gap-2">

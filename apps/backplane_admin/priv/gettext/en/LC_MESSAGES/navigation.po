@@ -442,3 +442,8 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "← Managed Services"
 msgstr ""
+
+#: lib/backplane/admin/components/layouts.ex:149
+#, elixir-autogen, elixir-format
+msgid "Live"
+msgstr ""
