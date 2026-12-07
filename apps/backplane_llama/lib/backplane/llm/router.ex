@@ -1109,9 +1109,9 @@ defmodule Backplane.LLM.Router do
       connect_timeout: 10_000,
       max_request_body_size: 50_000_000,
       max_response_body_size: 50_000_000,
-      proxy: :environment,
       inject_request_headers: auth_headers,
       host_forward_mode: :rewrite_to_upstream,
+      proxy: Backplane.OutboundProxies.relay(provider),
       metadata: %{embedding_provider_id: provider.id}
     }
   end

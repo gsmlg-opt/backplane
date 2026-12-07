@@ -51,6 +51,7 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Session do
 
     options = [
       headers: Keyword.fetch!(opts, :headers),
+      proxy: Keyword.get(opts, :proxy),
       mode: :browser,
       delivery: :ack,
       http_version: :http1,
@@ -68,14 +69,6 @@ defmodule Backplane.LLM.OpenAI.RealtimeWebSocket.Session do
       max_send_frames: 1,
       telemetry_url: nil
     ]
-
-    proxy_options =
-      case Keyword.get(opts, :proxy) do
-        nil -> Relayixir.Proxy.EnvironmentProxy.websocket_options(url, @opening_timeout)
-        proxy -> [proxy: proxy]
-      end
-
-    options = options ++ proxy_options
 
     case WebSocket.new(url, Keyword.get(opts, :protocols, []), options) do
       %WebSocket{} = socket ->

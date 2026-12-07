@@ -8,50 +8,24 @@ defmodule Relayixir.Proxy.HttpClient do
 
   require Logger
 
-  alias Relayixir.Proxy.{ConnPool, EnvironmentProxy, RequestGuard, Upstream}
+  alias Relayixir.Proxy.{ConnPool, RequestGuard, Upstream}
 
   defstruct [:upstream, :options, :promise, :controller, :guard, :upload, :response]
 
   @type t :: %__MODULE__{}
 
-  @spec connect(Upstream.t(), map()) :: {:ok, t()} | {:error, :upstream_connect_failed}
-  def connect(upstream, env \\ System.get_env())
+  @spec connect(Upstream.t()) :: {:ok, t()} | {:error, :upstream_connect_failed}
+  def connect(%Upstream{proxy: {:error, _reason}}), do: {:error, :upstream_connect_failed}
 
-  def connect(%Upstream{proxy: {:error, _reason}}, _env), do: {:error, :upstream_connect_failed}
-
-  def connect(%Upstream{} = upstream, env) do
-    {:ok, %__MODULE__{upstream: upstream, options: connect_options(upstream, env)}}
+  def connect(%Upstream{} = upstream) do
+    {:ok, %__MODULE__{upstream: upstream, options: connect_options(upstream)}}
   end
 
   @doc false
-  @spec connect_options(Upstream.t(), map()) :: keyword()
-  def connect_options(%Upstream{} = upstream, env \\ System.get_env()) do
+  @spec connect_options(Upstream.t()) :: keyword()
+  def connect_options(%Upstream{} = upstream) do
     proxy_options =
       case upstream.proxy do
-        :environment ->
-          options =
-            EnvironmentProxy.connect_options(
-              upstream.scheme || :http,
-              upstream.host,
-              upstream.port,
-              env
-            )
-
-          case Keyword.get(options, :proxy) do
-            nil ->
-              []
-
-            {scheme, host, port, _} ->
-              [
-                proxy:
-                  {scheme, host, port,
-                   [
-                     headers: Keyword.get(options, :proxy_headers, []),
-                     timeout: upstream.connect_timeout
-                   ]}
-              ]
-          end
-
         {scheme, host, port, opts} ->
           [proxy: {scheme, host, port, Keyword.put_new(opts, :timeout, upstream.connect_timeout)}]
 

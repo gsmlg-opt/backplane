@@ -37,22 +37,9 @@ defmodule Backplane.LLM.ResponsesWebSocket.SessionTest do
     assert :ok = Session.close(session)
   end
 
-  test "uses the environment proxy before resolving an upstream WebSocket host" do
-    variables = ~w(HTTP_PROXY http_proxy NO_PROXY no_proxy)
-    original = Map.new(variables, &{&1, System.get_env(&1)})
-
-    on_exit(fn ->
-      Enum.each(original, fn
-        {key, nil} -> System.delete_env(key)
-        {key, value} -> System.put_env(key, value)
-      end)
-    end)
-
+  test "uses the selected proxy before resolving an upstream WebSocket host" do
     {proxy_url, listener} = upstream()
     proxy = URI.parse(proxy_url)
-    System.put_env("HTTP_PROXY", "http://#{proxy.host}:#{proxy.port}")
-    System.delete_env("NO_PROXY")
-    System.delete_env("no_proxy")
     parent = self()
 
     peer =
@@ -75,6 +62,7 @@ defmodule Backplane.LLM.ResponsesWebSocket.SessionTest do
       Session.start_link(
         owner: self(),
         url: "ws://responses.example.invalid/v1/responses",
+        proxy: {:http, proxy.host, proxy.port, []},
         headers: [],
         policy: %{}
       )

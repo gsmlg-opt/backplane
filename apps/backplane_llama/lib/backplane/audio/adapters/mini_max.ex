@@ -2,6 +2,7 @@ defmodule Backplane.Audio.Adapters.MiniMax do
   @moduledoc "MiniMax's native TTS and file-transcription wire contracts."
 
   alias Backplane.Audio.{AccessLifecycle, Error, HTTP, Multipart, Stream}
+  alias Backplane.OutboundProxies
   alias Backplane.Settings.Credentials
   alias Backplane.Settings.Credentials.Vault
 
@@ -92,7 +93,8 @@ defmodule Backplane.Audio.Adapters.MiniMax do
 
       case observed_post(
              request,
-             fn ->
+             resolution,
+             fn proxy ->
                HTTP.post(
                  resolution.api_origin,
                  "/v1/t2a_v2",
@@ -101,7 +103,8 @@ defmodule Backplane.Audio.Adapters.MiniMax do
                  deadline,
                  policy["max_provider_response_bytes"],
                  receiver,
-                 initial
+                 initial,
+                 proxy
                )
              end,
              initial
@@ -135,7 +138,8 @@ defmodule Backplane.Audio.Adapters.MiniMax do
 
       case observed_post(
              request,
-             fn ->
+             resolution,
+             fn proxy ->
                HTTP.post(
                  resolution.api_origin,
                  "/v1/t2a_v2",
@@ -144,7 +148,8 @@ defmodule Backplane.Audio.Adapters.MiniMax do
                  deadline,
                  policy["max_provider_response_bytes"],
                  receiver,
-                 []
+                 [],
+                 proxy
                )
              end,
              []
@@ -199,7 +204,8 @@ defmodule Backplane.Audio.Adapters.MiniMax do
 
     case observed_post(
            request,
-           fn ->
+           resolution,
+           fn proxy ->
              HTTP.post(
                resolution.api_origin,
                "/v1/speech_to_text",
@@ -208,7 +214,8 @@ defmodule Backplane.Audio.Adapters.MiniMax do
                deadline,
                policy["max_provider_response_bytes"],
                receiver,
-               []
+               [],
+               proxy
              )
            end,
            []
@@ -228,12 +235,16 @@ defmodule Backplane.Audio.Adapters.MiniMax do
     end
   end
 
-  defp observed_post(request, send_request, initial) do
+  defp observed_post(request, resolution, send_request, initial) do
     observer = request[:observer]
 
-    case AccessLifecycle.dispatched(observer) do
-      :ok ->
-        AccessLifecycle.measure(observer, :upstream_ms, send_request)
+    with {:ok, proxy} <- OutboundProxies.resolve(resolution.provider),
+         :ok <- AccessLifecycle.dispatched(observer) do
+      AccessLifecycle.measure(observer, :upstream_ms, fn -> send_request.(proxy) end)
+    else
+      {:error, :outbound_proxy_unavailable} ->
+        {:error, invalid(503, "Outbound proxy unavailable", "audio_provider_unavailable"),
+         initial}
 
       {:error, :closed} ->
         {:error, invalid(504, "Audio deadline expired", "audio_deadline"), initial}

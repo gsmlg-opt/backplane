@@ -385,7 +385,11 @@ defmodule Backplane.Audio.AccessLifecycleTest do
     request = %{observer: observer, input: "private input", speed: 1.0}
 
     execution = %{
-      resolution: %{model: "speech", api_origin: "http://127.0.0.1:#{port}"},
+      resolution: %{
+        model: "speech",
+        provider: %{outbound_proxy_id: nil},
+        api_origin: "http://127.0.0.1:#{port}"
+      },
       voice: "voice",
       secret: "private key",
       deadline: System.monotonic_time(:millisecond) + 1000,

@@ -4,7 +4,7 @@ defmodule Backplane.LLM.EmbeddingProxyTest do
   import Plug.Conn
   import Plug.Test
 
-  alias Backplane.{Clients, Embedding}
+  alias Backplane.{Clients, Embedding, OutboundProxies}
   alias Backplane.LLM.ProxyPlug
   alias Backplane.Settings.Credentials
 
@@ -18,6 +18,55 @@ defmodule Backplane.LLM.EmbeddingProxyTest do
 
     {:ok, _} = Credentials.store("embedding-route-credential", "embedding-upstream-token", "llm")
     %{client: client, token: token}
+  end
+
+  test "standalone embeddings use their proxy and surface a rejection without dialing the provider",
+       %{token: token} do
+    parent = self()
+
+    origin =
+      BackplaneLlama.Test.HTTPServer.open_any(fn conn ->
+        send(parent, :direct_request)
+        send_resp(conn, 200, "{}")
+      end)
+
+    proxy =
+      BackplaneLlama.Test.HTTPServer.open("POST", "/v1/embeddings", fn conn ->
+        assert get_req_header(conn, "authorization") == ["Bearer embedding-upstream-token"]
+        {:ok, raw, conn} = read_body(conn)
+        assert %{"model" => "vec"} = Formata.JSON.decode!(raw)
+        send_resp(conn, 503, "proxy refused")
+      end)
+
+    {:ok, selected} =
+      OutboundProxies.save(%OutboundProxies{}, %{
+        name: "Embedding proxy",
+        url: "http://127.0.0.1:#{proxy.port}"
+      })
+
+    {:ok, _} =
+      Embedding.create_provider_with_model(%{
+        "name" => "proxy-vector",
+        "base_url" => "http://127.0.0.1:#{origin.port}",
+        "model" => "vec",
+        "enabled" => true,
+        "model_enabled" => true,
+        "credential" => "embedding-route-credential",
+        "outbound_proxy_id" => selected.id
+      })
+
+    result =
+      conn(
+        :post,
+        "/v1/embeddings",
+        Formata.JSON.encode!(%{model: "proxy-vector/vec", input: "vector"})
+      )
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("authorization", "Bearer #{token}")
+      |> ProxyPlug.call(ProxyPlug.init([]))
+
+    assert result.status == 503
+    refute_received :direct_request
   end
 
   for {base_path, upstream_path} <- [

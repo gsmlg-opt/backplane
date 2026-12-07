@@ -18,7 +18,6 @@ defmodule Relayixir.Proxy.Upstream do
           default_request_headers: [{String.t(), String.t()}],
           proxy:
             nil
-            | :environment
             | {:http | :https, String.t(), :inet.port_number(), keyword()}
             | {:error, atom()},
           pool_size: non_neg_integer() | nil,

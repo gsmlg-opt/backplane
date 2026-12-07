@@ -154,12 +154,12 @@ defmodule Relayixir.Proxy.RequestCompletionTest do
       host: if(route == :proxy, do: "origin.invalid", else: "127.0.0.1"),
       port: if(route == :proxy, do: 80, else: port),
       pool_size: if(route == :pooled, do: 2, else: 0),
-      proxy: if(route == :proxy, do: :environment, else: :direct),
+      proxy: if(route == :proxy, do: {:http, "127.0.0.1", port, []}),
       connect_timeout: 1_000,
       request_timeout: 5_000
     }
 
-    {:ok, client} = HttpClient.connect(upstream, %{"HTTP_PROXY" => "http://127.0.0.1:#{port}"})
+    {:ok, client} = HttpClient.connect(upstream)
     client
   end
 

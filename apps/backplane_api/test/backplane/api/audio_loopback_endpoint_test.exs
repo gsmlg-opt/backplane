@@ -5,6 +5,7 @@ defmodule Backplane.Api.AudioLoopbackEndpointTest do
   alias Backplane.Audio.{Binding, Config}
   alias Backplane.Audio.Media.{Admission, Plan, Runner, TempFiles}
   alias Backplane.LLM.{Provider, ProviderModel}
+  alias Backplane.OutboundProxies
   alias Backplane.Settings.Credentials
 
   @moduletag :tmp_dir
@@ -184,7 +185,7 @@ defmodule Backplane.Api.AudioLoopbackEndpointTest do
           }) <> "\r\n\r\n"
   end
 
-  setup %{tmp_dir: dir} do
+  setup %{tmp_dir: dir} = tags do
     observer_owner = self()
     telemetry_id = "observed_audio-#{System.unique_integer([:positive])}"
 
@@ -268,7 +269,27 @@ defmodule Backplane.Api.AudioLoopbackEndpointTest do
     {:ok, {_, port}} = Gaoxy.info(public, :http).local
     credential = "audio-loopback-#{System.unique_integer([:positive])}"
     {:ok, _} = Credentials.store(credential, "native-offline-secret", "llm")
-    {:ok, provider} = Provider.create(%{name: credential, credential: credential, enabled: true})
+
+    {proxy_id, origin_port} =
+      if tags[:provider_proxy] do
+        {:ok, proxy} =
+          OutboundProxies.save(%OutboundProxies{}, %{
+            name: "Audio proxy",
+            url: "http://127.0.0.1:#{native_port}"
+          })
+
+        {proxy.id, 1}
+      else
+        {nil, native_port}
+      end
+
+    {:ok, provider} =
+      Provider.create(%{
+        name: credential,
+        credential: credential,
+        enabled: true,
+        outbound_proxy_id: proxy_id
+      })
 
     {:ok, model} =
       ProviderModel.create(%{provider_id: provider.id, model: "speech", enabled: true})
@@ -280,7 +301,7 @@ defmodule Backplane.Api.AudioLoopbackEndpointTest do
           provider_model_id: model.id,
           operation: operation,
           native_protocol: :minimax,
-          api_origin: "http://127.0.0.1:#{native_port}",
+          api_origin: "http://127.0.0.1:#{origin_port}",
           enabled: true,
           capabilities: %{}
         })
@@ -304,7 +325,9 @@ defmodule Backplane.Api.AudioLoopbackEndpointTest do
     }
   end
 
-  test "six public speech formats contain decodable media with correct geometry", ctx do
+  @tag :provider_proxy
+  test "six public speech formats use the provider proxy and contain decodable media with correct geometry",
+       ctx do
     for {format, profile} <- Plan.speech_profiles() do
       response = speech(ctx, format, "gzip")
       assert response.status == 200
@@ -345,7 +368,8 @@ defmodule Backplane.Api.AudioLoopbackEndpointTest do
     end
   end
 
-  test "ASR JSON and text use native multipart bytes, language header and provider credential",
+  @tag :provider_proxy
+  test "ASR JSON and text use the provider proxy, native multipart bytes, language header and credential",
        ctx do
     for format <- ["json", "text"] do
       response = asr(ctx, format)

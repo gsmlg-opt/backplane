@@ -132,7 +132,6 @@ defmodule Backplane.OutboundProxies do
 
   def relay(upstream) do
     case resolve(upstream) do
-      {:ok, nil} -> :environment
       {:ok, proxy} -> proxy
       {:error, reason} -> {:error, reason}
     end

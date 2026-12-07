@@ -1,4 +1,4 @@
-defmodule Backplane.LLM.WebSocketEnvironmentProxyTest do
+defmodule Backplane.LLM.WebSocketProxyTest do
   use ExUnit.Case, async: false
 
   @proxy_vars ~w(HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy)
@@ -22,9 +22,10 @@ defmodule Backplane.LLM.WebSocketEnvironmentProxyTest do
     @session_module session_module
     @event_tag event_tag
 
-    test "#{session_module} opens through the environment proxy and delivers events" do
+    test "#{session_module} opens through the selected proxy and delivers events" do
       {proxy, port} = listener()
-      System.put_env("HTTP_PROXY", "http://proxy-user:proxy-pass@127.0.0.1:#{port}")
+      System.put_env("NO_PROXY", "*")
+      headers = [{"proxy-authorization", "Basic " <> Base.encode64("proxy-user:proxy-pass")}]
       owner = self()
 
       spawn_link(fn ->
@@ -37,7 +38,13 @@ defmodule Backplane.LLM.WebSocketEnvironmentProxyTest do
         close_reply(socket)
       end)
 
-      session = start_session(@session_module, "ws://origin.invalid/v1/socket?model=test")
+      session =
+        start_session(
+          @session_module,
+          "ws://origin.invalid/v1/socket?model=test",
+          {:http, "127.0.0.1", port, [headers: headers]}
+        )
+
       assert {:ok, %{status: 101}} = @session_module.open(session)
       assert :ok = @session_module.attach(session, self())
       assert_receive {:proxy_request, request}
@@ -54,7 +61,6 @@ defmodule Backplane.LLM.WebSocketEnvironmentProxyTest do
     test "#{session_module} does not fall back to direct origin after proxy failure" do
       {origin, origin_port} = listener()
       {proxy, proxy_port} = listener()
-      System.put_env("HTTP_PROXY", "http://127.0.0.1:#{proxy_port}")
 
       spawn_link(fn ->
         {:ok, socket} = :gen_tcp.accept(proxy, 2000)
@@ -68,16 +74,21 @@ defmodule Backplane.LLM.WebSocketEnvironmentProxyTest do
         :gen_tcp.close(socket)
       end)
 
-      session = start_session(@session_module, "ws://127.0.0.1:#{origin_port}/v1/socket")
+      session =
+        start_session(
+          @session_module,
+          "ws://127.0.0.1:#{origin_port}/v1/socket",
+          {:http, "127.0.0.1", proxy_port, []}
+        )
+
       assert {:error, :upstream_handshake_failed, %{status: 503}} = @session_module.open(session)
       assert {:error, :timeout} = :gen_tcp.accept(origin, 100)
     end
 
-    test "#{session_module} respects NO_PROXY without contacting the proxy" do
+    test "#{session_module} connects directly when only the environment specifies a proxy" do
       {origin, origin_port} = listener()
       {proxy, proxy_port} = listener()
       System.put_env("HTTP_PROXY", "http://127.0.0.1:#{proxy_port}")
-      System.put_env("NO_PROXY", "127.0.0.1")
       owner = self()
 
       spawn_link(fn ->
@@ -98,8 +109,8 @@ defmodule Backplane.LLM.WebSocketEnvironmentProxyTest do
     end
   end
 
-  defp start_session(module, url) do
-    start_supervised!({module, owner: self(), url: url, headers: [], policy: %{}})
+  defp start_session(module, url, proxy \\ nil) do
+    start_supervised!({module, owner: self(), url: url, proxy: proxy, headers: [], policy: %{}})
   end
 
   defp listener do

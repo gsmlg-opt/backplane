@@ -77,7 +77,7 @@ defmodule Backplane.Embedding do
       with %Provider{} = provider <- model.provider,
            {:ok, provider} <-
              provider
-             |> Provider.changeset(provider_attrs(attrs))
+             |> Provider.changeset(provider_attrs(attrs, provider))
              |> Repo.update(),
            {:ok, model} <-
              model
@@ -95,7 +95,11 @@ defmodule Backplane.Embedding do
   @spec soft_delete_provider(Provider.t()) :: {:ok, Provider.t()} | {:error, Ecto.Changeset.t()}
   def soft_delete_provider(%Provider{} = provider) do
     provider
-    |> Ecto.Changeset.change(deleted_at: DateTime.utc_now(), enabled: false)
+    |> Ecto.Changeset.change(
+      deleted_at: DateTime.utc_now(),
+      enabled: false,
+      outbound_proxy_id: nil
+    )
     |> Repo.update()
   end
 
@@ -224,11 +228,12 @@ defmodule Backplane.Embedding do
     end
   end
 
-  defp provider_attrs(attrs) do
+  defp provider_attrs(attrs, provider \\ %Provider{}) do
     %{
       name: attrs["name"],
       credential: attrs["credential"],
       host_service_id: blank_to_nil(attrs["host_service_id"]),
+      outbound_proxy_id: Map.get(attrs, "outbound_proxy_id", provider.outbound_proxy_id),
       base_url: attrs["base_url"],
       enabled: truthy?(attrs["enabled"]),
       default_headers: decode_json_map(attrs["default_headers"])

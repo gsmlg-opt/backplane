@@ -9,11 +9,11 @@ defmodule Backplane.LLM.CodexVersion do
 
   @default "0.0.0"
 
-  @spec current() :: String.t()
-  def current do
+  @spec current(Backplane.HTTPClient.Proxy.t() | nil) :: String.t()
+  def current(proxy \\ nil) do
     Application.get_env(:backplane, :openai_codex_client_version) ||
       System.get_env("OPENAI_CODEX_CLIENT_VERSION") ||
-      latest_release_version() || installed_cli_version() || @default
+      latest_release_version(proxy) || installed_cli_version() || @default
   end
 
   @spec parse_cli_output(String.t()) :: String.t() | nil
@@ -33,14 +33,16 @@ defmodule Backplane.LLM.CodexVersion do
 
   def parse_release(_release), do: nil
 
-  defp latest_release_version do
-    if test_env?() do
+  defp latest_release_version(proxy) do
+    adapter = Application.get_env(:backplane_llama, :codex_release_http_adapter)
+
+    if test_env?() and is_nil(adapter) do
       nil
     else
       url = "https://api.github.com/repos/openai/codex/releases/latest"
 
       with {:ok, %{status: status, body: body}} when status in 200..299 <-
-             github_release_request(url),
+             github_release_request(url, proxy, adapter),
            version when is_binary(version) <- parse_release(body) do
         version
       else
@@ -53,8 +55,10 @@ defmodule Backplane.LLM.CodexVersion do
     Code.ensure_loaded?(Mix) and function_exported?(Mix, :env, 0) and Mix.env() == :test
   end
 
-  defp github_release_request(url) do
+  defp github_release_request(url, proxy, adapter) do
     Backplane.HTTPClient.get(url,
+      adapter: adapter,
+      proxy: proxy,
       headers: [{"accept", "application/vnd.github+json"}, {"user-agent", "backplane"}],
       receive_timeout: 5_000,
       retry: false

@@ -73,7 +73,7 @@ Direct HTTP/1 requests, including pooled requests, and supported explicit HTTP/H
 
 With HTTP Fetch 0.21.14, failed proxy TLS setup reports `cleanup_unconfirmed`: OTP does not return a TLS socket exposing the receiver/sender processes whose termination the barrier would need to confirm. Relayixir preserves that result and retains the aborted guard/controller until the configured request deadline plus its one-second cleanup allowance. Their eventual termination does not upgrade the missing TLS cleanup evidence to success. Cancellation of an established, tracked TLS connection can still confirm cleanup.
 
-Environment-selected HTTP proxies are supported, including CONNECT for HTTPS origins. HTTPS proxy endpoints for HTTP origins use TLS with certificate verification, authenticated absolute-form targets, and the existing NO_PROXY policy. Failed proxy connections never switch to a direct origin request.
+Set the upstream's `proxy` option to route requests through a forward proxy. The default is a direct connection. An HTTPS proxy endpoint for an HTTP origin uses TLS with certificate verification and supports authenticated absolute-form requests. A failed proxy connection returns an error.
 
 Fetch owns terminal upload cleanup, including preconnect failures and early responses. RequestGuard retains only caller-lifetime cancellation and caller-owned upload tracking; the Promise-monitor workaround for #70 has been removed.
 

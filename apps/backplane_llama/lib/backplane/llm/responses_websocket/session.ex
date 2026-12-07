@@ -156,6 +156,7 @@ defmodule Backplane.LLM.ResponsesWebSocket.Session do
 
     options = [
       headers: Keyword.fetch!(opts, :headers),
+      proxy: Keyword.get(opts, :proxy),
       mode: :proxy,
       automatic_pong: true,
       delivery: :ack,
@@ -175,14 +176,6 @@ defmodule Backplane.LLM.ResponsesWebSocket.Session do
       max_send_frames: 2,
       telemetry_url: nil
     ]
-
-    proxy_options =
-      case Keyword.get(opts, :proxy) do
-        nil -> Relayixir.Proxy.EnvironmentProxy.websocket_options(url, opening_timeout)
-        proxy -> [proxy: proxy]
-      end
-
-    options = options ++ proxy_options
 
     case WebSocket.new(url, Keyword.get(opts, :protocols, []), options) do
       %WebSocket{} = socket ->

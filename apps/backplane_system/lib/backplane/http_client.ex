@@ -13,8 +13,8 @@ defmodule Backplane.HTTPClient do
       `:connect_options` (`:timeout`, `:proxy`, `:proxy_headers`)
     * `:connect_address` — dial a caller-validated IP with the original URL
       authority and TLS identity. Requires `redirect: false`.
-    * `:proxy` — an explicit `{scheme, host, port, opts}` tuple, or `:env` to
-      resolve `HTTP(S)_PROXY`/`ALL_PROXY`/`NO_PROXY` (see `Proxy`)
+    * `:proxy` — an explicit `{scheme, host, port, opts}` tuple or `nil` for direct
+      access. This overrides a proxy supplied through `:connect_options`.
     * `:redirect` (default `true`), `:decode_body` (default `true`), `:raw`
     * `:retry` — `:safe_transient` (default, Req semantics: GET/HEAD retry
       no-response failures and 408/429/500/502/503/504), `:transient` (the same
@@ -38,7 +38,6 @@ defmodule Backplane.HTTPClient do
   """
 
   alias Backplane.HTTPClient.Error
-  alias Backplane.HTTPClient.Proxy
   alias Backplane.HTTPClient.Response
 
   @default_timeout 15_000
@@ -92,7 +91,7 @@ defmodule Backplane.HTTPClient do
          headers: build_headers(opts, content_type),
          body: body,
          timeout: timeout,
-         fetch: opts |> fetch_options(method, timeout, url) |> put_retry(opts, method),
+         fetch: opts |> fetch_options(method, timeout) |> put_retry(opts, method),
          decode?: Keyword.get(opts, :decode_body, true) and not Keyword.get(opts, :raw, false),
          into: Keyword.get(opts, :into),
          into_acc: Keyword.get(opts, :into_acc),
@@ -207,7 +206,7 @@ defmodule Backplane.HTTPClient do
   defp put_auth(headers, value) when is_binary(value),
     do: List.keystore(headers, "authorization", 0, {"authorization", value})
 
-  defp fetch_options(opts, method, timeout, url) do
+  defp fetch_options(opts, method, timeout) do
     connect = Keyword.get(opts, :connect_options, [])
     connect_timeout = Keyword.get(connect, :timeout, @default_connect_timeout)
 
@@ -219,7 +218,7 @@ defmodule Backplane.HTTPClient do
       error_mode: :structured,
       http1_reuse: Keyword.get(opts, :http1_reuse, true)
     ]
-    |> put_proxy(opts, connect, url)
+    |> put_proxy(opts, connect)
     |> put_if(:connect_address, Keyword.get(opts, :connect_address))
     |> put_if(:adapter, Keyword.get(opts, :adapter))
     |> put_if(:signal, Keyword.get(opts, :signal))
@@ -231,15 +230,14 @@ defmodule Backplane.HTTPClient do
   defp min_timeout(connect, :infinity), do: connect
   defp min_timeout(connect, timeout), do: min(connect, timeout)
 
-  defp put_proxy(fetch, opts, connect, url) do
-    case Keyword.get(opts, :proxy) || Keyword.get(connect, :proxy) do
+  defp put_proxy(fetch, opts, connect) do
+    case Keyword.get(opts, :proxy, Keyword.get(connect, :proxy)) do
       nil ->
         fetch
 
-      :env ->
-        put_if(fetch, :proxy, Proxy.from_env(url))
-
-      {scheme, host, port, proxy_opts} ->
+      {scheme, host, port, proxy_opts} = proxy ->
+        # Headers for a different configured proxy belong to that proxy alone.
+        connect = if connect[:proxy] in [nil, proxy], do: connect, else: []
         Keyword.put(fetch, :proxy, {scheme, host, port, proxy_options(proxy_opts, connect)})
     end
   end

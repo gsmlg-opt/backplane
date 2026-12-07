@@ -184,7 +184,7 @@ defmodule Backplane.LLM.ModelDiscovery do
 
     Enum.map(details, fn detail ->
       options =
-        Keyword.put(supplemental_http_options(url, headers, proxy), :json, %{model: detail.id})
+        Keyword.put(single_request_options(headers, proxy), :json, %{model: detail.id})
 
       case HTTPClient.post(url, options) do
         {:ok, %{status: status, body: body}} when status in 200..299 and is_map(body) ->
@@ -224,10 +224,10 @@ defmodule Backplane.LLM.ModelDiscovery do
   defp get_sglang_model_info(api, headers, proxy) do
     url = native_discovery_url(api, "/model_info")
 
-    case HTTPClient.get(url, supplemental_http_options(url, headers, proxy)) do
+    case HTTPClient.get(url, single_request_options(headers, proxy)) do
       {:ok, %{status: status}} when status in [404, 405] ->
         fallback_url = native_discovery_url(api, "/get_model_info")
-        HTTPClient.get(fallback_url, supplemental_http_options(fallback_url, headers, proxy))
+        HTTPClient.get(fallback_url, single_request_options(headers, proxy))
 
       result ->
         result
@@ -261,9 +261,8 @@ defmodule Backplane.LLM.ModelDiscovery do
     |> URI.to_string()
   end
 
-  defp supplemental_http_options(url, headers, proxy) do
-    url
-    |> http_options(headers, proxy)
+  defp single_request_options(headers, proxy) do
+    http_options(headers, proxy)
     |> Keyword.put(:redirect, false)
     |> Keyword.put(:retry, false)
   end
@@ -377,10 +376,10 @@ defmodule Backplane.LLM.ModelDiscovery do
   defp get_models(api, headers, proxy, opts \\ []) do
     url = discovery_url(api)
 
-    url = if Keyword.get(opts, :codex, false), do: put_codex_client_version(url), else: url
+    url = if Keyword.get(opts, :codex, false), do: put_codex_client_version(url, proxy), else: url
 
     url
-    |> HTTPClient.get(http_options(url, headers, proxy))
+    |> HTTPClient.get(http_options(headers, proxy))
     |> case do
       {:ok, %{status: status} = response} when status in 200..299 -> {:ok, response}
       {:ok, %{status: status}} -> {:error, "HTTP #{status}"}
@@ -403,7 +402,7 @@ defmodule Backplane.LLM.ModelDiscovery do
 
     url
     |> HTTPClient.post(
-      http_options(url, headers, proxy)
+      http_options(headers, proxy)
       |> Keyword.put(:json, request.body)
       |> Keyword.put(:redirect, false)
       |> Keyword.put(:retry, false)
@@ -474,7 +473,7 @@ defmodule Backplane.LLM.ModelDiscovery do
   defp do_get_google_model_pages(api, headers, proxy, token, seen, details, page_count) do
     url = google_page_url(discovery_url(api), token)
 
-    case HTTPClient.get(url, google_http_options(url, headers, proxy)) do
+    case HTTPClient.get(url, single_request_options(headers, proxy)) do
       {:ok, %{status: status, body: body}} when status in 200..299 and is_map(body) ->
         with {:ok, page_details} <- parse_google_model_details(body, api),
              {:ok, next_token} <- google_next_page_token(body, seen) do
@@ -566,120 +565,14 @@ defmodule Backplane.LLM.ModelDiscovery do
     end
   end
 
-  defp http_options(url, headers, proxy) do
+  defp http_options(headers, proxy) do
     [
       headers: headers,
       receive_timeout: @request_timeout_ms
     ]
-    |> Keyword.merge(if(proxy, do: [], else: default_http_options(url)))
     |> Keyword.merge(Application.get_env(:backplane, :llm_model_discovery_http_options, []))
     |> then(fn opts -> if proxy, do: Keyword.put(opts, :proxy, proxy), else: opts end)
   end
-
-  defp google_http_options(url, headers, proxy) do
-    url
-    |> http_options(headers, proxy)
-    |> Keyword.put(:redirect, false)
-    |> Keyword.put(:retry, false)
-  end
-
-  defp default_http_options(url) do
-    case proxy_connect_options(url) do
-      [] -> []
-      connect_options -> [connect_options: connect_options]
-    end
-  end
-
-  defp proxy_connect_options(url) do
-    uri = URI.parse(url)
-
-    if proxy_bypassed?(uri.host) do
-      []
-    else
-      uri.scheme
-      |> proxy_url_from_env()
-      |> proxy_connect_options_from_url()
-    end
-  end
-
-  defp proxy_url_from_env("https") do
-    env("HTTPS_PROXY") || env("https_proxy") ||
-      env("HTTP_PROXY") || env("http_proxy") ||
-      env("ALL_PROXY") || env("all_proxy")
-  end
-
-  defp proxy_url_from_env("http") do
-    env("HTTP_PROXY") || env("http_proxy") ||
-      env("ALL_PROXY") || env("all_proxy")
-  end
-
-  defp proxy_url_from_env(_scheme), do: nil
-
-  defp proxy_connect_options_from_url(nil), do: []
-
-  defp proxy_connect_options_from_url(proxy_url) do
-    uri = URI.parse(proxy_url)
-    scheme = proxy_scheme(uri.scheme)
-
-    cond do
-      is_nil(scheme) or is_nil(uri.host) ->
-        []
-
-      is_binary(uri.userinfo) and uri.userinfo != "" ->
-        [
-          proxy: proxy_tuple(scheme, uri),
-          proxy_headers: [{"proxy-authorization", "Basic " <> Base.encode64(uri.userinfo)}]
-        ]
-
-      true ->
-        [proxy: proxy_tuple(scheme, uri)]
-    end
-  end
-
-  defp proxy_tuple(scheme, uri) do
-    options = [
-      transport_opts: [timeout: @request_timeout_ms],
-      tunnel_timeout: @request_timeout_ms
-    ]
-
-    {scheme, uri.host, uri.port || default_proxy_port(scheme), options}
-  end
-
-  defp proxy_scheme("http"), do: :http
-  defp proxy_scheme("https"), do: :https
-  defp proxy_scheme(_), do: nil
-
-  defp default_proxy_port(:http), do: 80
-  defp default_proxy_port(:https), do: 443
-
-  defp proxy_bypassed?(nil), do: false
-
-  defp proxy_bypassed?(host) do
-    no_proxy = env("NO_PROXY") || env("no_proxy")
-    no_proxy && no_proxy_match?(String.downcase(host), no_proxy)
-  end
-
-  defp no_proxy_match?(host, no_proxy) do
-    no_proxy
-    |> String.split(",", trim: true)
-    |> Enum.map(&String.trim/1)
-    |> Enum.any?(&no_proxy_entry_match?(host, String.downcase(&1)))
-  end
-
-  defp no_proxy_entry_match?(_host, "*"), do: true
-  defp no_proxy_entry_match?(_host, ""), do: false
-
-  defp no_proxy_entry_match?(host, "*." <> domain) do
-    host == domain or String.ends_with?(host, "." <> domain)
-  end
-
-  defp no_proxy_entry_match?(host, "." <> domain) do
-    host == domain or String.ends_with?(host, "." <> domain)
-  end
-
-  defp no_proxy_entry_match?(host, entry), do: host == entry
-
-  defp env(name), do: System.get_env(name)
 
   @doc false
   def discovery_url(api) do
@@ -1081,8 +974,8 @@ defmodule Backplane.LLM.ModelDiscovery do
     |> Repo.all()
   end
 
-  defp put_codex_client_version(url) do
-    client_version = CodexVersion.current()
+  defp put_codex_client_version(url, proxy) do
+    client_version = CodexVersion.current(proxy)
 
     uri = URI.parse(url)
     query = URI.decode_query(uri.query || "")

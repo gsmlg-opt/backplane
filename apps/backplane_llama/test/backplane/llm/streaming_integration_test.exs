@@ -489,7 +489,7 @@ defmodule Backplane.LLM.StreamingIntegrationTest do
       assert Agent.get(auth_store, &Map.get(&1, :submissions, 0)) == 0
     end
 
-    test "ordinary routes honor environment proxy policy and NO_PROXY", %{
+    test "ordinary routes ignore proxy environment variables", %{
       port: port,
       provider: provider
     } do
@@ -511,25 +511,14 @@ defmodule Backplane.LLM.StreamingIntegrationTest do
 
       Enum.each(~w(NO_PROXY no_proxy), &System.delete_env/1)
 
-      blocked =
+      response =
         raw_llm_request(
           :post,
           "/v1/chat/completions",
           ~S({"model":"test-integration/proxy-policy","messages":[]})
         )
 
-      assert blocked.status == 502
-
-      System.put_env("NO_PROXY", "localhost")
-
-      bypassed =
-        raw_llm_request(
-          :post,
-          "/v1/chat/completions",
-          ~S({"model":"test-integration/proxy-policy","messages":[]})
-        )
-
-      assert bypassed.status == 200
+      assert response.status == 200
     end
 
     test "observer startup failure and observer exit do not fail native forwarding", %{

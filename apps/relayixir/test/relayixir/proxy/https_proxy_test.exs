@@ -33,13 +33,9 @@ defmodule Relayixir.Proxy.HTTPSProxyTest do
         end
       end)
 
-    upstream = upstream("origin.invalid", 80)
-
-    {:ok, client} =
-      HttpClient.connect(upstream, %{
-        "HTTP_PROXY" => "https://user:secret@localhost:#{proxy_port}"
-      })
-
+    headers = [{"proxy-authorization", "Basic " <> Base.encode64("user:secret")}]
+    upstream = upstream("origin.invalid", 80, proxy_port, headers: headers)
+    {:ok, client} = HttpClient.connect(upstream)
     client = trust_local_certificate(client)
 
     {:ok, client, _ref} =
@@ -86,9 +82,7 @@ defmodule Relayixir.Proxy.HTTPSProxyTest do
       end)
 
     {:ok, client} =
-      HttpClient.connect(upstream("origin.invalid", 80), %{
-        "HTTP_PROXY" => "https://localhost:#{proxy_port}"
-      })
+      HttpClient.connect(upstream("origin.invalid", 80, proxy_port))
 
     {:ok, client, ref} =
       HttpClient.send_request(trust_local_certificate(client), "POST", "/upload", [], :stream)
@@ -122,9 +116,7 @@ defmodule Relayixir.Proxy.HTTPSProxyTest do
       end)
 
     {:ok, client} =
-      HttpClient.connect(upstream("origin.invalid", 80), %{
-        "HTTP_PROXY" => "https://localhost:#{proxy_port}"
-      })
+      HttpClient.connect(upstream("origin.invalid", 80, proxy_port))
 
     {:ok, client, _ref} =
       HttpClient.send_request(trust_local_certificate(client), "GET", "/response", [], "")
@@ -164,9 +156,7 @@ defmodule Relayixir.Proxy.HTTPSProxyTest do
       end)
 
     {:ok, client} =
-      HttpClient.connect(upstream("127.0.0.1", origin_port), %{
-        "HTTP_PROXY" => "https://localhost:#{proxy_port}"
-      })
+      HttpClient.connect(upstream("127.0.0.1", origin_port, proxy_port))
 
     started = System.monotonic_time(:millisecond)
     {:ok, client, _ref} = HttpClient.send_request(client, "GET", "/must-use-proxy", [], nil)
@@ -177,46 +167,6 @@ defmodule Relayixir.Proxy.HTTPSProxyTest do
       assert_cleanup(client)
       assert {:error, _tls_error} = Task.await(proxy, 2_000)
       assert {:error, :timeout} = :gen_tcp.accept(origin, 100)
-    after
-      HttpClient.close(client)
-    end
-  end
-
-  test "NO_PROXY bypasses the TLS proxy without leaking its authentication" do
-    {listener, origin_port} = tcp_listener()
-    {proxy_listener, proxy_port} = tls_listener()
-
-    origin =
-      Task.async(fn ->
-        {:ok, socket} = :gen_tcp.accept(listener, 2_000)
-
-        try do
-          request = read_request(:gen_tcp, socket)
-          :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-          request
-        after
-          :gen_tcp.close(socket)
-        end
-      end)
-
-    {:ok, client} =
-      HttpClient.connect(upstream("127.0.0.1", origin_port), %{
-        "HTTP_PROXY" => "https://user:secret@localhost:#{proxy_port}",
-        "NO_PROXY" => "127.0.0.1"
-      })
-
-    refute Keyword.has_key?(client.options, :proxy)
-    {:ok, client, _ref} = HttpClient.send_request(client, "GET", "/direct", [], nil)
-
-    try do
-      assert {:ok, client, events} = HttpClient.recv_response(client, 2_000)
-      assert {:data, "ok"} in events
-      HttpClient.release(client)
-
-      assert {head, ""} = Task.await(origin, 2_000)
-      assert head =~ "GET /direct HTTP/1.1\r\n"
-      refute String.downcase(head) =~ "proxy-authorization"
-      assert {:error, :timeout} = :ssl.transport_accept(proxy_listener, 100)
     after
       HttpClient.close(client)
     end
@@ -257,12 +207,12 @@ defmodule Relayixir.Proxy.HTTPSProxyTest do
     end
   end
 
-  defp upstream(host, port) do
+  defp upstream(host, port, proxy_port, opts \\ []) do
     %Upstream{
       scheme: :http,
       host: host,
       port: port,
-      proxy: :environment,
+      proxy: {:https, "localhost", proxy_port, opts},
       connect_timeout: 1_000,
       request_timeout: 2_000
     }

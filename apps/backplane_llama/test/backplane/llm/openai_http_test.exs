@@ -62,7 +62,7 @@ defmodule Backplane.LLM.OpenAI.HTTPTest do
     assert get_resp_header(result, "retry-after") == ["3"]
   end
 
-  test "native APIs honor environment proxy policy and NO_PROXY", %{token: token} do
+  test "native APIs ignore proxy environment variables", %{token: token} do
     proxy_vars = ~w(HTTP_PROXY http_proxy ALL_PROXY all_proxy NO_PROXY no_proxy)
     previous = Map.new(proxy_vars, &{&1, System.get_env(&1)})
 
@@ -89,8 +89,6 @@ defmodule Backplane.LLM.OpenAI.HTTPTest do
     configure(:decisions, "gpt-6-luna", server.port)
     body = Formata.JSON.encode!(%{model: "native-openai/gpt-6-luna", input: "sample"})
 
-    assert request(token, "/v1/decisions", body).status == 502
-    System.put_env("NO_PROXY", "localhost")
     assert request(token, "/v1/decisions", body).status == 200
   end
 

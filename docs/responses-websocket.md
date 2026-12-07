@@ -84,9 +84,9 @@ protected from caller/default overrides. Codex account/FedRAMP headers come from
 credential metadata. Caller cookies and account/project/organization overrides
 are not forwarded. Upstream URL uses the configured API base plus `/responses`
 (or `/v1/responses` for a base without a path), without forwarding the gateway-only routing query.
-Outbound connections use the shared environment proxy rules (`HTTP_PROXY` for
-`ws`, `HTTPS_PROXY` for `wss`, and `NO_PROXY` for bypass). The WebSocket transport
-supports HTTP proxies, using CONNECT for `wss`.
+Outbound connections use the provider's configured outbound proxy, or connect
+directly when the provider has no proxy. The WebSocket transport uses HTTP
+CONNECT for `wss` through a proxy.
 
 The downstream `101` acknowledges the connection to Backplane. An upstream
 handshake rejection is returned in a native WebSocket `error` event with the

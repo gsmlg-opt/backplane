@@ -6,7 +6,7 @@ defmodule Backplane.Audio.HTTP do
   @read_bytes 16_384
   @write_bytes 32_768
 
-  def post(origin, path, headers, body, deadline, max_bytes, receiver, initial)
+  def post(origin, path, headers, body, deadline, max_bytes, receiver, initial, proxy \\ nil)
       when is_binary(origin) and is_binary(path) and
              (is_function(receiver, 2) or is_function(receiver, 3)) do
     uri = URI.parse(origin)
@@ -27,6 +27,7 @@ defmodule Backplane.Audio.HTTP do
                 body: fetch_body,
                 timeout: timeout,
                 connect_timeout: min(timeout, 10_000),
+                proxy: proxy,
                 http_version: :http1,
                 stream_response: true
               ]

@@ -4,6 +4,7 @@ defmodule Backplane.Admin.EmbeddingLiveTest do
   import Phoenix.LiveViewTest
 
   alias Backplane.Embedding
+  alias Backplane.OutboundProxies
   alias Backplane.LLM.{Provider, ProviderApi}
   alias Backplane.LLM.OpenAI.Service
   alias Backplane.Settings.Credentials
@@ -99,6 +100,47 @@ defmodule Backplane.Admin.EmbeddingLiveTest do
     assert html =~ "Disabled"
     assert html =~ "restricted-embedding/allowed-model"
     refute html =~ "Client-supplied model"
+  end
+
+  test "standalone embedding connection forms save and clear a named outbound proxy", %{
+    conn: conn,
+    credential: credential
+  } do
+    {:ok, proxy} =
+      OutboundProxies.save(%OutboundProxies{}, %{
+        name: "Vector egress",
+        url: "http://proxy.test:3128"
+      })
+
+    {:ok, view, _html} = live(conn, "/llama/embedding/connections")
+    view |> element("#open-embedding-provider-modal") |> render_click()
+
+    fields = %{
+      name: "vector-remote",
+      credential: credential,
+      base_url: "https://vector.test",
+      model: "vec",
+      outbound_proxy_id: proxy.id
+    }
+
+    view |> form("#embedding-provider-form", provider: fields) |> render_submit()
+
+    assert [provider] = Embedding.list_providers()
+    assert provider.outbound_proxy_id == proxy.id
+    [model] = provider.models
+    view |> element("#edit-embedding-model-#{model.id}") |> render_click()
+
+    assert has_element?(
+             view,
+             "select[name='provider[outbound_proxy_id]'] option[value='#{proxy.id}'][selected]"
+           )
+
+    view
+    |> form("#embedding-provider-form", provider: %{outbound_proxy_id: ""})
+    |> render_submit()
+
+    assert [%{outbound_proxy_id: nil}] = Embedding.list_providers()
+    assert {:ok, _deleted} = OutboundProxies.delete(proxy)
   end
 
   test "retains existing embedding connections as a read-only compatibility inventory", %{

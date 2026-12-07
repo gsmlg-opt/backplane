@@ -135,7 +135,7 @@ defmodule Backplane.LLM.OpenAICodexProxyPlugTest do
     end
   end
 
-  test "provider-scoped Codex routes honor environment proxy policy and NO_PROXY", %{
+  test "provider-scoped Codex routes ignore proxy environment variables", %{
     provider: provider
   } do
     proxy_vars = ~w(HTTP_PROXY http_proxy ALL_PROXY all_proxy NO_PROXY no_proxy)
@@ -154,21 +154,12 @@ defmodule Backplane.LLM.OpenAICodexProxyPlugTest do
 
     Enum.each(~w(NO_PROXY no_proxy), &System.delete_env/1)
 
-    blocked =
+    response =
       :post
       |> conn("/v1/providers/#{provider.name}/responses", "raw-body")
       |> OpenAICodexProxyPlug.call([])
 
-    assert blocked.status == 502
-
-    System.put_env("NO_PROXY", "127.0.0.1")
-
-    bypassed =
-      :post
-      |> conn("/v1/providers/#{provider.name}/responses", "raw-body")
-      |> OpenAICodexProxyPlug.call([])
-
-    assert bypassed.status == 201
+    assert response.status == 201
   end
 
   test "model-less History and Notes calls use the same explicit backend as Responses", %{

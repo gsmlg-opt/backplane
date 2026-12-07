@@ -68,6 +68,88 @@ defmodule Backplane.LLM.ModelDiscoveryProxyTest do
     {:ok, %{provider: provider, api: api, old_model: old_model, old_surface: old_surface}}
   end
 
+  test "the GitHub release lookup uses the same egress as the Codex model request", %{
+    provider: provider,
+    api: api
+  } do
+    previous_version = Application.get_env(:backplane, :openai_codex_client_version)
+    previous_adapter = Application.get_env(:backplane_llama, :codex_release_http_adapter)
+    previous_env = System.get_env("OPENAI_CODEX_CLIENT_VERSION")
+
+    Application.delete_env(:backplane, :openai_codex_client_version)
+    System.delete_env("OPENAI_CODEX_CLIENT_VERSION")
+    Application.put_env(:backplane_llama, :codex_release_http_adapter, {HTTP.Test, __MODULE__})
+
+    on_exit(fn ->
+      if previous_version,
+        do: Application.put_env(:backplane, :openai_codex_client_version, previous_version),
+        else: Application.delete_env(:backplane, :openai_codex_client_version)
+
+      if previous_adapter,
+        do: Application.put_env(:backplane_llama, :codex_release_http_adapter, previous_adapter),
+        else: Application.delete_env(:backplane_llama, :codex_release_http_adapter)
+
+      restore_system_env("OPENAI_CODEX_CLIENT_VERSION", previous_env)
+    end)
+
+    {:ok, proxy} =
+      Backplane.OutboundProxies.save(%Backplane.OutboundProxies{}, %{
+        name: "Codex proxy",
+        url: "http://egress.test:3128"
+      })
+
+    {:ok, provider} = Provider.update(provider, %{outbound_proxy_id: proxy.id})
+
+    HTTP.Test.expect(__MODULE__, fn request ->
+      assert request.url.host == "api.github.com"
+      assert request.transport_options[:proxy] == {:http, "egress.test", 3128, []}
+      assert HTTP.Headers.get_all(request.headers, "authorization") == []
+      HTTP.Test.json(%{"tag_name" => "rust-v0.161.2"})
+    end)
+
+    HTTP.Test.expect(__MODULE__, fn request ->
+      assert request.url.host == "chatgpt.com"
+      assert URI.decode_query(request.url.query)["client_version"] == "0.161.2"
+      assert request.transport_options[:proxy] == {:http, "egress.test", 3128, []}
+      HTTP.Test.json(%{"models" => [%{"slug" => "discovered-model"}]})
+    end)
+
+    assert %{discovered: 1, errors: []} = ModelDiscovery.reload_api(provider, api)
+  end
+
+  test "model discovery ignores environment proxies and uses the provider's selected proxy", %{
+    provider: provider,
+    api: api
+  } do
+    previous = Map.new(~w(HTTPS_PROXY NO_PROXY no_proxy), &{&1, System.get_env(&1)})
+    on_exit(fn -> Enum.each(previous, fn {key, value} -> restore_system_env(key, value) end) end)
+    System.put_env("HTTPS_PROXY", "http://environment.invalid:3128")
+    System.delete_env("NO_PROXY")
+    System.delete_env("no_proxy")
+
+    owner = self()
+
+    HTTP.Test.stub(__MODULE__, fn request ->
+      assert request.url.path == "/backend-api/codex/models"
+      send(owner, {:discovery_proxy, request.transport_options[:proxy]})
+      HTTP.Test.json(%{"models" => [%{"slug" => "discovered-model"}]})
+    end)
+
+    assert %{discovered: 1, errors: []} = ModelDiscovery.reload_api(provider, api)
+    assert_received {:discovery_proxy, nil}
+
+    {:ok, proxy} =
+      Backplane.OutboundProxies.save(%Backplane.OutboundProxies{}, %{
+        name: "discovery proxy",
+        url: "http://configured.example:3128"
+      })
+
+    {:ok, provider} = Provider.update(provider, %{outbound_proxy_id: proxy.id})
+    System.put_env("NO_PROXY", "*")
+    assert %{discovered: 1, errors: []} = ModelDiscovery.reload_api(provider, api)
+    assert_received {:discovery_proxy, {:http, "configured.example", 3128, []}}
+  end
+
   test "prefers Codex slugs and refreshes upstream metadata", %{provider: provider, api: api} do
     {:ok, model} =
       ProviderModel.create(%{

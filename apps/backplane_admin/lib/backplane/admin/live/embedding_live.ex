@@ -1,6 +1,8 @@
 defmodule Backplane.Admin.EmbeddingLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.OutboundProxySelect
+
   alias Backplane.LLM.HostServices
   alias Backplane.Embedding
   alias Backplane.Settings.Credentials
@@ -47,6 +49,10 @@ defmodule Backplane.Admin.EmbeddingLive do
        provider_form: to_form(provider_defaults(), as: :provider),
        provider_errors: %{}
      )}
+  end
+
+  def handle_event("change_provider", %{"provider" => params}, socket) do
+    {:noreply, assign(socket, provider_form: to_form(params, as: :provider))}
   end
 
   def handle_event("edit_provider", %{"id" => id}, socket) do
@@ -213,6 +219,7 @@ defmodule Backplane.Admin.EmbeddingLive do
       "name" => "",
       "credential" => "",
       "host_service_id" => "",
+      "outbound_proxy_id" => "",
       "base_url" => "",
       "enabled" => "true",
       "default_headers" => "{}",
@@ -228,6 +235,7 @@ defmodule Backplane.Admin.EmbeddingLive do
       "name" => provider.name,
       "credential" => provider.credential,
       "host_service_id" => provider.host_service_id || "",
+      "outbound_proxy_id" => provider.outbound_proxy_id || "",
       "base_url" => provider.base_url,
       "enabled" => to_string(provider.enabled),
       "default_headers" => encode_json_map(provider.default_headers),
@@ -415,6 +423,7 @@ defmodule Backplane.Admin.EmbeddingLive do
           id="embedding-provider-form"
           for={@provider_form}
           phx-submit="save_provider"
+          phx-change="change_provider"
           class="space-y-5"
         >
           <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -458,6 +467,12 @@ defmodule Backplane.Admin.EmbeddingLive do
             <p class="mt-1 text-xs text-on-surface-variant">{dgettext("admin", "Hosted services use their configured endpoint. Credential is optional for unauthenticated host services.")}</p>
             <.error errors={@provider_errors} field="host_service_id" />
           </div>
+
+          <.outbound_proxy_select
+            :if={@provider_form[:host_service_id].value in [nil, ""]}
+            field={@provider_form[:outbound_proxy_id]}
+            error={@provider_errors["outbound_proxy_id"]}
+          />
 
           <div>
             <.dm_input

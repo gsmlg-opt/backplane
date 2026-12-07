@@ -176,32 +176,39 @@ defmodule Backplane.HTTPClientTest do
     end
   end
 
-  describe "Proxy.from_env/1" do
-    setup do
-      keys =
-        ~w(HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy NO_PROXY no_proxy)
+  test "uses an explicitly configured authenticated proxy", ctx do
+    proxy = Proxy.from_url("http://user:pw@proxy.test:3128")
+    auth = "Basic " <> Base.encode64("user:pw")
 
-      saved = Map.new(keys, &{&1, System.get_env(&1)})
-      Enum.each(keys, &System.delete_env/1)
+    HTTP.Test.expect(ctx.name, fn request ->
+      assert {:http, "proxy.test", 3128, [headers: [{"proxy-authorization", ^auth}]]} =
+               request.transport_options[:proxy]
 
-      on_exit(fn ->
-        Enum.each(saved, fn
-          {key, nil} -> System.delete_env(key)
-          {key, value} -> System.put_env(key, value)
-        end)
+      HTTP.Test.text("ok")
+    end)
+
+    assert {:ok, %Response{status: 200}} =
+             HTTPClient.get("https://api.test", proxy: proxy, adapter: ctx.adapter)
+  end
+
+  test "a resource can override a connection proxy without inheriting its credentials", ctx do
+    defaults = [
+      proxy: {:http, "default.test", 3128, []},
+      proxy_headers: [{"proxy-authorization", "Basic default"}]
+    ]
+
+    for proxy <- [nil, {:http, "resource.test", 3128, []}] do
+      HTTP.Test.expect(ctx.name, fn request ->
+        assert request.transport_options[:proxy] == proxy
+        HTTP.Test.text("ok")
       end)
-    end
 
-    test "builds an authenticated proxy and honors NO_PROXY" do
-      System.put_env("HTTPS_PROXY", "http://user:pw@proxy.test:3128")
-      System.put_env("NO_PROXY", ".internal")
-
-      assert {:http, "proxy.test", 3128, [headers: [{"proxy-authorization", auth}]]} =
-               Proxy.from_env("https://api.example.com/x")
-
-      assert auth == "Basic " <> Base.encode64("user:pw")
-      assert Proxy.from_env("https://svc.internal/x") == nil
-      assert Proxy.from_env("http://api.example.com") == nil
+      assert {:ok, %Response{status: 200}} =
+               HTTPClient.get("https://api.test",
+                 proxy: proxy,
+                 connect_options: defaults,
+                 adapter: ctx.adapter
+               )
     end
   end
 end

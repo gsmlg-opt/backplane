@@ -3,13 +3,12 @@ defmodule Relayixir.Proxy.HttpClientTest do
 
   alias Relayixir.Proxy.{HttpClient, Upstream}
 
+  @auth_headers [{"proxy-authorization", "Basic " <> Base.encode64("user:secret")}]
+
   test "keeps upstreams direct by default" do
     upstream = %Upstream{scheme: :https, host: "chatgpt.com", port: 443}
 
-    options =
-      HttpClient.connect_options(upstream, %{
-        "HTTPS_PROXY" => "http://proxy.internal:3128"
-      })
+    options = HttpClient.connect_options(upstream)
 
     assert options[:http_version] == :http1
     assert options[:connect_timeout] == 5_000
@@ -17,26 +16,23 @@ defmodule Relayixir.Proxy.HttpClientTest do
     refute Keyword.has_key?(options, :http1_reuse)
   end
 
-  test "adds environment proxy options only when the upstream opts in" do
+  test "uses the proxy configured on the upstream" do
     upstream = %Upstream{
       scheme: :https,
       host: "chatgpt.com",
       port: 443,
-      proxy: :environment,
+      proxy: {:http, "proxy.internal", 3128, []},
       connect_timeout: 10_000
     }
 
-    options =
-      HttpClient.connect_options(upstream, %{
-        "HTTPS_PROXY" => "http://proxy.internal:3128"
-      })
+    options = HttpClient.connect_options(upstream)
 
     assert options[:connect_timeout] == 10_000
-    assert options[:proxy] == {:http, "proxy.internal", 3128, [headers: [], timeout: 10_000]}
+    assert options[:proxy] == {:http, "proxy.internal", 3128, [timeout: 10_000]}
   end
 
   test "uses transparent header-first proxy semantics" do
-    options = HttpClient.connect_options(%Upstream{scheme: :http, host: "origin", port: 80}, %{})
+    options = HttpClient.connect_options(%Upstream{scheme: :http, host: "origin", port: 80})
 
     assert options[:request_mode] == :proxy
     assert options[:redirect] == :manual
@@ -51,26 +47,21 @@ defmodule Relayixir.Proxy.HttpClientTest do
       scheme: :https,
       host: "chatgpt.com",
       port: 443,
-      proxy: :environment
+      proxy: {:http, "proxy.internal", 3128, [headers: @auth_headers]}
     }
 
-    options =
-      HttpClient.connect_options(upstream, %{
-        "HTTPS_PROXY" => "http://user:secret@proxy.internal:3128"
-      })
+    options = HttpClient.connect_options(upstream)
 
     assert {:http, "proxy.internal", 3128, proxy_options} = options[:proxy]
 
-    assert proxy_options[:headers] == [
-             {"proxy-authorization", "Basic " <> Base.encode64("user:secret")}
-           ]
+    assert proxy_options[:headers] == @auth_headers
 
     refute Keyword.has_key?(options, :proxy_headers)
   end
 
   test "enables bounded HTTP/1 reuse only for configured pooling" do
     upstream = %Upstream{scheme: :http, host: "origin", port: 80, pool_size: 4}
-    options = HttpClient.connect_options(upstream, %{})
+    options = HttpClient.connect_options(upstream)
 
     assert options[:http1_reuse] == true
     assert options[:http1_scope] == "relayixir"
@@ -78,19 +69,19 @@ defmodule Relayixir.Proxy.HttpClientTest do
   end
 
   test "accepts an authenticated HTTPS proxy for an HTTP origin" do
-    upstream = %Upstream{scheme: :http, host: "origin", port: 80, proxy: :environment}
+    upstream = %Upstream{
+      scheme: :http,
+      host: "origin",
+      port: 80,
+      proxy: {:https, "proxy.internal", 3128, [headers: @auth_headers]}
+    }
 
-    assert {:ok, client} =
-             HttpClient.connect(upstream, %{
-               "HTTP_PROXY" => "https://user:secret@proxy.internal:3128"
-             })
+    assert {:ok, client} = HttpClient.connect(upstream)
 
     assert {:https, "proxy.internal", 3128, proxy_options} = client.options[:proxy]
     assert proxy_options[:timeout] == upstream.connect_timeout
 
-    assert proxy_options[:headers] == [
-             {"proxy-authorization", "Basic " <> Base.encode64("user:secret")}
-           ]
+    assert proxy_options[:headers] == @auth_headers
 
     refute Keyword.has_key?(client.options, :tls_backend)
     refute Keyword.has_key?(client.options, :ssl)
@@ -141,7 +132,7 @@ defmodule Relayixir.Proxy.HttpClientTest do
       request_timeout: 2_000
     }
 
-    assert_upload_connect_failure(upstream, %{})
+    assert_upload_connect_failure(upstream)
   end
 
   test "proxy connection refusal unblocks a streaming upload before the body timeout" do
@@ -149,12 +140,12 @@ defmodule Relayixir.Proxy.HttpClientTest do
       scheme: :http,
       host: "origin.invalid",
       port: 80,
-      proxy: :environment,
+      proxy: {:http, "127.0.0.1", 1, []},
       connect_timeout: 200,
       request_timeout: 2_000
     }
 
-    assert_upload_connect_failure(upstream, %{"HTTP_PROXY" => "http://127.0.0.1:1"})
+    assert_upload_connect_failure(upstream)
   end
 
   test "direct connection refusal retains confirmed pre-send failure evidence" do
@@ -166,7 +157,7 @@ defmodule Relayixir.Proxy.HttpClientTest do
       request_timeout: 1_000
     }
 
-    error = original_request_error(upstream, %{})
+    error = original_request_error(upstream)
     assert error.reason == :econnrefused
     assert error.phase == :connect
     assert error.request_started == false
@@ -178,12 +169,12 @@ defmodule Relayixir.Proxy.HttpClientTest do
       scheme: :http,
       host: "origin.invalid",
       port: 80,
-      proxy: :environment,
+      proxy: {:http, "127.0.0.1", 1, []},
       connect_timeout: 200,
       request_timeout: 1_000
     }
 
-    error = original_request_error(upstream, %{"HTTP_PROXY" => "http://127.0.0.1:1"})
+    error = original_request_error(upstream)
     assert error.reason == :econnrefused
     assert error.phase == :unknown
     assert error.request_started == :unknown
@@ -207,13 +198,13 @@ defmodule Relayixir.Proxy.HttpClientTest do
       scheme: :http,
       host: "origin.invalid",
       port: 80,
-      proxy: :environment,
+      proxy: {:http, "127.0.0.1", port, []},
       connect_timeout: 1_000,
       request_timeout: 1_000
     }
 
     {:ok, client} =
-      HttpClient.connect(upstream, %{"HTTP_PROXY" => "http://127.0.0.1:#{port}"})
+      HttpClient.connect(upstream)
 
     assert {:ok, client, _ref} =
              HttpClient.send_request(client, "POST", "/mutate", [], "mutation entity")
@@ -231,8 +222,8 @@ defmodule Relayixir.Proxy.HttpClientTest do
     end
   end
 
-  defp original_request_error(upstream, env) do
-    {:ok, client} = HttpClient.connect(upstream, env)
+  defp original_request_error(upstream) do
+    {:ok, client} = HttpClient.connect(upstream)
 
     {:ok, client, _ref} =
       HttpClient.send_request(client, "POST", "/mutate", [], "mutation entity")
@@ -254,8 +245,8 @@ defmodule Relayixir.Proxy.HttpClientTest do
     end
   end
 
-  defp assert_upload_connect_failure(upstream, env) do
-    {:ok, client} = HttpClient.connect(upstream, env)
+  defp assert_upload_connect_failure(upstream) do
+    {:ok, client} = HttpClient.connect(upstream)
     {:ok, client, ref} = HttpClient.send_request(client, "POST", "/upload", [], :stream)
     started = System.monotonic_time(:millisecond)
 

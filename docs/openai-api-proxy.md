@@ -162,7 +162,7 @@ Official documentation checked on 2026-11-10 lists `tts-1`, `tts-1-hd` and `gpt-
 
 Controlled-upstream tests establish proxy behavior without paid calls. The separate [local qualification report](testing/openai-platform-live-2026-11-17.md), updated on 2026-11-18, records two successful checks for all 15 configured OpenAI operation types, numeric usage and fixes, including completed Responses and Realtime WebSocket responses. That qualification uses one development account and does not establish production capacity, release or deployment.
 
-Native HTTP and Responses/Realtime WebSocket requests honor environment proxy settings and `NO_PROXY`. WebSocket proxy dialing requires `http_web_socket` 1.0.0-rc.19 or later, adopting the fix for [http_fetch#172](https://github.com/gsmlg-dev/http_fetch/issues/172). WSS uses HTTP CONNECT with verified target TLS; proxy authentication stays in transport options. Failed proxy connections do not fall back to direct dialing. Current proxy connections use HTTP/1 WebSocket; HTTP/2 Extended CONNECT is not qualified.
+Native HTTP and Responses/Realtime WebSocket requests use the provider's configured outbound proxy. A provider with no proxy connects directly. WebSocket proxy dialing requires `http_web_socket` 1.0.0-rc.19 or later, adopting the fix for [http_fetch#172](https://github.com/gsmlg-dev/http_fetch/issues/172). WSS uses HTTP CONNECT with verified target TLS; proxy authentication stays in transport options. Failed proxy connections do not fall back to direct dialing. Current proxy connections use HTTP/1 WebSocket; HTTP/2 Extended CONNECT is not qualified.
 
 ### Provider and LLM configuration ownership
 
