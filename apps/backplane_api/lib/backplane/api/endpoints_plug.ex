@@ -36,7 +36,7 @@ defmodule Backplane.Api.EndpointsPlug do
           path_info: rest,
           script_name: conn.script_name ++ ["endpoints", name, "mcp"]
         })
-        |> Backplane.Transport.McpPlug.call(Backplane.Transport.McpPlug.init([]))
+        |> dispatch_mcp(rest)
         |> halt()
 
       :error ->
@@ -78,6 +78,12 @@ defmodule Backplane.Api.EndpointsPlug do
 
   def call(%Plug.Conn{path_info: ["endpoints" | _]} = conn, _opts), do: not_found(conn)
   def call(conn, _opts), do: conn
+
+  defp dispatch_mcp(conn, ["images", "assets" | rest]),
+    do: Backplane.Api.ImageAssetsPlug.serve(conn, rest)
+
+  defp dispatch_mcp(conn, _path),
+    do: Backplane.Transport.McpPlug.call(conn, Backplane.Transport.McpPlug.init([]))
 
   defp llm_not_found(conn) do
     conn

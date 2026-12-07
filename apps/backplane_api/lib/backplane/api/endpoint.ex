@@ -51,6 +51,7 @@ defmodule Backplane.Api.Endpoint do
     log: {__MODULE__, :request_log_level, []}
   )
 
+  plug(Backplane.Api.ImageAssetsPlug)
   plug(Backplane.Api.EndpointsPlug)
   plug(Backplane.Api.TitlePlug)
   plug(Backplane.LLM.ProxyPlug)

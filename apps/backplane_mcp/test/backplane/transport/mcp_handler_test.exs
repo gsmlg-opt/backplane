@@ -1604,4 +1604,49 @@ defmodule Backplane.Transport.McpHandlerTest do
       refute Enum.any?(names, &String.starts_with?(&1, "hub::"))
     end
   end
+
+  test "legacy image task requests never invoke the tool or retain a result" do
+    {_client, token} = Fixtures.insert_client(name: "image-task-client", scopes: ["image::*"])
+    recipient = self()
+
+    Backplane.Registry.ToolRegistry.register_managed("image", [
+      %{
+        name: "image::get_result",
+        description: "Return an image receipt",
+        input_schema: %{"type" => "object"},
+        handler: fn _, _ ->
+          send(recipient, :read_image)
+          {:ok, %{"content" => [%{"type" => "text", "text" => "image receipt"}]}}
+        end
+      }
+    ])
+
+    before = :ets.info(:backplane_mcp_tasks, :size)
+
+    params = %{
+      "name" => "image::get_result",
+      "arguments" => %{"operation_id" => Ecto.UUID.generate()}
+    }
+
+    requests =
+      for {id, method, params} <- [
+            {1, "tools/call", Map.put(params, "task", %{})},
+            {2, "tasks/create", params}
+          ] do
+        %{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params}
+      end
+
+    for body <- [hd(requests), List.last(requests), requests] do
+      replies = direct_mcp_conn(body, token).resp_body |> Formata.JSON.decode!() |> List.wrap()
+
+      for reply <- replies do
+        assert %{"error" => %{"code" => code}} = reply
+        assert code == %{1 => -32_602, 2 => -32_001}[reply["id"]]
+        refute Map.has_key?(reply, "result")
+      end
+    end
+
+    assert before == :ets.info(:backplane_mcp_tasks, :size)
+    refute_received :read_image
+  end
 end

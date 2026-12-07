@@ -119,10 +119,9 @@ defmodule Backplane.Transport.McpObservability do
   defp error_message_for(%Plug.Conn{status: 400}, _), do: "Malformed request body"
 
   defp error_message_for(conn, :error) do
-    case jsonrpc_error_message(conn) do
-      nil -> nil
-      message -> message
-    end
+    if Backplane.Services.Image.media_request?(conn.body_params),
+      do: "Image request failed",
+      else: jsonrpc_error_message(conn)
   end
 
   defp error_message_for(_conn, _), do: nil

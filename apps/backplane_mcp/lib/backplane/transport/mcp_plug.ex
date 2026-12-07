@@ -214,8 +214,8 @@ defmodule Backplane.Transport.McpPlug do
     conn = McpObservability.call(conn, McpObservability.init([]))
     super(conn, opts)
   rescue
-    e in Plug.Parsers.ParseError ->
-      Logger.warning("Malformed request body: #{Exception.message(e)}")
+    _ in Plug.Parsers.ParseError ->
+      Logger.warning("Malformed MCP request body")
 
       conn =
         conn

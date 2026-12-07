@@ -200,7 +200,7 @@ defmodule Backplane.Transport.McpHandler do
 
   defp dispatch_single("tasks/create", id, %{"name" => name} = params, scopes, _client, auth)
        when is_binary(name) and name != "" do
-    if not Backplane.Services.Diagnostics.tool?(name) and Clients.scope_matches?(scopes, name) do
+    if task_tool_allowed?(name, scopes) do
       case create_task(params, auth) do
         {:result, result} -> JsonRpc.result(id, result)
         {:error, code, message} -> JsonRpc.error(id, code, message)
@@ -375,7 +375,7 @@ defmodule Backplane.Transport.McpHandler do
        when is_binary(name) and name != "" do
     scopes = conn.assigns[:tool_scopes] || ["*"]
 
-    if not Backplane.Services.Diagnostics.tool?(name) and Clients.scope_matches?(scopes, name) do
+    if task_tool_allowed?(name, scopes) do
       case create_task(params, trusted_auth_context(conn)) do
         {:result, result} -> json_rpc_result(conn, id, result)
         {:error, code, message} -> json_rpc_error(conn, id, code, message)
@@ -466,6 +466,13 @@ defmodule Backplane.Transport.McpHandler do
     JsonRpc.error(id, semantic_error_code(reason), message)
   end
 
+  # Image operations provide their own durable lifecycle and reauthorize every read.
+  defp task_tool_allowed?("image::" <> _, _scopes), do: false
+
+  defp task_tool_allowed?(name, scopes),
+    do: not Backplane.Services.Diagnostics.tool?(name) and Clients.scope_matches?(scopes, name)
+
+  defp semantic_error_code(:image_resource), do: -32_002
   defp semantic_error_code(:method_not_found), do: -32_601
   defp semantic_error_code(:insufficient_scope), do: -32_001
   defp semantic_error_code(reason) when reason in [:invalid_params, :not_found], do: -32_602
@@ -567,7 +574,15 @@ defmodule Backplane.Transport.McpHandler do
   defp trusted_auth_context(conn) do
     case conn.assigns[:resource_auth] do
       auth when is_map(auth) ->
-        Map.take(auth, [:kind, :client_id, :scopes, :subject, :principal_metadata, :resource])
+        Map.take(auth, [
+          :kind,
+          :client_id,
+          :scopes,
+          :subject,
+          :principal_metadata,
+          :resource,
+          :access_token_id
+        ])
 
       _ ->
         %{kind: :open, client_id: nil, scopes: [], subject: nil, principal_metadata: %{}}

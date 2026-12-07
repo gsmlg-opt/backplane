@@ -35,6 +35,7 @@ defmodule Backplane.MCP.Dispatch do
           | :not_found
           | :method_not_found
           | :insufficient_scope
+          | :image_resource
           | :internal_error
 
   @type error :: {:error, error_reason(), String.t()}
@@ -74,7 +75,10 @@ defmodule Backplane.MCP.Dispatch do
     with :ok <- validate_context(context) do
       ToolRegistry.list_all()
       |> Enum.reject(&management_tool?(&1.name))
-      |> Enum.filter(&tool_in_scope?(&1.name, context))
+      |> Enum.filter(fn tool ->
+        tool_in_scope?(tool.name, context) and
+          Backplane.Services.Image.visible_tool?(tool, context.auth)
+      end)
     end
   end
 
@@ -132,7 +136,7 @@ defmodule Backplane.MCP.Dispatch do
   defp validate_tool_call_params(%{"name" => name} = params, context)
        when is_binary(name) and name != "" do
     if tool_in_scope?(name, context) do
-      case validate_tool_args(name, params["arguments"] || %{}) do
+      case validate_tool_request(params) do
         :ok -> :ok
         {:error, reason} -> {:error, :invalid_params, "Invalid params: #{reason}"}
       end
@@ -162,9 +166,12 @@ defmodule Backplane.MCP.Dispatch do
     {:ok, %{"resources" => []}}
   end
 
-  defp do_execute("resources/templates/list", _params, _context) do
-    {:ok, %{"resourceTemplates" => []}}
+  defp do_execute("resources/templates/list", _params, context) do
+    {:ok, %{"resourceTemplates" => Backplane.Services.Image.resource_templates(context.auth)}}
   end
+
+  defp do_execute("resources/read", %{"uri" => "backplane-image:" <> _ = uri}, context),
+    do: Backplane.Services.Image.read_resource(uri, context.auth)
 
   defp do_execute("resources/read", %{"uri" => uri}, _context) when is_binary(uri),
     do: {:error, :not_found, "Resource not found: #{uri}"}
@@ -230,6 +237,17 @@ defmodule Backplane.MCP.Dispatch do
          }}
     end
   end
+
+  defp validate_tool_request(%{"name" => "image::" <> _, "task" => _}) do
+    {:error,
+     "Image tools do not support task augmentation. Use image::get_result with the operation_id."}
+  end
+
+  defp validate_tool_request(%{"name" => name} = params),
+    do: validate_tool_args(name, params["arguments"] || %{})
+
+  # Image admission returns a versioned business error for invalid operation parameters.
+  defp validate_tool_args("image::" <> _, args) when is_map(args), do: :ok
 
   defp validate_tool_args(name, arguments) do
     case ToolRegistry.lookup(name) do
@@ -389,9 +407,14 @@ defmodule Backplane.MCP.Dispatch do
         "software_defect"
       )
 
-      {:error, "Managed tool #{name} failed: #{Exception.message(exception)}",
+      {:error, managed_exception_message(name, exception),
        base_meta("managed", name, nil, diagnostic_captured: true)}
   end
+
+  defp managed_exception_message("image::" <> _, _exception), do: "Image operation failed"
+
+  defp managed_exception_message(name, exception),
+    do: "Managed tool #{name} failed: #{Exception.message(exception)}"
 
   defp managed_tool_result({:ok, result}, _name), do: {:ok, result}
 
@@ -688,34 +711,30 @@ defmodule Backplane.MCP.Dispatch do
 
   # The global tool list must not leak through a named endpoint.
   defp compute_completions(ref, argument, auth) do
-    if endpoint_auth?(auth), do: [], else: compute_completions(ref, argument)
+    if endpoint_auth?(auth), do: [], else: root_completions(ref, argument, auth)
   end
 
-  defp compute_completions(
-         %{"type" => "ref/tool", "name" => tool_name},
-         %{"name" => arg_name} = argument
+  defp root_completions(
+         %{"type" => "ref/tool", "name" => _},
+         %{"name" => "tool_name"} = argument,
+         auth
        ) do
-    complete_tool_argument(tool_name, arg_name, argument["value"] || "")
-  end
-
-  defp compute_completions(
-         %{"type" => "ref/prompt", "name" => prompt_name},
-         %{"name" => _arg_name} = argument
-       ) do
-    complete_prompt_argument(prompt_name, argument["value"] || "")
-  end
-
-  defp compute_completions(_ref, _argument), do: []
-
-  defp complete_tool_argument(_tool_name, "tool_name", prefix) do
     ToolRegistry.list_all()
+    |> Enum.filter(&Backplane.Services.Image.visible_tool?(&1, auth))
     |> Enum.map(& &1.name)
-    |> filter_by_prefix(prefix)
+    |> filter_by_prefix(argument["value"] || "")
   rescue
     _exception -> []
   end
 
-  defp complete_tool_argument(_tool_name, _arg_name, _prefix), do: []
+  defp root_completions(
+         %{"type" => "ref/prompt", "name" => prompt_name},
+         %{"name" => _} = argument,
+         _auth
+       ),
+       do: complete_prompt_argument(prompt_name, argument["value"] || "")
+
+  defp root_completions(_, _, _), do: []
   defp complete_prompt_argument(_prompt_name, _prefix), do: []
   defp filter_by_prefix(values, ""), do: Enum.take(values, 20)
 

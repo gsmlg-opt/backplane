@@ -6,7 +6,7 @@ defmodule Backplane.MCP.HostAgentProxy do
   alias Backplane.Settings
   alias Backplane.Skills.{Host, Hosts}
 
-  @reserved ~w(admin diagnostics host_agent hub memory skill system)
+  @reserved ~w(admin diagnostics host_agent hub image memory skill system)
   @setting "host_agent.mcp.proxied.enabled_sources"
 
   def setting_key, do: @setting

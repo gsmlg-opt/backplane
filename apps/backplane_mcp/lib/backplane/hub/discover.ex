@@ -18,6 +18,7 @@ defmodule Backplane.Hub.Discover do
   Options:
     - :scope - list of scopes to search (default: all)
     - :limit - max results per scope (default: 5)
+    - :auth - trusted MCP principal for managed image tool visibility
   """
   @spec search(String.t(), keyword()) :: {:ok, map()}
   def search(query, opts \\ [])
@@ -31,7 +32,7 @@ defmodule Backplane.Hub.Discover do
 
     # Run scope searches concurrently — each hits independent data sources
     scope_fns = %{
-      "tools" => fn -> search_tools(query, limit) end,
+      "tools" => fn -> search_tools(query, limit, Keyword.get(opts, :auth, %{})) end,
       "skills" => fn -> search_skills(query, limit) end
     }
 
@@ -75,8 +76,11 @@ defmodule Backplane.Hub.Discover do
      }}
   end
 
-  defp search_tools(query, limit) do
-    ToolRegistry.search(query, limit: limit)
+  defp search_tools(query, limit, auth) do
+    ToolRegistry.search(query,
+      limit: limit,
+      visible?: &Backplane.Services.Image.visible_tool?(&1, auth)
+    )
     |> Enum.map(fn tool ->
       %{
         name: tool.name,

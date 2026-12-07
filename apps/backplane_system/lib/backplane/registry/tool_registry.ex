@@ -175,6 +175,7 @@ defmodule Backplane.Registry.ToolRegistry do
   def search(query, opts \\ []) do
     limit = Keyword.get(opts, :limit, 50)
     query_down = String.downcase(query)
+    visible? = Keyword.get(opts, :visible?, fn _tool -> true end)
 
     list_all()
     |> Enum.reduce([], fn tool, acc ->
@@ -190,6 +191,7 @@ defmodule Backplane.Registry.ToolRegistry do
       end
     end)
     |> Enum.sort_by(fn {rank, tool} -> {rank, tool.name} end)
+    |> Stream.filter(fn {_, tool} -> visible?.(tool) end)
     |> Enum.take(limit)
     |> Enum.map(fn {_rank, tool} -> tool end)
   end

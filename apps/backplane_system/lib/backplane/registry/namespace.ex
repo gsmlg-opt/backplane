@@ -8,7 +8,7 @@ defmodule Backplane.Registry.Namespace do
 
   @separator "::"
   @prefix_format ~r/^[A-Za-z0-9_-]+$/
-  @reserved_prefixes ~w(skill diagnostics)
+  @reserved_prefixes ~w(skill diagnostics image)
 
   @doc "Returns the namespace separator used in tool names."
   @spec separator() :: String.t()

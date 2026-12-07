@@ -12,7 +12,8 @@ defmodule Backplane.Application do
     Backplane.Services.Day,
     Backplane.Services.Web,
     Backplane.Services.Math,
-    Backplane.Services.Diagnostics
+    Backplane.Services.Diagnostics,
+    Backplane.Services.Image
   ]
 
   @impl true
@@ -79,7 +80,8 @@ defmodule Backplane.Application do
   def reconcile_managed_services(settings_module \\ Backplane.Settings) do
     setting_keys = [
       "services.day.enabled",
-      "services.web.enabled"
+      "services.web.enabled",
+      "services.image.enabled"
     ]
 
     case settings_module.fetch_many(setting_keys) do
@@ -109,6 +111,9 @@ defmodule Backplane.Application do
 
   defp managed_service_enabled?(Backplane.Services.Web, values),
     do: values["services.web.enabled"] == true
+
+  defp managed_service_enabled?(Backplane.Services.Image, values),
+    do: values["services.image.enabled"] == true
 
   defp managed_service_enabled?(Backplane.Services.Math, _values),
     do: Backplane.Services.Math.enabled?()

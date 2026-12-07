@@ -59,6 +59,39 @@ defmodule Backplane.MCP.ToolAccessEventTest do
     refute inspect(call) =~ "hidden"
   end
 
+  test "image records correlate a tool call with its operation and omit prompts and media" do
+    operation_id = Ecto.UUID.generate()
+
+    safe = %{
+      "operation_id" => operation_id,
+      "backend" => "platform",
+      "model" => "gpt-image-1",
+      "provider" => "local",
+      "status" => "succeeded",
+      "submission_state" => "response_received"
+    }
+
+    observability = %{context: Context.root(), mcp_request_id: "image-fixture"}
+    encoded = Base.encode64("private-pixels")
+    args = %{"prompt" => "private prompt sentinel"}
+
+    result = %{
+      "content" => [%{"type" => "image", "data" => encoded}],
+      "structuredContent" => Map.put(safe, "assets", [%{"asset_id" => "private-asset"}])
+    }
+
+    assert {:ok, ^result} =
+             ToolAccessEvent.span("image::get_result", args, observability, fn _ ->
+               {:ok, result, %{execution_kind: "managed"}}
+             end)
+
+    flush_tool_logs!()
+    call = tool_call_for_name("image::get_result")
+    assert call.metadata == safe
+    record = inspect(Map.from_struct(call))
+    for value <- [args["prompt"], encoded, "private-asset"], do: refute(record =~ value)
+  end
+
   test "records managed tool error outcome" do
     observability = %{
       context: Context.root(request_id: "req-tool-2"),
@@ -146,6 +179,8 @@ defmodule Backplane.MCP.ToolAccessEventTest do
     assert_receive {:tool_stop, metadata}
 
     attrs = Map.get(metadata, :attributes, %{})
-    assert Map.get(attrs, :tool_name) == "fixture::echo" or Map.get(attrs, "tool_name") == "fixture::echo"
+
+    assert Map.get(attrs, :tool_name) == "fixture::echo" or
+             Map.get(attrs, "tool_name") == "fixture::echo"
   end
 end

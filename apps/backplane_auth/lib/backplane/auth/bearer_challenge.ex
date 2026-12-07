@@ -36,13 +36,18 @@ defmodule Backplane.Auth.BearerChallenge do
 
   defp maybe_add_resource_metadata(params, conn, resource) do
     if OAuth.enabled_client_for_resource?(resource) and
-         conn.request_path == Resources.path(resource) and
-         conn.query_string == "" do
+         metadata_request?(conn, resource) do
       params ++ [{"resource_metadata", Resources.metadata_uri(resource)}]
     else
       params
     end
   end
+
+  defp metadata_request?(%{request_path: "/mcp/images/assets"}, :mcp), do: true
+  defp metadata_request?(%{request_path: "/mcp/images/assets/" <> _}, :mcp), do: true
+
+  defp metadata_request?(conn, resource),
+    do: conn.request_path == Resources.path(resource) and conn.query_string == ""
 
   defp escape(value) do
     value

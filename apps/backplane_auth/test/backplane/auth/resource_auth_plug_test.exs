@@ -36,6 +36,7 @@ defmodule Backplane.Auth.ResourceAuthPlugTest do
 
     assert conn.assigns.resource_auth == %{
              kind: :oauth,
+             access_token_id: token.id,
              subject: token.sub,
              client_id: token.client_id,
              principal_metadata: %{},
@@ -562,6 +563,7 @@ defmodule Backplane.Auth.ResourceAuthPlugTest do
 
       assert accepted.assigns.resource_auth == %{
                kind: :oauth,
+               access_token_id: endpoint_token.id,
                subject: endpoint_token.sub,
                client_id: endpoint_token.client_id,
                principal_metadata: %{},

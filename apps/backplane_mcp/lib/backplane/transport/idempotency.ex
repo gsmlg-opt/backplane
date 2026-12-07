@@ -25,25 +25,45 @@ defmodule Backplane.Transport.Idempotency do
 
   @impl true
   def call(conn, _opts) do
-    if event_stream_requested?(conn) do
-      assign(conn, :mcp_idempotency_status, "bypass")
-    else
-      case get_req_header(conn, "idempotency-key") do
-        [external_key | _] when byte_size(external_key) > 0 ->
-          case cache_key(conn, external_key) do
-            {:ok, key} ->
-              ensure_table()
-              check_cache(conn, key)
+    cond do
+      Backplane.Services.Image.media_request?(conn.body_params) ->
+        conn
+        |> assign(:mcp_idempotency_status, "bypass")
+        |> register_before_send(&put_resp_header(&1, "cache-control", "private, no-store"))
 
-            :error ->
-              assign(conn, :mcp_idempotency_status, "bypass")
-          end
+      event_stream_requested?(conn) or image_discovery?(conn.body_params) ->
+        assign(conn, :mcp_idempotency_status, "bypass")
 
-        _ ->
-          conn
-      end
+      true ->
+        replay(conn)
     end
   end
+
+  defp replay(conn) do
+    case get_req_header(conn, "idempotency-key") do
+      [external_key | _] when byte_size(external_key) > 0 ->
+        case cache_key(conn, external_key) do
+          {:ok, key} ->
+            ensure_table()
+            check_cache(conn, key)
+
+          :error ->
+            assign(conn, :mcp_idempotency_status, "bypass")
+        end
+
+      _ ->
+        conn
+    end
+  end
+
+  defp image_discovery?(%{"_json" => messages}) when is_list(messages),
+    do: Enum.any?(messages, &image_discovery?/1)
+
+  defp image_discovery?(%{"method" => method})
+       when method in ["tools/list", "resources/templates/list", "completion/complete"],
+       do: Backplane.Services.Image.enabled?()
+
+  defp image_discovery?(_), do: false
 
   defp cache_key(conn, external_key) do
     with {:ok, raw_body} <- fetch_raw_body(conn.assigns),

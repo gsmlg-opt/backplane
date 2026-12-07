@@ -17,7 +17,15 @@ defmodule Backplane.MCP.ModernServer do
 
   @protocol_version "2026-07-28"
   @open_auth %{kind: :open, client_id: nil, scopes: ["*"]}
-  @auth_fields [:kind, :subject, :client_id, :principal_metadata, :resource, :scopes]
+  @auth_fields [
+    :kind,
+    :subject,
+    :client_id,
+    :principal_metadata,
+    :resource,
+    :scopes,
+    :access_token_id
+  ]
   @auth_kinds [:oauth, :client_token, :legacy, :open]
 
   @impl true
@@ -168,7 +176,8 @@ defmodule Backplane.MCP.ModernServer do
   defp normalize_auth_field(:kind, "open"), do: {:ok, :open}
 
   defp normalize_auth_field(field, value)
-       when field in [:subject, :client_id] and (is_binary(value) or is_nil(value)),
+       when field in [:subject, :client_id, :access_token_id] and
+              (is_binary(value) or is_nil(value)),
        do: {:ok, value}
 
   defp normalize_auth_field(:principal_metadata, value) when is_map(value), do: {:ok, value}
@@ -215,6 +224,7 @@ defmodule Backplane.MCP.ModernServer do
   defp modern_error(reason, _message) when reason in [:invalid_params, :not_found],
     do: Error.protocol(:invalid_params)
 
+  defp modern_error(:image_resource, message), do: Error.execution(message)
   defp modern_error(:insufficient_scope, _message), do: Error.execution("insufficient_scope")
   defp modern_error(:internal_error, _message), do: Error.protocol(:internal_error)
 end

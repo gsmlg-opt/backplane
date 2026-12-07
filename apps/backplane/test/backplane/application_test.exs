@@ -8,7 +8,7 @@ defmodule Backplane.ApplicationTest do
   end
 
   alias Backplane.Registry.ToolRegistry
-  alias Backplane.Services.{Day, Math, Web}
+  alias Backplane.Services.{Day, Image, Math, Web}
   alias Backplane.Settings
 
   test "prep_stop returns state and does not crash" do
@@ -82,11 +82,11 @@ defmodule Backplane.ApplicationTest do
       }
     ])
 
-    Enum.each([Day, Web, Math], fn service ->
+    Enum.each([Day, Web, Math, Image], fn service ->
       ToolRegistry.register_managed(service.prefix(), service.tools())
     end)
 
-    Enum.each(~w(day web math), fn prefix ->
+    Enum.each(~w(day web math image), fn prefix ->
       assert Enum.any?(:ets.tab2list(:backplane_tools), fn {name, _tool} ->
                String.starts_with?(name, prefix <> "::")
              end)
@@ -95,7 +95,7 @@ defmodule Backplane.ApplicationTest do
     assert {:error, {:settings_not_loaded, :database_unavailable}} =
              Backplane.Application.reconcile_managed_services(FailingSettings)
 
-    Enum.each(~w(day web math), fn prefix ->
+    Enum.each(~w(day web math image), fn prefix ->
       refute Enum.any?(:ets.tab2list(:backplane_tools), fn {name, _tool} ->
                String.starts_with?(name, prefix <> "::")
              end)

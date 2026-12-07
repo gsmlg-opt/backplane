@@ -50,7 +50,8 @@ defmodule Backplane.MCP.ToolAccessEvent do
     try do
       case fun.(tool_context) do
         {:ok, result, %{} = meta} ->
-          finalize(span, meta, :success, result, nil)
+          {outcome, code} = managed_outcome(tool_name, result)
+          finalize(span, meta, outcome, result, code)
 
           {:ok, result}
 
@@ -71,6 +72,12 @@ defmodule Backplane.MCP.ToolAccessEvent do
         reraise exception, __STACKTRACE__
     end
   end
+
+  defp managed_outcome("image::" <> _, %{"isError" => true, "structuredContent" => receipt}) do
+    {:error, get_in(receipt, ["error", "code"]) || "image_error"}
+  end
+
+  defp managed_outcome(_, _), do: {:success, nil}
 
   defp finalize(span, meta, outcome, result, error_reason) do
     duration_ms = System.monotonic_time(:millisecond) - span.started_mono
@@ -156,9 +163,16 @@ defmodule Backplane.MCP.ToolAccessEvent do
       error_kind: error_kind(outcome_string, error_reason),
       error_code: error_code(outcome_string, error_reason),
       error_message: error_message(outcome_string, error_reason),
-      metadata: %{}
+      metadata: result_metadata(span.tool_name, result)
     }
   end
+
+  # Only route and durable operation identifiers from the server-generated
+  # receipt belong in telemetry. Content blocks and prompts may contain private media.
+  defp result_metadata("image::" <> _, %{"structuredContent" => receipt}) when is_map(receipt),
+    do: Map.take(receipt, ~w(operation_id backend provider model status submission_state))
+
+  defp result_metadata(_, _), do: %{}
 
   defp build_error(%{outcome: "success"}, _reason), do: nil
 

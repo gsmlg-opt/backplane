@@ -20,6 +20,16 @@ defmodule Backplane.Auth.ResourcesTest do
     end)
   end
 
+  test "image upload and read scopes belong to the root and named MCP resources" do
+    for action <- [:upload, :read] do
+      scope = Resources.image_asset_scope(action)
+      assert Resources.operation_scope?(:mcp, scope)
+      assert Resources.operation_scope?({:endpoint, "studio", :mcp}, scope)
+      refute Resources.operation_scope?(:v1, scope)
+      refute Resources.operation_scope?(:skill_protocol, scope)
+    end
+  end
+
   test "builds the canonical resource surfaces" do
     assert Resources.keys() == [:mcp, :skill_protocol, :v1]
     assert Resources.path(:mcp) == "/mcp"

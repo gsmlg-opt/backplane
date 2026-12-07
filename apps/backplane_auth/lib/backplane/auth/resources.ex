@@ -68,6 +68,10 @@ defmodule Backplane.Auth.Resources do
   def path(:skill_protocol), do: "/skill-protocol/v1"
   def path(:v1), do: "/v1"
 
+  @doc "OAuth operation scopes for binary image assets under the MCP resource."
+  def image_asset_scope(:upload), do: "image::upload_asset"
+  def image_asset_scope(:read), do: "image::read_asset"
+
   @spec uri(key()) :: String.t()
   def uri(key), do: WebOrigins.api_url(path(key))
 

@@ -222,6 +222,7 @@ defmodule Backplane.Auth.ResourceAuthPlug do
   defp oauth_success(conn, resource, oauth) do
     auth = %{
       kind: :oauth,
+      access_token_id: oauth.token.id,
       subject: oauth.token.sub,
       client_id: oauth.token.client_id,
       principal_metadata: %{},
