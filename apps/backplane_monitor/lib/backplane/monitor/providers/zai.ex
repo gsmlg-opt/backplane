@@ -39,14 +39,13 @@ defmodule Backplane.Monitor.Providers.ZAI do
   @default_url "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
 
   @doc "Fetch z.ai usage quota data."
-  @spec fetch(String.t(), map()) :: {:ok, map()} | {:error, term()}
-  def fetch(api_key, config \\ %{}) do
+  @spec fetch(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def fetch(api_key, config \\ %{}, opts \\ []) do
     url = config["api_url"] || @default_url
 
-    case HTTPClient.get(url,
-           headers: [{"authorization", "Bearer #{api_key}"}],
-           receive_timeout: 15_000
-         ) do
+    options = [headers: [{"authorization", "Bearer #{api_key}"}], receive_timeout: 15_000]
+
+    case HTTPClient.get(url, options ++ opts) do
       {:ok, %Response{status: 200, body: body}} ->
         {:ok, parse_response(body)}
 

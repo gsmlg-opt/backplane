@@ -2,6 +2,7 @@ defmodule Backplane.Monitor.ApiUsageFetcher do
   @moduledoc "Resolves vaulted API keys and returns secret-free provider usage snapshots."
 
   alias Backplane.HTTPClient
+  alias Backplane.OutboundProxies
   alias Backplane.Monitor.{ApiAccount, ApiAccounts}
   alias Backplane.Monitor.Providers.{DeepSeek, OpenAI, OpenRouter}
   alias Backplane.Monitor.Providers.{Exa, Firecrawl, Tavily}
@@ -10,8 +11,10 @@ defmodule Backplane.Monitor.ApiUsageFetcher do
 
   @credential_kinds ApiAccounts.credential_kinds()
 
+  @type proxy :: Backplane.HTTPClient.Proxy.t() | nil
   @type reason ::
           :provider_not_supported
+          | :outbound_proxy_unavailable
           | :credential_not_found
           | :invalid_credential_kind
           | :invalid_credential_auth_type
@@ -50,43 +53,35 @@ defmodule Backplane.Monitor.ApiUsageFetcher do
         }
 
   @spec fetch_usage(ApiAccount.t()) :: {:ok, data()} | {:error, reason()}
-  def fetch_usage(%ApiAccount{provider: "openrouter"} = account) do
-    with {:ok, key} <- resolve_credential(account.credential_name) do
-      management_key =
-        case account.management_credential_name do
-          nil -> nil
-          name -> resolve_credential(name)
-        end
-
-      OpenRouter.fetch(key, management_key)
+  def fetch_usage(%ApiAccount{} = account) do
+    if account.provider in ApiAccount.providers() do
+      with {:ok, proxy} <- OutboundProxies.resolve(account),
+           {:ok, key} <- resolve_credential(account.credential_name) do
+        fetch_provider(account, key, proxy)
+      end
+    else
+      {:error, :provider_not_supported}
     end
   end
 
-  def fetch_usage(%ApiAccount{provider: "deepseek"} = account) do
-    with {:ok, key} <- resolve_credential(account.credential_name) do
-      DeepSeek.fetch(key)
-    end
+  defp fetch_provider(%{provider: "openrouter"} = account, key, proxy) do
+    management_key =
+      case account.management_credential_name do
+        nil -> nil
+        name -> resolve_credential(name)
+      end
+
+    OpenRouter.fetch(key, management_key, proxy)
   end
 
-  def fetch_usage(%ApiAccount{provider: "openai"} = account) do
-    with {:ok, key} <- resolve_credential(account.credential_name) do
-      OpenAI.fetch(key, account.organization_id)
-    end
-  end
+  defp fetch_provider(%{provider: "deepseek"}, key, proxy), do: DeepSeek.fetch(key, proxy)
 
-  def fetch_usage(%ApiAccount{provider: "exa"} = account) do
-    with {:ok, _key} <- resolve_credential(account.credential_name), do: Exa.fetch()
-  end
+  defp fetch_provider(%{provider: "openai", organization_id: org}, key, proxy),
+    do: OpenAI.fetch(key, org, DateTime.utc_now(), proxy)
 
-  def fetch_usage(%ApiAccount{provider: "tavily"} = account) do
-    with {:ok, key} <- resolve_credential(account.credential_name), do: Tavily.fetch(key)
-  end
-
-  def fetch_usage(%ApiAccount{provider: "firecrawl"} = account) do
-    with {:ok, key} <- resolve_credential(account.credential_name), do: Firecrawl.fetch(key)
-  end
-
-  def fetch_usage(%ApiAccount{}), do: {:error, :provider_not_supported}
+  defp fetch_provider(%{provider: "exa"}, _key, _proxy), do: Exa.fetch()
+  defp fetch_provider(%{provider: "tavily"}, key, proxy), do: Tavily.fetch(key, proxy)
+  defp fetch_provider(%{provider: "firecrawl"}, key, proxy), do: Firecrawl.fetch(key, proxy)
 
   defp resolve_credential(name) when is_binary(name) do
     case Vault.get(name) do
@@ -114,9 +109,9 @@ defmodule Backplane.Monitor.ApiUsageFetcher do
   defp resolve_credential(_name), do: {:error, :credential_not_found}
 
   @doc false
-  @spec request(atom(), String.t(), String.t(), String.t(), [{String.t(), String.t()}]) ::
+  @spec request(atom(), String.t(), String.t(), String.t(), [{String.t(), String.t()}], proxy()) ::
           {:ok, map()} | {:error, reason()}
-  def request(option, url, key, auth_header \\ "authorization", extra_headers \\ []) do
+  def request(option, url, key, auth_header \\ "authorization", extra_headers \\ [], proxy \\ nil) do
     options =
       :backplane_monitor
       |> Application.get_env(option, [])
@@ -126,13 +121,13 @@ defmodule Backplane.Monitor.ApiUsageFetcher do
         headers:
           [{auth_header, if(auth_header == "x-api-key", do: key, else: "Bearer #{key}")}] ++
             extra_headers,
+        proxy: proxy,
         redirect: false,
         retry: false,
         # Bounded deadlines carried over from the former Finch pool settings:
         # 5 s connect, 15 s for the whole request.
         receive_timeout: 15_000,
         connect_options: [timeout: 5_000],
-        proxy: :env,
         decode_body: false
       )
 

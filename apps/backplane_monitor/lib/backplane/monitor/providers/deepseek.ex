@@ -5,9 +5,11 @@ defmodule Backplane.Monitor.Providers.DeepSeek do
 
   @url "https://api.deepseek.com/user/balance"
 
-  @spec fetch(String.t()) :: {:ok, ApiUsageFetcher.data()} | {:error, ApiUsageFetcher.reason()}
-  def fetch(key) do
-    with {:ok, body} <- ApiUsageFetcher.request(:deepseek_http_options, @url, key) do
+  @spec fetch(String.t(), ApiUsageFetcher.proxy()) ::
+          {:ok, ApiUsageFetcher.data()} | {:error, ApiUsageFetcher.reason()}
+  def fetch(key, proxy \\ nil) do
+    with {:ok, body} <-
+           ApiUsageFetcher.request(:deepseek_http_options, @url, key, "authorization", [], proxy) do
       parse(body)
     end
   end

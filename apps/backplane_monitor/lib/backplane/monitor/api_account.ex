@@ -13,6 +13,7 @@ defmodule Backplane.Monitor.ApiAccount do
     field :name, :string
     field :provider, :string
     field :credential_name, :string
+    field :outbound_proxy_id, :binary_id
     field :management_credential_name, :string
     field :organization_id, :string
     field :active, :boolean, default: true
@@ -41,6 +42,7 @@ defmodule Backplane.Monitor.ApiAccount do
       :name,
       :provider,
       :credential_name,
+      :outbound_proxy_id,
       :management_credential_name,
       :organization_id,
       :active
@@ -51,6 +53,7 @@ defmodule Backplane.Monitor.ApiAccount do
     |> validate_length(:name, max: 255)
     |> validate_management_credential()
     |> validate_organization()
+    |> foreign_key_constraint(:outbound_proxy_id)
     |> unique_constraint(:name)
   end
 

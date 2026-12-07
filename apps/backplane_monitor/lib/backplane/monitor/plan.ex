@@ -18,6 +18,7 @@ defmodule Backplane.Monitor.Plan do
     field :name, :string
     field :provider, :string
     field :credential_name, :string
+    field :outbound_proxy_id, :binary_id
     field :config, :map, default: %{}
     field :active, :boolean, default: true
 
@@ -25,7 +26,7 @@ defmodule Backplane.Monitor.Plan do
   end
 
   @required_fields ~w(name provider credential_name)a
-  @optional_fields ~w(config active)a
+  @optional_fields ~w(config active outbound_proxy_id)a
 
   @doc "Returns the list of valid provider identifiers."
   @spec providers() :: [String.t()]
@@ -37,6 +38,7 @@ defmodule Backplane.Monitor.Plan do
     |> cast(attrs, @required_fields ++ @optional_fields)
     |> validate_required(@required_fields)
     |> validate_inclusion(:provider, @providers)
+    |> foreign_key_constraint(:outbound_proxy_id)
     |> unique_constraint(:name)
   end
 

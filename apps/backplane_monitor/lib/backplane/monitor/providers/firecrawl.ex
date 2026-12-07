@@ -5,9 +5,11 @@ defmodule Backplane.Monitor.Providers.Firecrawl do
 
   @url "https://api.firecrawl.dev/v2/team/credit-usage"
 
-  @spec fetch(String.t()) :: {:ok, ApiUsageFetcher.data()} | {:error, ApiUsageFetcher.reason()}
-  def fetch(key) do
-    with {:ok, body} <- ApiUsageFetcher.request(:firecrawl_http_options, @url, key),
+  @spec fetch(String.t(), ApiUsageFetcher.proxy()) ::
+          {:ok, ApiUsageFetcher.data()} | {:error, ApiUsageFetcher.reason()}
+  def fetch(key, proxy \\ nil) do
+    with {:ok, body} <-
+           ApiUsageFetcher.request(:firecrawl_http_options, @url, key, "authorization", [], proxy),
          {:ok, data} <- parse(body) do
       {:ok, data}
     end

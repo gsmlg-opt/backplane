@@ -1,10 +1,12 @@
 defmodule Backplane.Admin.ApiUsageLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.OutboundProxySelect
+
   alias Backplane.Admin.Audit
   alias Backplane.Monitor.{ApiAccount, ApiAccounts}
 
-  @fields ~w(name provider credential_name management_credential_name organization_id active)
+  @fields ~w(name provider credential_name management_credential_name organization_id outbound_proxy_id active)
 
   @impl true
   def mount(_params, _session, socket) do
@@ -205,6 +207,7 @@ defmodule Backplane.Admin.ApiUsageLive do
               "Exa search works with a regular API key. Exa usage analytics require Team Management API access, which is not enabled for ordinary accounts. Contact Exa support to request access."
             )}
           </p>
+          <.outbound_proxy_select field={@form[:outbound_proxy_id]} />
           <.dm_checkbox id="api-account-active" name="account[active]" label={dgettext("common", "Active")}
             checked={@form[:active].value in [true, "true"]} />
           <.form_error field={@form[:active]} />

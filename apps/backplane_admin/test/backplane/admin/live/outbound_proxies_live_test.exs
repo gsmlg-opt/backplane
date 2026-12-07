@@ -2,9 +2,11 @@ defmodule Backplane.Admin.OutboundProxiesLiveTest do
   use Backplane.Admin.LiveCase, async: false
 
   alias Backplane.LLM.Provider
+  alias Backplane.Monitor.{ApiAccount, Plan}
   alias Backplane.OutboundProxies
   alias Backplane.Plugins
   alias Backplane.Proxy.Upstreams
+  alias Backplane.Repo
   alias Backplane.Settings.Credentials
   alias Backplane.Skills.SkillSources
 
@@ -135,6 +137,80 @@ defmodule Backplane.Admin.OutboundProxiesLiveTest do
 
     assert Enum.find(Plugins.list_sources(), &(&1.name == "Proxy Plugins")).outbound_proxy_id ==
              two.id
+  end
+
+  for {form_name, path, schema, fields} <- [
+        {"account", "/system/monitor/api-usage", ApiAccount,
+         %{provider: "deepseek", active: false}},
+        {"plan", "/system/monitor/plans", Plan, %{provider: "openai_codex"}}
+      ] do
+    test "#{form_name} form saves, replaces and clears its outbound proxy", %{conn: conn} do
+      form_name = unquote(form_name)
+      path = unquote(path)
+      schema = unquote(schema)
+      name = "proxied-#{form_name}"
+
+      {:ok, one} =
+        OutboundProxies.save(%OutboundProxies{}, %{name: "One", url: "http://localhost:3128"})
+
+      {:ok, two} =
+        OutboundProxies.save(%OutboundProxies{}, %{name: "Two", url: "http://localhost:8080"})
+
+      {:ok, key} = Credentials.store("monitor-proxy-key", "placeholder", "service")
+      {:ok, view, _} = live(conn, path <> "/new")
+      assert_choices(view, form_name, one, two)
+
+      attrs =
+        Map.merge(unquote(Macro.escape(fields)), %{
+          name: name,
+          credential_name: key.name,
+          outbound_proxy_id: one.id
+        })
+
+      select = "select[name='#{form_name}[outbound_proxy_id]']"
+      view |> form("form[phx-submit=save]", %{form_name => attrs}) |> render_change()
+      assert has_element?(view, "#{select} option[value='#{one.id}'][selected]")
+      view |> form("form[phx-submit=save]") |> render_submit()
+      assert_patch(view, path)
+      record = Repo.get_by!(schema, name: name)
+      assert record.outbound_proxy_id == one.id
+
+      {:ok, proxies, _} = live(conn, "/system/proxies")
+      assert render_click(proxies, "delete", %{"id" => one.id}) =~ "This proxy is in use."
+      assert OutboundProxies.get(one.id)
+
+      edit_path = "#{path}/#{record.id}/edit"
+
+      for {current, replacement} <- [{one.id, two.id}, {two.id, ""}] do
+        render_patch(view, edit_path)
+        assert has_element?(view, "#{select} option[value='#{current}'][selected]")
+
+        view
+        |> form("form[phx-submit=save]", %{form_name => %{outbound_proxy_id: replacement}})
+        |> render_submit()
+
+        assert_patch(view, path)
+      end
+
+      assert is_nil(Repo.get!(schema, record.id).outbound_proxy_id)
+      render_patch(view, edit_path)
+      refute has_element?(view, "#{select} option[selected]")
+
+      # The selection can disappear in another admin session before the edit is saved.
+      view
+      |> form("form[phx-submit=save]", %{form_name => %{outbound_proxy_id: two.id}})
+      |> render_change()
+
+      assert has_element?(view, "#{select} option[value='#{two.id}'][selected]")
+      assert render_click(proxies, "delete", %{"id" => two.id}) =~ "Proxy deleted."
+      assert is_nil(OutboundProxies.get(two.id))
+
+      view |> form("form[phx-submit=save]") |> render_submit()
+      assert has_element?(view, "#{select}[aria-invalid='true']")
+      assert has_element?(view, "##{form_name}_outbound_proxy_id-errors", "does not exist")
+      refute has_element?(view, "#{select} option[value='#{two.id}']")
+      assert is_nil(Repo.get!(schema, record.id).outbound_proxy_id)
+    end
   end
 
   defp assert_choices(view, form, one, two) do

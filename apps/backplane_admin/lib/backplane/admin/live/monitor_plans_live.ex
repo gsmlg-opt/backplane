@@ -1,6 +1,8 @@
 defmodule Backplane.Admin.MonitorPlansLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.OutboundProxySelect
+
   alias Backplane.Monitor
   alias Backplane.Monitor.Plan
   alias Backplane.Settings.Credentials
@@ -228,7 +230,7 @@ defmodule Backplane.Admin.MonitorPlansLive do
             do: dgettext("admin", "New Plan"),
             else: dgettext("admin", "Edit Plan")}
         </:title>
-        <.form for={@form} phx-submit="save" phx-change="validate" class="space-y-4">
+        <.form for={@form} id="monitor-plan-form" phx-submit="save" phx-change="validate" class="space-y-4">
           <.dm_input
             id="plan-name"
             name="plan[name]"
@@ -284,6 +286,8 @@ defmodule Backplane.Admin.MonitorPlansLive do
             </p>
           </div>
           <.form_error field={@form[:credential_name]} />
+
+          <.outbound_proxy_select field={@form[:outbound_proxy_id]} />
 
           <.dm_input
             id="plan-project"

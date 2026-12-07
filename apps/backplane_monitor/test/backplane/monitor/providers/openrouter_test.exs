@@ -262,8 +262,9 @@ defmodule Backplane.Monitor.Providers.OpenRouterTest do
     refute log =~ "private-key"
   end
 
-  test "request options enforce fixed endpoints, bounded timeouts and disabled logging" do
+  test "request options enforce fixed endpoints and bounded timeouts and ignore environment proxies" do
     clear_proxy_env()
+    System.put_env("HTTPS_PROXY", "http://127.0.0.1:3128")
 
     test_pid = self()
 
@@ -292,11 +293,6 @@ defmodule Backplane.Monitor.Providers.OpenRouterTest do
     assert transport[:timeout] == 15_000
     assert transport[:connect_timeout] == 5_000
     refute Keyword.has_key?(transport, :proxy)
-
-    System.put_env("HTTPS_PROXY", "http://10.0.0.1:3128")
-    assert {:ok, _result} = OpenRouter.fetch("key")
-    assert_receive {:request, request}
-    assert request.transport_options[:proxy] == {:http, "10.0.0.1", 3128, []}
   end
 
   defp json_bytes(body), do: HTTP.Test.response(200, body, [{"content-type", "application/json"}])

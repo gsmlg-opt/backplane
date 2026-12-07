@@ -14,18 +14,19 @@ defmodule Backplane.Monitor.Providers.OpenRouter do
 
   @spec fetch(
           String.t(),
-          String.t() | nil | {:ok, String.t()} | {:error, ApiUsageFetcher.reason()}
+          String.t() | nil | {:ok, String.t()} | {:error, ApiUsageFetcher.reason()},
+          ApiUsageFetcher.proxy()
         ) ::
           {:ok, ApiUsageFetcher.data()} | {:error, ApiUsageFetcher.reason()}
-  def fetch(key, management_key \\ nil) do
-    with {:ok, body} <- request(@key_url, key),
+  def fetch(key, management_key \\ nil, proxy \\ nil) do
+    with {:ok, body} <- request(@key_url, key, proxy),
          {:ok, data} <- parse_key(body) do
-      {:ok, add_credits(data, management_key)}
+      {:ok, add_credits(data, management_key, proxy)}
     end
   end
 
-  defp request(url, key),
-    do: ApiUsageFetcher.request(:openrouter_http_options, url, key)
+  defp request(url, key, proxy),
+    do: ApiUsageFetcher.request(:openrouter_http_options, url, key, "authorization", [], proxy)
 
   defp parse_key(%{"data" => key_data}) when is_map(key_data) do
     with {:ok, usage} <- parse_usage(key_data),
@@ -67,12 +68,14 @@ defmodule Backplane.Monitor.Providers.OpenRouter do
     end
   end
 
-  defp add_credits(data, nil), do: data
-  defp add_credits(data, {:ok, key}), do: add_credits(data, key)
-  defp add_credits(data, {:error, reason}), do: %{data | warnings: [{:account_credits, reason}]}
+  defp add_credits(data, nil, _proxy), do: data
+  defp add_credits(data, {:ok, key}, proxy), do: add_credits(data, key, proxy)
 
-  defp add_credits(data, key) when is_binary(key) do
-    with {:ok, body} <- request(@credits_url, key),
+  defp add_credits(data, {:error, reason}, _proxy),
+    do: %{data | warnings: [{:account_credits, reason}]}
+
+  defp add_credits(data, key, proxy) when is_binary(key) do
+    with {:ok, body} <- request(@credits_url, key, proxy),
          {:ok, credits, usage} <- parse_credits(body) do
       remaining = remaining_balance(credits, usage)
 

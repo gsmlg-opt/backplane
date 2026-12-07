@@ -43,15 +43,15 @@ defmodule Backplane.Monitor.Providers.MiniMax do
   @default_url "https://www.minimaxi.com/v1/api/openplatform/coding_plan/remains"
 
   @doc "Fetch MiniMax coding plan usage data."
-  @spec fetch(String.t(), map()) :: {:ok, map()} | {:error, term()}
-  def fetch(api_key, config \\ %{}) do
+  @spec fetch(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def fetch(api_key, config \\ %{}, opts \\ []) do
     url = config["api_url"] || @default_url
     http_options = Application.get_env(:backplane, :minimax_monitor_http_options, [])
 
     case HTTPClient.get(
            url,
            [headers: [{"authorization", "Bearer #{api_key}"}], receive_timeout: 15_000] ++
-             http_options
+             Keyword.merge(http_options, opts)
          ) do
       {:ok, %Response{status: 200, body: body}} ->
         {:ok, parse_response(body)}

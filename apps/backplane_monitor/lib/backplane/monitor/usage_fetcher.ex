@@ -6,6 +6,7 @@ defmodule Backplane.Monitor.UsageFetcher do
   module to fetch live usage data.
   """
 
+  alias Backplane.OutboundProxies
   alias Backplane.Monitor.Plan
   alias Backplane.Monitor.Providers.{ClaudeCode, GoogleAntigravity, MiniMax, OpenAICodex, ZAI}
   alias Backplane.Settings.Encryption
@@ -18,46 +19,68 @@ defmodule Backplane.Monitor.UsageFetcher do
   Returns `{:ok, usage_data}` or `{:error, reason}`.
   """
   @spec fetch_usage(Plan.t()) :: {:ok, map()} | {:error, term()}
-  def fetch_usage(%Plan{provider: "openai_codex"} = plan) do
-    if Plan.provider_supported?("openai_codex") do
-      fetch_openai_codex_usage(plan)
-    else
-      {:error, :provider_not_supported}
-    end
-  end
-
-  def fetch_usage(%Plan{provider: "claude_code"} = plan) do
-    if Plan.provider_supported?("claude_code") do
-      fetch_claude_code_usage(plan)
-    else
-      {:error, :provider_not_supported}
-    end
-  end
-
-  def fetch_usage(%Plan{provider: "google_ai"} = plan) do
-    if Plan.provider_supported?("google_ai") do
-      fetch_google_antigravity_usage(plan)
-    else
-      {:error, :provider_not_supported}
-    end
-  end
-
   def fetch_usage(%Plan{provider: provider} = plan) do
     if Plan.provider_supported?(provider) do
-      with {:ok, credential} <- fetch_credential(provider, plan.credential_name) do
-        fetch_provider(provider, credential, plan.config)
+      with {:ok, proxy} <- OutboundProxies.resolve(plan) do
+        fetch_provider(plan, proxy: proxy)
       end
     else
       {:error, :provider_not_supported}
     end
   end
 
-  defp fetch_credential(_provider, credential_name), do: Credentials.fetch(credential_name)
-
-  defp fetch_claude_code_usage(%Plan{credential_name: credential_name, config: config}) do
+  defp fetch_provider(
+         %Plan{provider: "claude_code", credential_name: credential_name, config: config},
+         opts
+       ) do
     with {:ok, _credential} <- claude_code_credential(credential_name),
-         {:ok, access_token} <- Credentials.fetch(credential_name) do
-      ClaudeCode.fetch_oauth(access_token, config || %{})
+         {:ok, access_token} <- Credentials.fetch(credential_name, opts) do
+      ClaudeCode.fetch_oauth(access_token, config || %{}, opts)
+    end
+  end
+
+  defp fetch_provider(
+         %Plan{provider: "openai_codex", credential_name: credential_name, config: config},
+         opts
+       ) do
+    with {:ok, credential} <- openai_codex_credential(credential_name),
+         {:ok, _status} <- Credentials.refresh_oauth_token(credential_name, opts),
+         {:ok, credential} <- openai_codex_credential(credential.name),
+         {:ok, access_token} <- Credentials.fetch(credential_name, opts) do
+      config = openai_codex_config(config || %{}, credential)
+
+      case OpenAICodex.fetch(access_token, config, opts) do
+        {:error, :unauthorized} -> retry_openai_codex_usage(credential_name, config, opts)
+        result -> result
+      end
+    end
+  end
+
+  defp fetch_provider(
+         %Plan{provider: "google_ai", credential_name: credential_name, config: config},
+         opts
+       ) do
+    with {:ok, _credential} <- google_antigravity_credential(credential_name),
+         {:ok, _status} <- Credentials.refresh_oauth_token(credential_name, opts),
+         {:ok, access_token} <- Credentials.fetch(credential_name, opts) do
+      config = config || %{}
+
+      case GoogleAntigravity.fetch(access_token, config, opts) do
+        {:error, :unauthorized} -> retry_google_antigravity_usage(credential_name, config, opts)
+        result -> result
+      end
+    end
+  end
+
+  defp fetch_provider(
+         %Plan{provider: provider, credential_name: credential_name, config: config},
+         opts
+       ) do
+    with {:ok, key} <- Credentials.fetch(credential_name, opts) do
+      case provider do
+        "zai" -> ZAI.fetch(key, config, opts)
+        "minimax" -> MiniMax.fetch(key, config, opts)
+      end
     end
   end
 
@@ -78,20 +101,6 @@ defmodule Backplane.Monitor.UsageFetcher do
     end
   end
 
-  defp fetch_openai_codex_usage(%Plan{credential_name: credential_name, config: config}) do
-    with {:ok, credential} <- openai_codex_credential(credential_name),
-         :ok <- refresh_openai_codex_if_due(credential_name),
-         {:ok, credential} <- openai_codex_credential(credential.name),
-         {:ok, access_token} <- Credentials.fetch(credential_name) do
-      config = openai_codex_config(config || %{}, credential)
-
-      case OpenAICodex.fetch(access_token, config) do
-        {:error, :unauthorized} -> retry_openai_codex_usage(credential_name, config)
-        result -> result
-      end
-    end
-  end
-
   defp openai_codex_credential(credential_name) do
     case Vault.get(credential_name) do
       nil ->
@@ -106,33 +115,16 @@ defmodule Backplane.Monitor.UsageFetcher do
     end
   end
 
-  defp refresh_openai_codex_if_due(credential_name) do
-    case Credentials.refresh_oauth_token(credential_name) do
-      {:ok, _status} -> :ok
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp retry_openai_codex_usage(credential_name, config) do
+  defp retry_openai_codex_usage(credential_name, config, opts) do
     Credentials.invalidate_token(credential_name)
 
     with {:ok, _status} <-
-           Credentials.refresh_oauth_token(credential_name, refresh_interval_ms: 0),
-         {:ok, access_token} <- Credentials.fetch(credential_name) do
-      OpenAICodex.fetch(access_token, config)
-    end
-  end
-
-  defp fetch_google_antigravity_usage(%Plan{credential_name: credential_name, config: config}) do
-    with {:ok, _credential} <- google_antigravity_credential(credential_name),
-         :ok <- refresh_google_antigravity_if_due(credential_name),
-         {:ok, access_token} <- Credentials.fetch(credential_name) do
-      config = config || %{}
-
-      case GoogleAntigravity.fetch(access_token, config) do
-        {:error, :unauthorized} -> retry_google_antigravity_usage(credential_name, config)
-        result -> result
-      end
+           Credentials.refresh_oauth_token(
+             credential_name,
+             Keyword.put(opts, :refresh_interval_ms, 0)
+           ),
+         {:ok, access_token} <- Credentials.fetch(credential_name, opts) do
+      OpenAICodex.fetch(access_token, config, opts)
     end
   end
 
@@ -150,20 +142,16 @@ defmodule Backplane.Monitor.UsageFetcher do
     end
   end
 
-  defp refresh_google_antigravity_if_due(credential_name) do
-    case Credentials.refresh_oauth_token(credential_name) do
-      {:ok, _status} -> :ok
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp retry_google_antigravity_usage(credential_name, config) do
+  defp retry_google_antigravity_usage(credential_name, config, opts) do
     Credentials.invalidate_token(credential_name)
 
     with {:ok, _status} <-
-           Credentials.refresh_oauth_token(credential_name, refresh_interval_ms: 0, force: true),
-         {:ok, access_token} <- Credentials.fetch(credential_name) do
-      GoogleAntigravity.fetch(access_token, config)
+           Credentials.refresh_oauth_token(
+             credential_name,
+             Keyword.merge(opts, refresh_interval_ms: 0, force: true)
+           ),
+         {:ok, access_token} <- Credentials.fetch(credential_name, opts) do
+      GoogleAntigravity.fetch(access_token, config, opts)
     end
   end
 
@@ -267,8 +255,4 @@ defmodule Backplane.Monitor.UsageFetcher do
         Map.get(map, atom_key)
     end
   end
-
-  defp fetch_provider("zai", api_key, config), do: ZAI.fetch(api_key, config)
-  defp fetch_provider("minimax", api_key, config), do: MiniMax.fetch(api_key, config)
-  defp fetch_provider(_, _, _), do: {:error, :provider_not_supported}
 end

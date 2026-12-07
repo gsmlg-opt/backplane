@@ -22,12 +22,12 @@ defmodule Backplane.Monitor.Providers.GoogleAntigravity do
   @activity_url "https://antigravity.google/g1-activity"
 
   @doc "Fetch Google Antigravity usage with an OAuth access token."
-  @spec fetch(String.t() | nil, map()) :: {:ok, map()} | {:error, term()}
-  def fetch(access_token, config \\ %{})
+  @spec fetch(String.t() | nil, map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def fetch(access_token, config \\ %{}, opts \\ [])
 
-  def fetch(access_token, config) when is_map(config) do
+  def fetch(access_token, config, opts) when is_map(config) do
     with {:ok, access_token} <- required_string(access_token, :missing_access_token) do
-      request_usage(access_token, config)
+      request_usage(access_token, config, opts)
     end
   end
 
@@ -78,23 +78,23 @@ defmodule Backplane.Monitor.Providers.GoogleAntigravity do
 
   def normalize_usage_response(_), do: {:error, :invalid_usage_response}
 
-  defp request_usage(access_token, config) do
+  defp request_usage(access_token, config, opts) do
     if is_nil(config_value(config, "api_url")) do
-      request_usage_rest(access_token, config)
+      request_usage_rest(access_token, config, opts)
     else
-      request_usage_legacy(access_token, config)
+      request_usage_legacy(access_token, config, opts)
     end
   end
 
-  defp request_usage_rest(access_token, config) do
+  defp request_usage_rest(access_token, config, opts) do
     endpoint = config_value(config, "endpoint") || @default_endpoint
 
     project =
       config_value(config, "project") || config_value(config, "cloudaicompanion_project") || ""
 
-    case request_rest_quota(access_token, endpoint, project, config) do
+    case request_rest_quota(access_token, endpoint, project, config, opts) do
       {:ok, raw} ->
-        code_assist = fetch_code_assist(access_token, endpoint, config)
+        code_assist = fetch_code_assist(access_token, endpoint, config, opts)
 
         raw =
           raw
@@ -118,9 +118,9 @@ defmodule Backplane.Monitor.Providers.GoogleAntigravity do
 
       _error ->
         if endpoint == @default_endpoint do
-          case request_rest_quota(access_token, @fallback_endpoint, project, config) do
+          case request_rest_quota(access_token, @fallback_endpoint, project, config, opts) do
             {:ok, raw} ->
-              code_assist = fetch_code_assist(access_token, @fallback_endpoint, config)
+              code_assist = fetch_code_assist(access_token, @fallback_endpoint, config, opts)
 
               raw =
                 raw
@@ -137,15 +137,15 @@ defmodule Backplane.Monitor.Providers.GoogleAntigravity do
               end
 
             _ ->
-              request_usage_legacy(access_token, config)
+              request_usage_legacy(access_token, config, opts)
           end
         else
-          request_usage_legacy(access_token, config)
+          request_usage_legacy(access_token, config, opts)
         end
     end
   end
 
-  defp request_rest_quota(access_token, endpoint, project, config) do
+  defp request_rest_quota(access_token, endpoint, project, config, opts) do
     url = "#{endpoint}/v1internal:retrieveUserQuotaSummary"
 
     headers = [
@@ -164,7 +164,7 @@ defmodule Backplane.Monitor.Providers.GoogleAntigravity do
              body: body,
              receive_timeout: receive_timeout(config),
              retry: false
-           ] ++ http_options(url)
+           ] ++ Keyword.merge(http_options(), opts)
          ) do
       {:ok, %Response{status: 200, body: body}} ->
         decode_json_body(body)
@@ -183,7 +183,7 @@ defmodule Backplane.Monitor.Providers.GoogleAntigravity do
     end
   end
 
-  defp fetch_code_assist(access_token, endpoint, config) do
+  defp fetch_code_assist(access_token, endpoint, config, opts) do
     url = "#{endpoint}/v1internal:loadCodeAssist"
 
     headers = [
@@ -200,7 +200,7 @@ defmodule Backplane.Monitor.Providers.GoogleAntigravity do
              body: "{}",
              receive_timeout: receive_timeout(config),
              retry: false
-           ] ++ http_options(url)
+           ] ++ Keyword.merge(http_options(), opts)
          ) do
       {:ok, %Response{status: 200, body: body}} ->
         case decode_json_body(body) do
@@ -253,7 +253,7 @@ defmodule Backplane.Monitor.Providers.GoogleAntigravity do
     end
   end
 
-  defp request_usage_legacy(access_token, config) do
+  defp request_usage_legacy(access_token, config, opts) do
     with {:ok, body} <- request_body(config) do
       url = config_value(config, "api_url") || @default_url
 
@@ -264,7 +264,7 @@ defmodule Backplane.Monitor.Providers.GoogleAntigravity do
                body: body,
                receive_timeout: receive_timeout(config),
                retry: false
-             ] ++ http_options(url)
+             ] ++ Keyword.merge(http_options(), opts)
            ) do
         {:ok, %Response{status: 200} = response} ->
           case decode_response_body(response) do
@@ -1064,104 +1064,8 @@ defmodule Backplane.Monitor.Providers.GoogleAntigravity do
     end
   end
 
-  defp http_options(url) do
-    case Application.fetch_env(:backplane, :google_antigravity_monitor_http_options) do
-      {:ok, opts} -> opts
-      :error -> default_http_options(url)
-    end
-  end
-
-  defp default_http_options(url) do
-    case proxy_connect_options(url) do
-      [] -> [inet6: true]
-      connect_options -> [connect_options: connect_options]
-    end
-  end
-
-  defp proxy_connect_options(url) do
-    uri = URI.parse(url)
-
-    if proxy_bypassed?(uri.host) do
-      []
-    else
-      uri.scheme
-      |> proxy_url_from_env()
-      |> proxy_connect_options_from_url()
-    end
-  end
-
-  defp proxy_url_from_env("https") do
-    env("HTTPS_PROXY") || env("https_proxy") ||
-      env("HTTP_PROXY") || env("http_proxy") ||
-      env("ALL_PROXY") || env("all_proxy")
-  end
-
-  defp proxy_url_from_env("http") do
-    env("HTTP_PROXY") || env("http_proxy") ||
-      env("ALL_PROXY") || env("all_proxy")
-  end
-
-  defp proxy_url_from_env(_scheme), do: nil
-
-  defp proxy_connect_options_from_url(nil), do: []
-
-  defp proxy_connect_options_from_url(proxy_url) do
-    uri = URI.parse(proxy_url)
-    scheme = proxy_scheme(uri.scheme)
-
-    cond do
-      is_nil(scheme) or is_nil(uri.host) ->
-        []
-
-      is_binary(uri.userinfo) and uri.userinfo != "" ->
-        [
-          proxy: {scheme, uri.host, uri.port || default_proxy_port(scheme), []},
-          proxy_headers: [{"proxy-authorization", "Basic " <> Base.encode64(uri.userinfo)}]
-        ]
-
-      true ->
-        [proxy: {scheme, uri.host, uri.port || default_proxy_port(scheme), []}]
-    end
-  end
-
-  defp proxy_scheme("http"), do: :http
-  defp proxy_scheme("https"), do: :https
-  defp proxy_scheme(_), do: nil
-
-  defp default_proxy_port(:http), do: 80
-  defp default_proxy_port(:https), do: 443
-
-  defp proxy_bypassed?(nil), do: false
-
-  defp proxy_bypassed?(host) do
-    no_proxy = env("NO_PROXY") || env("no_proxy")
-    no_proxy && no_proxy_match?(String.downcase(host), no_proxy)
-  end
-
-  defp no_proxy_match?(host, no_proxy) do
-    no_proxy
-    |> String.split(",", trim: true)
-    |> Enum.map(&String.trim/1)
-    |> Enum.any?(&no_proxy_entry_match?(host, String.downcase(&1)))
-  end
-
-  defp no_proxy_entry_match?(_host, "*"), do: true
-  defp no_proxy_entry_match?(_host, ""), do: false
-
-  defp no_proxy_entry_match?(host, "*." <> domain) do
-    host == domain or String.ends_with?(host, "." <> domain)
-  end
-
-  defp no_proxy_entry_match?(host, "." <> domain) do
-    host == domain or String.ends_with?(host, "." <> domain)
-  end
-
-  defp no_proxy_entry_match?(host, entry), do: host == entry
-
-  defp env(name) do
-    name
-    |> System.get_env()
-    |> normalize_optional_string()
+  defp http_options do
+    Application.get_env(:backplane, :google_antigravity_monitor_http_options, inet6: true)
   end
 
   defp normalize_optional_string(value) when is_binary(value) do

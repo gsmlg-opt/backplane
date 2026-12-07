@@ -2,7 +2,8 @@ defmodule Backplane.Monitor.ApiUsageFetcherTest do
   use ExUnit.Case, async: false
 
   alias Backplane.Monitor.{ApiAccount, ApiUsageFetcher, ApiUsageServer}
-  alias Backplane.Monitor.Providers.{DeepSeek, OpenAI, OpenRouter}
+  alias Backplane.Monitor.Providers.{DeepSeek, Firecrawl, OpenAI, OpenRouter, Tavily}
+  alias Backplane.OutboundProxies
   alias Backplane.Settings.{Credential, Encryption}
   alias Backplane.Settings.Credentials.Vault
 
@@ -14,12 +15,15 @@ defmodule Backplane.Monitor.ApiUsageFetcherTest do
     :ok
   end
 
-  setup do
+  setup tags do
+    BackplaneDataCase.setup_sandbox(Backplane.Repo, tags)
     HTTP.Test.verify_on_exit!()
 
     for {option, provider} <- [
           openrouter_http_options: OpenRouter,
           deepseek_http_options: DeepSeek,
+          firecrawl_http_options: Firecrawl,
+          tavily_http_options: Tavily,
           openai_http_options: OpenAI
         ] do
       previous = Application.get_env(:backplane_monitor, option)
@@ -114,7 +118,11 @@ defmodule Backplane.Monitor.ApiUsageFetcherTest do
     name = credential("llm", nil, "private-key")
     management = credential("service", "api_key", "management-secret")
 
+    proxy = proxy_fixture()
+
     HTTP.Test.stub(OpenRouter, fn request ->
+      assert request.transport_options[:proxy] == {:http, "api-proxy.test", 3128, []}
+
       if request.url.path == "/api/v1/key" do
         assert HTTP.Headers.get_all(request.headers, "authorization") == ["Bearer private-key"]
         HTTP.Test.json(%{data: %{usage: 1}})
@@ -128,7 +136,10 @@ defmodule Backplane.Monitor.ApiUsageFetcherTest do
     end)
 
     assert {:ok, %{balances: [%{total_balance: "9"}], warnings: []}} =
-             ApiUsageFetcher.fetch_usage(account("openrouter", name, management))
+             ApiUsageFetcher.fetch_usage(%{
+               account("openrouter", name, management)
+               | outbound_proxy_id: proxy.id
+             })
 
     HTTP.Test.stub(DeepSeek, fn _request ->
       HTTP.Test.json(%{is_available: true, balance_infos: []})
@@ -136,6 +147,35 @@ defmodule Backplane.Monitor.ApiUsageFetcherTest do
 
     assert {:ok, %{warnings: []}} =
              ApiUsageFetcher.fetch_usage(account("deepseek", name, "missing"))
+  end
+
+  test "each account sends usage requests through its selected proxy or directly" do
+    name = credential("service", nil, "private-key")
+    proxy = proxy_fixture()
+
+    for {provider, module, body} <- [
+          {"deepseek", DeepSeek, %{is_available: true, balance_infos: []}},
+          {"tavily", Tavily, %{key: %{usage: 3}}},
+          {"firecrawl", Firecrawl, %{success: true, data: %{remainingCredits: 1, planCredits: 2}}}
+        ],
+        {proxy_id, expected} <- [{proxy.id, {:http, "api-proxy.test", 3128, []}}, {nil, nil}] do
+      HTTP.Test.expect(module, fn request ->
+        assert request.transport_options[:proxy] == expected
+        HTTP.Test.json(body)
+      end)
+
+      definition = %{account(provider, name) | outbound_proxy_id: proxy_id}
+      assert {:ok, _} = ApiUsageFetcher.fetch_usage(definition)
+    end
+  end
+
+  test "a missing proxy stops the poll before the provider receives a request" do
+    definition = %{
+      account("openrouter", credential("llm", nil, "key"))
+      | outbound_proxy_id: Ecto.UUID.generate()
+    }
+
+    assert {:error, :outbound_proxy_unavailable} = ApiUsageFetcher.fetch_usage(definition)
   end
 
   test "unsupported providers fail without resolving credentials" do
@@ -146,17 +186,26 @@ defmodule Backplane.Monitor.ApiUsageFetcherTest do
   test "dispatches OpenAI Admin keys with an explicit organization and rejects OAuth" do
     name = credential("service", "api_key", "private-admin-key")
 
+    proxy = proxy_fixture()
+
     HTTP.Test.stub(OpenAI, fn request ->
+      assert request.transport_options[:proxy] == {:http, "api-proxy.test", 3128, []}
+
       assert HTTP.Headers.get_all(request.headers, "authorization") == [
                "Bearer private-admin-key"
              ]
 
       assert HTTP.Headers.get_all(request.headers, "openai-organization") == ["org-selected"]
       assert request.url.path in ["/v1/organization/costs", "/v1/organization/usage/completions"]
-      HTTP.Test.json(%{data: [], has_more: false, next_page: nil})
+      more = URI.decode_query(request.url.query)["page"] == nil
+      HTTP.Test.json(%{data: [], has_more: more, next_page: if(more, do: "next-page")})
     end)
 
-    definition = struct!(account("openai", name), organization_id: "org-selected")
+    definition =
+      struct!(account("openai", name),
+        organization_id: "org-selected",
+        outbound_proxy_id: proxy.id
+      )
 
     assert {:ok, %{metrics: metrics, balances: []} = result} =
              ApiUsageFetcher.fetch_usage(definition)
@@ -234,6 +283,16 @@ defmodule Backplane.Monitor.ApiUsageFetcherTest do
   defp spawn_task(fun) do
     parent = self()
     spawn(fn -> send(parent, {:fetched, fun.()}) end)
+  end
+
+  defp proxy_fixture do
+    {:ok, proxy} =
+      OutboundProxies.save(%OutboundProxies{}, %{
+        name: "API usage",
+        url: "http://api-proxy.test:3128"
+      })
+
+    proxy
   end
 
   defp account(provider, name, management \\ nil) do

@@ -5,9 +5,11 @@ defmodule Backplane.Monitor.Providers.Tavily do
 
   @url "https://api.tavily.com/usage"
 
-  @spec fetch(String.t()) :: {:ok, ApiUsageFetcher.data()} | {:error, ApiUsageFetcher.reason()}
-  def fetch(key) do
-    with {:ok, body} <- ApiUsageFetcher.request(:tavily_http_options, @url, key),
+  @spec fetch(String.t(), ApiUsageFetcher.proxy()) ::
+          {:ok, ApiUsageFetcher.data()} | {:error, ApiUsageFetcher.reason()}
+  def fetch(key, proxy \\ nil) do
+    with {:ok, body} <-
+           ApiUsageFetcher.request(:tavily_http_options, @url, key, "authorization", [], proxy),
          {:ok, data} <- parse(body) do
       {:ok, data}
     end

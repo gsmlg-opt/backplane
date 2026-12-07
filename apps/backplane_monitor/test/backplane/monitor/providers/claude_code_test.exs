@@ -3,7 +3,7 @@ defmodule Backplane.Monitor.Providers.ClaudeCodeTest do
 
   alias Backplane.Monitor.Providers.ClaudeCode
 
-  defmodule UsageProxyEndpoint do
+  defmodule UsageEndpoint do
     use Plug.Router
 
     plug(:match)
@@ -32,26 +32,19 @@ defmodule Backplane.Monitor.Providers.ClaudeCodeTest do
     end
   end
 
-  test "fetch_oauth/2 uses HTTP_PROXY for usage requests when target is not in NO_PROXY" do
-    {:ok, pid} = Gaoxy.HTTP.start_link(plug: {__MODULE__.UsageProxyEndpoint, []}, port: 0)
+  test "fetch_oauth/2 contacts the usage endpoint directly when HTTP_PROXY is set" do
+    {:ok, pid} = Gaoxy.HTTP.start_link(plug: {__MODULE__.UsageEndpoint, []}, port: 0)
     %{local: {:ok, {_ip, port}}} = Gaoxy.info(pid, :http)
 
     previous_opts = Application.get_env(:backplane, :claude_code_monitor_http_options)
 
     previous_env =
-      snapshot_env(
-        ~w[HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy]
-      )
+      snapshot_env(~w[HTTP_PROXY NO_PROXY no_proxy])
 
     Application.delete_env(:backplane, :claude_code_monitor_http_options)
-    System.put_env("HTTP_PROXY", "http://localhost:#{port}")
-    System.delete_env("http_proxy")
-    System.delete_env("HTTPS_PROXY")
-    System.delete_env("https_proxy")
-    System.delete_env("ALL_PROXY")
-    System.delete_env("all_proxy")
-    System.put_env("NO_PROXY", "localhost,127.0.0.1")
-    System.put_env("no_proxy", "localhost,127.0.0.1")
+    System.put_env("HTTP_PROXY", "http://127.0.0.1:1")
+    System.delete_env("NO_PROXY")
+    System.delete_env("no_proxy")
 
     on_exit(fn ->
       if previous_opts do
@@ -71,7 +64,7 @@ defmodule Backplane.Monitor.Providers.ClaudeCodeTest do
 
     assert {:ok, result} =
              ClaudeCode.fetch_oauth("sk-ant-oat01-usage", %{
-               "api_url" => "http://api.anthropic.invalid/api/oauth/usage"
+               "api_url" => "http://127.0.0.1:#{port}/api/oauth/usage"
              })
 
     assert result.provider == "claude_code"

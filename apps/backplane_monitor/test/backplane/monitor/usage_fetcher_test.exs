@@ -1,6 +1,7 @@
 defmodule Backplane.Monitor.UsageFetcherTest do
   use ExUnit.Case, async: false
 
+  alias Backplane.OutboundProxies
   alias Backplane.Monitor.Plan
   alias Backplane.Monitor.Providers.{ClaudeCode, GoogleAntigravity, OpenAICodex}
   alias Backplane.Monitor.UsageFetcher
@@ -9,11 +10,21 @@ defmodule Backplane.Monitor.UsageFetcherTest do
   alias Backplane.Settings.Credentials.Vault
   alias Backplane.Settings.OAuthRefresher
 
-  defmodule OpenAIRefreshEndpoint do
+  defmodule PlanEndpoint do
     use Plug.Router
 
     plug(:match)
     plug(:dispatch)
+
+    get "/quota" do
+      if Plug.Conn.get_req_header(conn, "authorization") == ["Bearer plan-key"] do
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, "{}")
+      else
+        Plug.Conn.send_resp(conn, 401, "")
+      end
+    end
 
     post "/openai/token" do
       resp = %{
@@ -41,7 +52,9 @@ defmodule Backplane.Monitor.UsageFetcherTest do
 
   setup tags do
     BackplaneDataCase.setup_sandbox(Backplane.Repo, tags)
-    Ecto.Adapters.SQL.Sandbox.allow(Backplane.Repo, self(), Backplane.Settings.Credentials.Vault)
+    Ecto.Adapters.SQL.Sandbox.allow(Backplane.Repo, self(), Vault)
+    # Drain credential-change notifications before the sandbox owner exits.
+    on_exit(fn -> :sys.get_state(Vault) end)
     HTTP.Test.verify_on_exit!()
 
     previous_openai = Application.get_env(:backplane, :openai_codex_monitor_http_options)
@@ -83,6 +96,39 @@ defmodule Backplane.Monitor.UsageFetcherTest do
     :ok
   end
 
+  test "z.ai and MiniMax use the proxy selected by the plan" do
+    {:ok, pid} = Gaoxy.HTTP.start_link(plug: {PlanEndpoint, []}, port: 0)
+    %{local: {:ok, {_ip, port}}} = Gaoxy.info(pid, :http)
+    proxy = proxy_fixture(port)
+    name = unique_name("plan-key")
+    {:ok, _} = Credentials.store(name, "plan-key", "llm")
+
+    try do
+      for provider <- ["zai", "minimax"] do
+        plan = %Plan{
+          provider: provider,
+          credential_name: name,
+          outbound_proxy_id: proxy.id,
+          config: %{"api_url" => "http://usage.invalid/quota"}
+        }
+
+        assert {:ok, %{provider: ^provider}} = UsageFetcher.fetch_usage(plan)
+      end
+    after
+      Gaoxy.stop(pid)
+    end
+  end
+
+  test "a missing plan proxy stops the poll before credential access" do
+    plan = %Plan{
+      provider: "minimax",
+      credential_name: "missing",
+      outbound_proxy_id: Ecto.UUID.generate()
+    }
+
+    assert {:error, :outbound_proxy_unavailable} = UsageFetcher.fetch_usage(plan)
+  end
+
   test "fetch_usage/1 rejects Claude Code script credentials" do
     credential_name = unique_name("claude-script")
 
@@ -117,7 +163,10 @@ defmodule Backplane.Monitor.UsageFetcherTest do
 
     {:ok, _credential} = Credentials.import_cli_auth(credential_name, raw_json)
 
+    proxy = proxy_fixture(3128)
+
     HTTP.Test.stub(ClaudeCode, fn request ->
+      assert request.transport_options[:proxy] == {:http, "127.0.0.1", 3128, []}
       assert header(request, "authorization") == ["Bearer sk-ant-oat01-usage"]
       assert header(request, "anthropic-beta") == ["oauth-2025-04-20"]
 
@@ -138,6 +187,7 @@ defmodule Backplane.Monitor.UsageFetcherTest do
 
     plan = %Plan{
       provider: "claude_code",
+      outbound_proxy_id: proxy.id,
       credential_name: credential_name,
       config: %{},
       active: true
@@ -260,7 +310,7 @@ defmodule Backplane.Monitor.UsageFetcherTest do
     credential_name = unique_name("openai-codex-refreshed-claim")
     prior_refresher = Application.get_env(:backplane, OAuthRefresher, [])
 
-    {:ok, refresh_pid} = Gaoxy.HTTP.start_link(plug: {OpenAIRefreshEndpoint, []}, port: 0)
+    {:ok, refresh_pid} = Gaoxy.HTTP.start_link(plug: {PlanEndpoint, []}, port: 0)
     %{local: {:ok, {_ip, port}}} = Gaoxy.info(refresh_pid, :http)
 
     Application.put_env(:backplane, OAuthRefresher,
@@ -335,11 +385,13 @@ defmodule Backplane.Monitor.UsageFetcherTest do
     credential_name = unique_name("openai-codex-retry")
     prior_refresher = Application.get_env(:backplane, OAuthRefresher, [])
 
-    {:ok, refresh_pid} = Gaoxy.HTTP.start_link(plug: {OpenAIRefreshEndpoint, []}, port: 0)
+    {:ok, refresh_pid} = Gaoxy.HTTP.start_link(plug: {PlanEndpoint, []}, port: 0)
     %{local: {:ok, {_ip, port}}} = Gaoxy.info(refresh_pid, :http)
 
+    proxy = proxy_fixture(port)
+
     Application.put_env(:backplane, OAuthRefresher,
-      openai_token_url: "http://localhost:#{port}/openai/token"
+      openai_token_url: "http://token-endpoint.invalid/openai/token"
     )
 
     {:ok, call_count} = Agent.start_link(fn -> 0 end)
@@ -367,6 +419,7 @@ defmodule Backplane.Monitor.UsageFetcherTest do
       )
 
     HTTP.Test.stub(OpenAICodex, fn request ->
+      assert request.transport_options[:proxy] == {:http, "127.0.0.1", port, []}
       count = Agent.get_and_update(call_count, &{&1, &1 + 1})
 
       case count do
@@ -382,6 +435,7 @@ defmodule Backplane.Monitor.UsageFetcherTest do
 
     plan = %Plan{
       provider: "openai_codex",
+      outbound_proxy_id: proxy.id,
       credential_name: credential_name,
       config: %{},
       active: true
@@ -403,7 +457,10 @@ defmodule Backplane.Monitor.UsageFetcherTest do
         %{"auth_mode" => "antigravity"}
       )
 
+    proxy = proxy_fixture(3128)
+
     HTTP.Test.stub(GoogleAntigravity, fn request ->
+      assert request.transport_options[:proxy] == {:http, "127.0.0.1", 3128, []}
       assert header(request, "authorization") == ["Bearer google-access"]
 
       case request.url.path do
@@ -417,6 +474,7 @@ defmodule Backplane.Monitor.UsageFetcherTest do
 
     plan = %Plan{
       provider: "google_ai",
+      outbound_proxy_id: proxy.id,
       credential_name: credential_name,
       config: %{"project" => "projects/test-project"},
       active: true
@@ -453,6 +511,16 @@ defmodule Backplane.Monitor.UsageFetcherTest do
 
   defp unique_name(prefix) do
     "#{prefix}-#{System.unique_integer([:positive])}"
+  end
+
+  defp proxy_fixture(port) do
+    {:ok, proxy} =
+      OutboundProxies.save(%OutboundProxies{}, %{
+        name: "Plan usage",
+        url: "http://127.0.0.1:#{port}"
+      })
+
+    proxy
   end
 
   defp openai_token_set(access_token, refresh_token, account_id) do

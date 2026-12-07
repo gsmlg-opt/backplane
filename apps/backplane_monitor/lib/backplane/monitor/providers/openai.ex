@@ -12,9 +12,9 @@ defmodule Backplane.Monitor.Providers.OpenAI do
     {"num_model_requests", "Model requests", "requests"}
   ]
 
-  @spec fetch(String.t(), String.t() | nil, DateTime.t()) ::
+  @spec fetch(String.t(), String.t() | nil, DateTime.t(), ApiUsageFetcher.proxy()) ::
           {:ok, ApiUsageFetcher.data()} | {:error, ApiUsageFetcher.reason()}
-  def fetch(key, organization_id, now \\ DateTime.utc_now()) do
+  def fetch(key, organization_id, now \\ DateTime.utc_now(), proxy \\ nil) do
     if ApiAccount.valid_organization_id?(organization_id) do
       now = now |> DateTime.shift_zone!("Etc/UTC") |> DateTime.truncate(:second)
       date = DateTime.to_date(now)
@@ -31,35 +31,43 @@ defmodule Backplane.Monitor.Providers.OpenAI do
         limit: 31
       ]
 
-      costs = fetch_data("costs", key, organization_id, params, today, &parse_costs/2)
-      usage = fetch_data("usage/completions", key, organization_id, params, today, &parse_usage/2)
+      request = fn url ->
+        ApiUsageFetcher.request(
+          :openai_http_options,
+          url,
+          key,
+          "authorization",
+          [{"openai-organization", organization_id}],
+          proxy
+        )
+      end
+
+      costs = fetch_data("costs", request, params, today, &parse_costs/2)
+      usage = fetch_data("usage/completions", request, params, today, &parse_usage/2)
       combine(costs, usage)
     else
       {:error, :invalid_organization}
     end
   end
 
-  defp fetch_data(path, key, organization, params, today, parser) do
-    with {:ok, buckets} <- pages(path, key, organization, params, %{}, []) do
+  defp fetch_data(path, request, params, today, parser) do
+    with {:ok, buckets} <- pages(path, request, params, %{}, []) do
       parser.(buckets, today)
     end
   rescue
     _exception -> {:error, :invalid_response}
   end
 
-  defp pages(path, key, organization, params, seen, buckets) do
+  defp pages(path, request, params, seen, buckets) do
     url = @base_url <> path <> "?" <> URI.encode_query(params)
 
-    with {:ok, body} <-
-           ApiUsageFetcher.request(:openai_http_options, url, key, "authorization", [
-             {"openai-organization", organization}
-           ]),
+    with {:ok, body} <- request.(url),
          %{"data" => data, "has_more" => more} when is_list(data) and is_boolean(more) <- body,
          true <- Enum.all?(data, &valid_bucket?(&1, params)) do
       buckets = [data | buckets]
 
       if more do
-        next_page(path, key, organization, params, body["next_page"], seen, buckets)
+        next_page(path, request, params, body["next_page"], seen, buckets)
       else
         {:ok, buckets |> Enum.reverse() |> List.flatten()}
       end
@@ -69,13 +77,12 @@ defmodule Backplane.Monitor.Providers.OpenAI do
     end
   end
 
-  defp next_page(path, key, organization, params, cursor, seen, buckets) do
+  defp next_page(path, request, params, cursor, seen, buckets) do
     if is_binary(cursor) and cursor != "" and not is_map_key(seen, cursor) and
          map_size(seen) < @max_pages - 1 do
       pages(
         path,
-        key,
-        organization,
+        request,
         Keyword.put(params, :page, cursor),
         Map.put(seen, cursor, true),
         buckets

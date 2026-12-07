@@ -8,32 +8,31 @@ defmodule Backplane.Monitor.Providers.OpenAICodex do
   """
   alias Backplane.HTTPClient
   alias Backplane.HTTPClient.Response
-  alias Backplane.Monitor.HttpProxy
   @default_url "https://chatgpt.com/backend-api/wham/usage"
   @default_user_agent "codex-cli"
   @default_receive_timeout 15_000
 
   @doc "Fetch OpenAI Codex usage with an OAuth access token and plan config."
-  @spec fetch(String.t() | nil, map()) :: {:ok, map()} | {:error, term()}
-  def fetch(access_token, config \\ %{}) do
+  @spec fetch(String.t() | nil, map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def fetch(access_token, config \\ %{}, opts \\ []) do
     token_state = %{
       "access_token" => access_token,
       "chatgpt_account_id" => account_id(config)
     }
 
-    get_current_usage(token_state, config)
+    get_current_usage(token_state, config, opts)
   end
 
   @doc "Fetch current usage from a token-state map."
-  @spec get_current_usage(map(), map()) :: {:ok, map()} | {:error, term()}
-  def get_current_usage(token_state \\ %{}, config \\ %{})
+  @spec get_current_usage(map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def get_current_usage(token_state \\ %{}, config \\ %{}, opts \\ [])
 
-  def get_current_usage(token_state, config) when is_map(token_state) and is_map(config) do
+  def get_current_usage(token_state, config, opts) when is_map(token_state) and is_map(config) do
     with {:ok, access_token} <-
            required_string(token_state, "access_token", :missing_access_token),
          {:ok, chatgpt_account_id} <-
            required_string(token_state, "chatgpt_account_id", :missing_chatgpt_account_id) do
-      request_usage(access_token, chatgpt_account_id, config)
+      request_usage(access_token, chatgpt_account_id, config, opts)
     end
   end
 
@@ -68,7 +67,7 @@ defmodule Backplane.Monitor.Providers.OpenAICodex do
 
   def normalize_usage_response(_), do: {:error, :invalid_usage_response}
 
-  defp request_usage(access_token, chatgpt_account_id, config) do
+  defp request_usage(access_token, chatgpt_account_id, config, opts) do
     url = config_value(config, "api_url") || @default_url
 
     case HTTPClient.get(
@@ -77,7 +76,7 @@ defmodule Backplane.Monitor.Providers.OpenAICodex do
              headers: request_headers(access_token, chatgpt_account_id, config),
              receive_timeout: receive_timeout(config),
              retry: false
-           ] ++ http_options(url)
+           ] ++ Keyword.merge(http_options(), opts)
          ) do
       {:ok, %Response{status: 200, body: body}} ->
         case normalize_usage_response(body) do
@@ -283,17 +282,7 @@ defmodule Backplane.Monitor.Providers.OpenAICodex do
     end
   end
 
-  defp http_options(url) do
-    case Application.fetch_env(:backplane, :openai_codex_monitor_http_options) do
-      {:ok, opts} -> opts
-      :error -> default_http_options(url)
-    end
-  end
-
-  defp default_http_options(url) do
-    case HttpProxy.connect_options(url) do
-      [] -> [inet6: true]
-      connect_options -> [connect_options: connect_options]
-    end
+  defp http_options do
+    Application.get_env(:backplane, :openai_codex_monitor_http_options, inet6: true)
   end
 end
