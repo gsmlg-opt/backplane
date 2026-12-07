@@ -5,6 +5,8 @@ defmodule Backplane.Auth.Notifications do
   alias Backplane.Auth.Lifecycle.Challenge
   alias Backplane.{HTTPClient, Repo, Settings}
 
+  def proxy_binding_key, do: "auth.mail.postmark_outbound_proxy_id"
+
   def credential_names do
     Settings.Credentials.list()
     |> Enum.filter(&mail_credential?/1)
@@ -159,19 +161,23 @@ defmodule Backplane.Auth.Notifications do
          "Open this link to continue your Backplane account request.\n\n" <> message}
       end
 
-    case HTTPClient.post("https://api.postmarkapp.com/email",
-           headers: [{"x-postmark-server-token", key}],
-           json: %{
-             From: from,
-             To: email,
-             Subject: subject,
-             TextBody: body
-           },
-           redirect: false,
-           retry: false,
-           receive_timeout: 8_000
-         ) do
-      {:ok, %{status: 200, body: %{"ErrorCode" => 0}}} -> :ok
+    with {:ok, proxy} <- Backplane.OutboundProxies.resolve_binding(proxy_binding_key()),
+         {:ok, %{status: 200, body: %{"ErrorCode" => 0}}} <-
+           HTTPClient.post("https://api.postmarkapp.com/email",
+             proxy: proxy,
+             headers: [{"x-postmark-server-token", key}],
+             json: %{
+               From: from,
+               To: email,
+               Subject: subject,
+               TextBody: body
+             },
+             redirect: false,
+             retry: false,
+             receive_timeout: 8_000
+           ) do
+      :ok
+    else
       _ -> {:error, :delivery_failed}
     end
   end

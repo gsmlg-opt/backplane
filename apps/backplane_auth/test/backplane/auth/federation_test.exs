@@ -16,6 +16,7 @@ defmodule Backplane.Auth.FederationTest do
 
   alias Backplane.Auth.Schemas.{FederationAttempt, Identity, Session}
 
+  @proxy {:http, "federation-proxy.test", 3128, []}
   @github "https://github.com"
   @google "https://accounts.google.com"
   @apple "https://appleid.apple.com"
@@ -35,7 +36,7 @@ defmodule Backplane.Auth.FederationTest do
   end
 
   test "GitHub exchanges a PKCE code and preserves local MFA for an existing identity" do
-    provider = provider("github", @github)
+    provider = assign_proxy(provider("github", @github))
     user = user_with_identity(provider, "432", "example@example.test")
     require_totp(user)
 
@@ -48,15 +49,18 @@ defmodule Backplane.Auth.FederationTest do
 
     HTTP.Test.stub(__MODULE__, fn
       %{method: :post, url: %{host: "github.com"}} = request ->
+        assert request.transport_options[:proxy] == @proxy
         form = URI.decode_query(IO.iodata_to_binary(request.body))
         assert form["code"] == "provider-code"
         assert challenge(form["code_verifier"]) == expected_challenge
         response(%{"access_token" => "synthetic-gh-access"})
 
-      %{method: :get, url: %{host: "api.github.com", path: "/user"}} ->
+      %{method: :get, url: %{host: "api.github.com", path: "/user"}} = request ->
+        assert request.transport_options[:proxy] == @proxy
         response(%{"id" => 432, "email" => "ignored@example.test"})
 
-      %{method: :get, url: %{host: "api.github.com", path: "/user/emails"}} ->
+      %{method: :get, url: %{host: "api.github.com", path: "/user/emails"}} = request ->
+        assert request.transport_options[:proxy] == @proxy
         response([%{"email" => "example@example.test", "verified" => true, "primary" => true}])
     end)
 
@@ -72,7 +76,7 @@ defmodule Backplane.Auth.FederationTest do
   end
 
   test "Google discovery and signed ID token enforce nonce before allowing local MFA" do
-    provider = provider("google", @google)
+    provider = assign_proxy(provider("google", @google))
     user = user_with_identity(provider, "google-id", "example@example.test")
     require_totp(user)
 
@@ -91,7 +95,7 @@ defmodule Backplane.Auth.FederationTest do
   end
 
   test "Apple callback stores only a continuation until the original browser resumes and enters MFA" do
-    provider = provider("apple", @apple)
+    provider = assign_proxy(provider("apple", @apple))
     user = user_with_identity(provider, "apple-id", "example@example.test")
     require_totp(user)
 
@@ -296,6 +300,19 @@ defmodule Backplane.Auth.FederationTest do
     user
   end
 
+  defp assign_proxy(provider) do
+    proxy =
+      Repo.insert!(%Backplane.OutboundProxies{
+        name: "federation",
+        url: "http://federation-proxy.test:3128"
+      })
+
+    {:ok, provider} =
+      ProviderConfig.update_auth_provider(provider, %{outbound_proxy_id: proxy.id})
+
+    provider
+  end
+
   defp provider(slug, issuer) do
     {_meta, private_key} = JOSE.JWK.to_pem(JOSE.JWK.generate_key({:ec, "P-256"}))
 
@@ -361,17 +378,22 @@ defmodule Backplane.Auth.FederationTest do
       jwk |> JOSE.JWT.sign(%{"alg" => "RS256", "kid" => "test"}, claims) |> JOSE.JWS.compact()
 
     HTTP.Test.stub(__MODULE__, fn
-      %{url: %{path: "/.well-known/openid-configuration"}} ->
+      %{url: %{path: "/.well-known/openid-configuration"}} = request ->
+        assert request.transport_options[:proxy] == @proxy
+
         response(%{
           "issuer" => @google,
           "token_endpoint" => "https://oauth2.googleapis.com/token",
           "jwks_uri" => "https://www.googleapis.com/oauth2/v3/certs"
         })
 
-      %{method: :post, url: %{path: path}} when path in ["/token", "/auth/token"] ->
+      %{method: :post, url: %{path: path}} = request when path in ["/token", "/auth/token"] ->
+        assert request.transport_options[:proxy] == @proxy
         response(%{"id_token" => jwt})
 
-      %{method: :get, url: %{path: path}} when path in ["/oauth2/v3/certs", "/auth/keys"] ->
+      %{method: :get, url: %{path: path}} = request
+      when path in ["/oauth2/v3/certs", "/auth/keys"] ->
+        assert request.transport_options[:proxy] == @proxy
         response(%{"keys" => [Map.put(public_key, "kid", "test")]})
     end)
   end

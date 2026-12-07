@@ -114,6 +114,7 @@
           }
           options={@credential_options}
         />
+        <.outbound_proxy_select field={@form[:outbound_proxy_id]} />
         <p class="text-sm text-on-surface-variant">
           {if (@editing && @editing.slug == "apple") || @form[:slug].value == "apple",
             do: dgettext("admin", "Select a service credential containing the Sign in with Apple PEM private key."),

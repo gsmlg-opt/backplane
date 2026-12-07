@@ -63,6 +63,7 @@ defmodule Backplane.Settings.Credentials.Vault do
         name: cred.name,
         kind: cred.kind,
         metadata: cred.metadata,
+        outbound_proxy_id: cred.outbound_proxy_id,
         inserted_at: cred.inserted_at,
         updated_at: cred.updated_at
       }

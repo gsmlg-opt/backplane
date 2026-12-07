@@ -44,22 +44,26 @@ defmodule Backplane.Auth.Federation.Provider do
   end
 
   def exchange(provider, code, redirect, nonce, verifier, callback_user) do
-    with {:ok, secret} <- prepare(provider),
-         {:ok, token_url, jwks_url} <- protocol_urls(provider.slug),
+    with {:ok, proxy} <- Backplane.OutboundProxies.resolve(provider),
+         {:ok, secret} <- prepare(provider),
+         {:ok, token_url, jwks_url} <- protocol_urls(provider.slug, proxy),
          {:ok, token} <-
-           request(:post, token_url, form: token_form(provider, code, redirect, secret, verifier)),
-         {:ok, identity} <- identity(provider, token, jwks_url, nonce, callback_user) do
+           request(:post, token_url,
+             proxy: proxy,
+             form: token_form(provider, code, redirect, secret, verifier)
+           ),
+         {:ok, identity} <- identity(provider, token, jwks_url, nonce, callback_user, proxy) do
       {:ok, identity}
     else
       _ -> {:error, :provider_exchange_failed}
     end
   end
 
-  defp protocol_urls("github"), do: {:ok, @github <> "/login/oauth/access_token", nil}
-  defp protocol_urls("apple"), do: {:ok, @apple <> "/auth/token", @apple <> "/auth/keys"}
+  defp protocol_urls("github", _proxy), do: {:ok, @github <> "/login/oauth/access_token", nil}
+  defp protocol_urls("apple", _proxy), do: {:ok, @apple <> "/auth/token", @apple <> "/auth/keys"}
 
-  defp protocol_urls("google") do
-    case request(:get, @google <> "/.well-known/openid-configuration", []) do
+  defp protocol_urls("google", proxy) do
+    case request(:get, @google <> "/.well-known/openid-configuration", proxy: proxy) do
       {:ok, %{"issuer" => @google, "token_endpoint" => @google_token, "jwks_uri" => @google_jwks}} ->
         {:ok, @google_token, @google_jwks}
 
@@ -80,9 +84,9 @@ defmodule Backplane.Auth.Federation.Provider do
     if provider.slug == "apple", do: form, else: Map.put(form, "code_verifier", verifier)
   end
 
-  defp identity(%AuthProvider{slug: "github"}, %{"access_token" => token}, _, _, _)
+  defp identity(%AuthProvider{slug: "github"}, %{"access_token" => token}, _, _, _, proxy)
        when is_binary(token) and token != "" do
-    opts = [auth: {:bearer, token}]
+    opts = [auth: {:bearer, token}, proxy: proxy]
 
     with {:ok, %{"id" => id} = profile} when is_integer(id) and id > 0 <-
            request(:get, "https://api.github.com/user", opts) do
@@ -99,9 +103,16 @@ defmodule Backplane.Auth.Federation.Provider do
     end
   end
 
-  defp identity(%AuthProvider{} = provider, %{"id_token" => jwt}, jwks_url, nonce, callback_user)
+  defp identity(
+         %AuthProvider{} = provider,
+         %{"id_token" => jwt},
+         jwks_url,
+         nonce,
+         callback_user,
+         proxy
+       )
        when is_binary(jwt) and is_binary(jwks_url) do
-    with {:ok, %{"keys" => keys}} when is_list(keys) <- request(:get, jwks_url, []),
+    with {:ok, %{"keys" => keys}} when is_list(keys) <- request(:get, jwks_url, proxy: proxy),
          {:ok, claims} <- verify_jwt(jwt, keys),
          :ok <- validate_claims(claims, provider, nonce) do
       {:ok,
@@ -115,7 +126,8 @@ defmodule Backplane.Auth.Federation.Provider do
     end
   end
 
-  defp identity(_provider, _token, _url, _nonce, _callback), do: {:error, :invalid_identity}
+  defp identity(_provider, _token, _url, _nonce, _callback, _proxy),
+    do: {:error, :invalid_identity}
 
   defp github_verified_email(opts) do
     case request(:get, "https://api.github.com/user/emails?per_page=100", opts) do

@@ -48,8 +48,11 @@ defmodule Backplane.Accounts.FederatedLogin do
          {:ok, state_attrs} <- pop_state(state),
          :ok <- validate_state(provider, state_attrs),
          {:ok, client_secret} <- Accounts.fetch_auth_provider_secret(provider),
-         {:ok, token_response} <- exchange_code(provider, code, state_attrs, client_secret, opts),
-         {:ok, claims} <- token_claims(provider, token_response, state_attrs, opts),
+         {:ok, proxy} <- Backplane.OutboundProxies.resolve(provider),
+         request_opts = Keyword.put(http_options(opts), :proxy, proxy),
+         {:ok, token_response} <-
+           exchange_code(provider, code, state_attrs, client_secret, request_opts),
+         {:ok, claims} <- token_claims(provider, token_response, state_attrs, request_opts),
          :ok <- enforce_verified_email(claims),
          :ok <- enforce_email_domain(provider, claims),
          {:ok, provisioned} <- Accounts.provision_federated_user(provider, claims) do
@@ -158,9 +161,7 @@ defmodule Backplane.Accounts.FederatedLogin do
     }
 
     provider.token_url
-    |> HTTPClient.post(
-      Keyword.merge(http_options(opts), form: form, receive_timeout: 15_000, retry: false)
-    )
+    |> HTTPClient.post(Keyword.merge(opts, form: form, receive_timeout: 15_000, retry: false))
     |> decode_response(:token_exchange_failed)
   end
 
@@ -193,7 +194,7 @@ defmodule Backplane.Accounts.FederatedLogin do
 
   defp fetch_jwks(provider, opts) do
     provider.jwks_uri
-    |> HTTPClient.get(Keyword.merge(http_options(opts), receive_timeout: 15_000, retry: false))
+    |> HTTPClient.get(Keyword.merge(opts, receive_timeout: 15_000, retry: false))
     |> decode_response({:invalid_id_token, :jwks})
   end
 
@@ -337,7 +338,7 @@ defmodule Backplane.Accounts.FederatedLogin do
   defp fetch_userinfo(provider, access_token, opts) do
     provider.userinfo_url
     |> HTTPClient.get(
-      Keyword.merge(http_options(opts),
+      Keyword.merge(opts,
         headers: [{"authorization", "Bearer #{access_token}"}],
         receive_timeout: 15_000,
         retry: false

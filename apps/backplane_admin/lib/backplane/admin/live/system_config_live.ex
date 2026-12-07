@@ -1,9 +1,12 @@
 defmodule Backplane.Admin.SystemConfigLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.OutboundProxySelect
+
   alias Backplane.Admin.Audit
-  alias Backplane.Auth.PublicRead
+  alias Backplane.Auth.{Notifications, PublicRead}
   alias Backplane.Monitor.ApiAccounts
+  alias Backplane.OutboundProxies
   alias Backplane.SecretHub.{Sync, SyncWorker}
   alias Backplane.Settings
 
@@ -26,10 +29,14 @@ defmodule Backplane.Admin.SystemConfigLive do
   end
 
   @impl true
-  def handle_event("account-setting", %{"config" => %{"key" => key, "value" => raw}}, socket)
+  def handle_event(
+        "account-setting",
+        %{"config" => %{"key" => key, "value" => raw} = params},
+        socket
+      )
       when key in @account_settings and is_binary(raw) do
     with {:ok, value} <- account_value(key, String.trim(raw)),
-         :ok <- Settings.set(key, value) do
+         :ok <- save_account_setting(key, value, params) do
       Audit.record("system_setting.update", "system_setting", key)
 
       {:noreply,
@@ -37,6 +44,14 @@ defmodule Backplane.Admin.SystemConfigLive do
        |> assign_accounts()
        |> put_flash(:info, dgettext("admin", "Account setting saved."))}
     else
+      {:error, :outbound_proxy_unavailable} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           dgettext("errors", "The selected outbound proxy is unavailable.")
+         )}
+
       _ ->
         {:noreply,
          put_flash(
@@ -246,9 +261,18 @@ defmodule Backplane.Admin.SystemConfigLive do
       registration_open: Settings.get("auth.registration.open"),
       mail_from: Settings.get("auth.mail.from"),
       mail_credential: Settings.get("auth.mail.postmark_credential"),
-      mail_credentials: Backplane.Auth.Notifications.credential_names()
+      mail_proxy_id: OutboundProxies.binding_id(Notifications.proxy_binding_key()),
+      mail_credentials: Notifications.credential_names()
     )
   end
+
+  defp save_account_setting("auth.mail.postmark_credential" = key, value, %{
+         "outbound_proxy_id" => id
+       }) do
+    Settings.set_with_proxy_bindings([{key, value}], %{Notifications.proxy_binding_key() => id})
+  end
+
+  defp save_account_setting(key, value, _params), do: Settings.set(key, value)
 
   defp account_value("auth.registration.open", value) when value in ["true", "false"],
     do: {:ok, value == "true"}
@@ -306,8 +330,10 @@ defmodule Backplane.Admin.SystemConfigLive do
             <input type="hidden" name="config[key]" value="auth.mail.postmark_credential" />
             <.dm_select name="config[value]" id="account-mail-credential" value={@mail_credential}
               label={dgettext("admin", "Postmark service credential")}
-              options={[{dgettext("admin","Disabled"),""} | Enum.map(@mail_credentials,&{&1,&1})]} />
-            <button class="btn btn-sm" type="submit">{dgettext("admin", "Save mail credential")}</button>
+              options={[{"", dgettext("admin", "Disabled")} | Enum.map(@mail_credentials, &{&1, &1})]} />
+            <.outbound_proxy_select name="config[outbound_proxy_id]" id="account-mail-proxy" value={@mail_proxy_id}
+              label={dgettext("admin", "Postmark outbound proxy")} />
+            <.dm_btn native_submit size="sm">{dgettext("common", "Save")}</.dm_btn>
           </.form>
         </div>
       </.dm_card>

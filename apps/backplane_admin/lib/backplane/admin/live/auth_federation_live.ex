@@ -1,6 +1,8 @@
 defmodule Backplane.Admin.AuthFederationLive do
   use Backplane.Admin, :live_view
 
+  import Backplane.Admin.Components.OutboundProxySelect
+
   alias Backplane.Accounts
   alias Backplane.Accounts.AuthProvider
   alias Backplane.Admin.Audit
@@ -16,7 +18,7 @@ defmodule Backplane.Admin.AuthFederationLive do
     "apple" => {"Apple", "oidc", "https://appleid.apple.com"}
   }
 
-  @form_keys ~w(slug client_id team_id key_id credential_name)
+  @form_keys ~w(slug client_id team_id key_id credential_name outbound_proxy_id)
   @path "/auth/federation"
 
   @impl true
@@ -37,6 +39,7 @@ defmodule Backplane.Admin.AuthFederationLive do
       %AuthProvider{} = provider ->
         values = %{
           "slug" => provider.slug,
+          "outbound_proxy_id" => provider.outbound_proxy_id,
           "client_id" => provider.client_id,
           "team_id" => provider.metadata["team_id"],
           "key_id" => provider.metadata["key_id"]
@@ -141,7 +144,7 @@ defmodule Backplane.Admin.AuthFederationLive do
     options =
       for {slug, {name, _, _}} <- Enum.sort(@presets),
           !MapSet.member?(used, slug),
-          do: {name, slug}
+          do: {slug, name}
 
     assign(socket, providers: providers, options: options)
   end
@@ -175,6 +178,7 @@ defmodule Backplane.Admin.AuthFederationLive do
         kind: kind,
         issuer: issuer,
         client_id: params["client_id"],
+        outbound_proxy_id: Map.get(params, "outbound_proxy_id", provider.outbound_proxy_id),
         metadata: provider_metadata(provider, slug, params)
       }
 
@@ -245,6 +249,12 @@ defmodule Backplane.Admin.AuthFederationLive do
   end
 
   defp provider_metadata(provider, _slug, _params), do: provider.metadata || %{}
+
+  defp error_message(%Ecto.Changeset{errors: errors}) do
+    if Keyword.has_key?(errors, :outbound_proxy_id),
+      do: dgettext("errors", "The selected outbound proxy is unavailable."),
+      else: error_message(:save_failed)
+  end
 
   defp error_message(:invalid_configuration),
     do:

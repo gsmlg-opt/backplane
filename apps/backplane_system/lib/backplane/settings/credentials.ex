@@ -14,6 +14,7 @@ defmodule Backplane.Settings.Credentials do
   - `invalidate_token/1` — remove a cached OAuth2 token
   """
 
+  alias Backplane.OutboundProxies
   alias Backplane.Repo
   alias Backplane.Settings.Credential
   alias Backplane.Settings.Credentials.Vault
@@ -33,33 +34,25 @@ defmodule Backplane.Settings.Credentials do
   @figma_max_refresh_window_ms 10 * 60 * 1000
 
   @doc "Store (upsert) a credential. Encrypts the plaintext value."
-  @spec store(String.t(), String.t(), String.t(), map()) ::
+  @spec store(String.t(), String.t(), String.t(), map(), keyword()) ::
           {:ok, Credential.t()} | {:error, term()}
-  def store(name, plaintext, kind, metadata \\ %{}) do
+  def store(name, plaintext, kind, metadata \\ %{}, opts \\ []) do
     with :ok <- validate_oauth_metadata(metadata) do
-      encrypted = Encryption.encrypt(plaintext)
+      attrs =
+        opts
+        |> Keyword.take([:outbound_proxy_id])
+        |> Map.new()
+        |> Map.merge(%{
+          name: name,
+          kind: kind,
+          encrypted_value: Encryption.encrypt(plaintext),
+          metadata: metadata
+        })
 
       result =
-        case Repo.get_by(Credential, name: name) do
-          nil ->
-            %Credential{}
-            |> Credential.changeset(%{
-              name: name,
-              kind: kind,
-              encrypted_value: encrypted,
-              metadata: metadata
-            })
-            |> Repo.insert()
-
-          existing ->
-            existing
-            |> Credential.changeset(%{
-              kind: kind,
-              encrypted_value: encrypted,
-              metadata: metadata
-            })
-            |> Repo.update()
-        end
+        (Repo.get_by(Credential, name: name) || %Credential{})
+        |> Credential.changeset(attrs)
+        |> Repo.insert_or_update()
 
       notify_changed(result)
       result
@@ -73,13 +66,13 @@ defmodule Backplane.Settings.Credentials do
   marker in `metadata`, plus a few non-secret hints (subscription_type,
   organization_uuid for Anthropic; account_id for OpenAI).
   """
-  @spec import_cli_auth(String.t(), String.t()) ::
+  @spec import_cli_auth(String.t(), String.t(), keyword()) ::
           {:ok, Credential.t()} | {:error, :invalid_json | :unrecognized_format | term()}
-  def import_cli_auth(name, raw_json) when is_binary(name) and is_binary(raw_json) do
+  def import_cli_auth(name, raw_json, opts \\ []) when is_binary(name) and is_binary(raw_json) do
     with {:ok, parsed} <- decode_json(raw_json),
          {:ok, auth_type, hints} <- detect_cli_format(parsed) do
       metadata = Map.merge(%{"auth_type" => auth_type}, hints)
-      store(name, raw_json, "llm", metadata)
+      store(name, raw_json, "llm", metadata, opts)
     end
   end
 
@@ -89,20 +82,20 @@ defmodule Backplane.Settings.Credentials do
   Encodes the token map as JSON, encrypts it, and stores with the given
   `auth_type` in metadata. Extra hints are stored unencrypted in metadata.
   """
-  @spec store_device_token(String.t(), String.t(), map(), map()) ::
+  @spec store_device_token(String.t(), String.t(), map(), map(), keyword()) ::
           {:ok, Credential.t()} | {:error, term()}
-  def store_device_token(name, auth_type, tokens, hints \\ %{}) do
-    store_oauth_token(name, auth_type, tokens, "llm", hints)
+  def store_device_token(name, auth_type, tokens, hints \\ %{}, opts \\ []) do
+    store_oauth_token(name, auth_type, tokens, "llm", hints, opts)
   end
 
   @doc "Store an OAuth token set under an explicit credential kind."
-  @spec store_oauth_token(String.t(), String.t(), map(), String.t(), map()) ::
+  @spec store_oauth_token(String.t(), String.t(), map(), String.t(), map(), keyword()) ::
           {:ok, Credential.t()} | {:error, term()}
-  def store_oauth_token(name, auth_type, tokens, kind, hints) do
+  def store_oauth_token(name, auth_type, tokens, kind, hints, opts \\ []) do
     blob = Formata.JSON.encode!(tokens)
     metadata = Map.merge(%{"auth_type" => auth_type}, hints)
 
-    case store(name, blob, kind, metadata) do
+    case store(name, blob, kind, metadata, opts) do
       {:ok, _credential} = result ->
         Backplane.Settings.TokenCache.invalidate(name)
         result
@@ -112,31 +105,33 @@ defmodule Backplane.Settings.Credentials do
     end
   end
 
-  @doc "Fetch and decrypt a credential by name. For OAuth credentials, exchanges or returns a cached token."
-  @spec fetch(String.t()) ::
+  @doc "Fetch a credential, using the optional outbound proxy for any OAuth exchange or refresh."
+  @spec fetch(String.t(), keyword()) ::
           {:ok, String.t()} | {:error, :not_found | :decryption_failed | term()}
-  def fetch(name) do
+  def fetch(name, opts \\ []) do
+    opts = Keyword.take(opts, [:proxy])
+
     case Vault.get(name) do
       nil ->
         {:error, :not_found}
 
       %Credential{metadata: %{"auth_type" => "oauth2_client_credentials"}} = cred ->
-        fetch_oauth_token(cred)
+        fetch_oauth_token(cred, opts)
 
       %Credential{metadata: %{"auth_type" => "anthropic_oauth"}} = cred ->
-        fetch_device_oauth(cred, :anthropic_oauth)
+        fetch_device_oauth(cred, :anthropic_oauth, opts)
 
       %Credential{metadata: %{"auth_type" => "openai_oauth"}} = cred ->
-        fetch_device_oauth(cred, :openai_oauth)
+        fetch_device_oauth(cred, :openai_oauth, opts)
 
       %Credential{metadata: %{"auth_type" => "google_oauth"}} = cred ->
-        fetch_device_oauth(cred, :google_oauth)
+        fetch_device_oauth(cred, :google_oauth, opts)
 
       %Credential{metadata: %{"auth_type" => "xai_oauth"}} = cred ->
-        fetch_device_oauth(cred, :xai_oauth)
+        fetch_device_oauth(cred, :xai_oauth, opts)
 
       %Credential{metadata: %{"auth_type" => "figma_oauth"}} = cred ->
-        fetch_device_oauth(cred, :figma_oauth)
+        fetch_device_oauth(cred, :figma_oauth, opts)
 
       %Credential{encrypted_value: encrypted} ->
         Encryption.decrypt(encrypted)
@@ -293,14 +288,9 @@ defmodule Backplane.Settings.Credentials do
          {:ok, parsed} <- decode_credential_blob(cred) do
       if force? or
            oauth_refresh_due?(vendor, parsed, now_ms, refresh_window_ms, refresh_interval_ms) do
-        case do_refresh_and_persist(
-               cred,
-               vendor,
-               parsed,
-               refresh_window_ms,
-               refresh_interval_ms,
-               force?
-             ) do
+        opts = Keyword.put(opts, :refresh_window_ms, refresh_window_ms)
+
+        case do_refresh_and_persist(cred, vendor, opts) do
           {:ok, _access_token} -> {:ok, :refreshed}
           {:error, reason} -> {:error, reason}
         end
@@ -331,19 +321,30 @@ defmodule Backplane.Settings.Credentials do
     end
   end
 
-  @doc "Update a credential's kind and/or metadata (not the secret)."
-  @spec update(String.t(), map()) :: {:ok, Credential.t()} | {:error, :not_found | term()}
-  def update(name, attrs) do
+  @doc "Update credential settings and optionally rotate the secret in the same write."
+  @spec update(String.t(), map(), String.t() | nil) ::
+          {:ok, Credential.t()} | {:error, :not_found | term()}
+  def update(name, attrs, new_secret \\ nil) do
     case Repo.get_by(Credential, name: name) do
       nil ->
         {:error, :not_found}
 
       existing ->
-        result =
-          existing
-          |> Credential.changeset(Map.take(attrs, [:kind, :metadata, "kind", "metadata"]))
-          |> Repo.update()
+        allowed = [:kind, :metadata, :outbound_proxy_id, "kind", "metadata", "outbound_proxy_id"]
+        changeset = Credential.changeset(existing, Map.take(attrs, allowed))
 
+        changeset =
+          if new_secret,
+            do:
+              Ecto.Changeset.put_change(
+                changeset,
+                :encrypted_value,
+                Encryption.encrypt(new_secret)
+              ),
+            else: changeset
+
+        result = Repo.update(changeset)
+        if new_secret && match?({:ok, _}, result), do: invalidate_token(name)
         notify_changed(result)
         result
     end
@@ -364,6 +365,24 @@ defmodule Backplane.Settings.Credentials do
       _ ->
         "..."
     end
+  end
+
+  @doc "Resolve a credential's selected proxy before sending an OAuth request."
+  @spec oauth_proxy_options(String.t() | nil) ::
+          {:ok, keyword()} | {:error, :outbound_proxy_unavailable}
+  def oauth_proxy_options(id) when id in [nil, ""], do: {:ok, []}
+
+  def oauth_proxy_options(id) when is_binary(id) do
+    with {:ok, proxy} <- OutboundProxies.resolve(%{outbound_proxy_id: id}),
+         do: {:ok, [proxy: proxy]}
+  end
+
+  def oauth_proxy_options(_), do: {:error, :outbound_proxy_unavailable}
+
+  defp request_proxy_options(credential, opts) do
+    if Keyword.has_key?(opts, :proxy),
+      do: {:ok, Keyword.take(opts, [:proxy])},
+      else: oauth_proxy_options(credential.outbound_proxy_id)
   end
 
   # --- Private helpers ---
@@ -711,7 +730,10 @@ defmodule Backplane.Settings.Credentials do
 
   defp validate_oauth_metadata(_), do: :ok
 
-  defp fetch_oauth_token(%Credential{name: name, encrypted_value: encrypted, metadata: meta}) do
+  defp fetch_oauth_token(
+         %Credential{name: name, encrypted_value: encrypted, metadata: meta} = credential,
+         opts
+       ) do
     alias Backplane.Settings.{TokenCache, OAuthClient}
 
     case TokenCache.get(name) do
@@ -719,16 +741,18 @@ defmodule Backplane.Settings.Credentials do
         {:ok, cached_token}
 
       :miss ->
-        with {:ok, client_secret} <- Encryption.decrypt(encrypted),
+        with {:ok, proxy_opts} <- request_proxy_options(credential, opts),
+             {:ok, client_secret} <- Encryption.decrypt(encrypted),
              params = Map.put(meta, "client_secret", client_secret),
-             {:ok, token, expires_in} <- OAuthClient.exchange(params) do
+             {:ok, token, expires_in} <-
+               OAuthClient.exchange(params, proxy_opts) do
           TokenCache.put(name, token, expires_in)
           {:ok, token}
         end
     end
   end
 
-  defp fetch_device_oauth(%Credential{name: name} = cred, vendor) do
+  defp fetch_device_oauth(%Credential{name: name} = cred, vendor, opts) do
     alias Backplane.Settings.TokenCache
 
     case TokenCache.get(name) do
@@ -738,7 +762,7 @@ defmodule Backplane.Settings.Credentials do
       :miss ->
         with {:ok, blob} <- Encryption.decrypt(cred.encrypted_value),
              {:ok, parsed} <- Formata.JSON.decode(blob) do
-          handle_device_oauth(cred, vendor, parsed)
+          handle_device_oauth(cred, vendor, parsed, opts)
         end
     end
   end
@@ -747,7 +771,8 @@ defmodule Backplane.Settings.Credentials do
   defp handle_device_oauth(
          cred,
          :anthropic_oauth,
-         %{"claudeAiOauth" => %{"accessToken" => access, "expiresAt" => expires_at_ms}} = parsed
+         %{"claudeAiOauth" => %{"accessToken" => access, "expiresAt" => expires_at_ms}},
+         opts
        )
        when is_binary(access) and is_integer(expires_at_ms) do
     now_ms = System.system_time(:millisecond)
@@ -755,7 +780,7 @@ defmodule Backplane.Settings.Credentials do
     if expires_at_ms > now_ms + 60_000 do
       cache_and_return(cred.name, access, expires_at_ms)
     else
-      do_refresh_and_persist(cred, :anthropic_oauth, parsed)
+      do_refresh_and_persist(cred, :anthropic_oauth, opts)
     end
   end
 
@@ -763,7 +788,8 @@ defmodule Backplane.Settings.Credentials do
   defp handle_device_oauth(
          cred,
          vendor,
-         %{"access_token" => access, "expires_at" => expires_at_ms} = parsed
+         %{"access_token" => access, "expires_at" => expires_at_ms},
+         opts
        )
        when is_binary(access) and is_integer(expires_at_ms) do
     now_ms = System.system_time(:millisecond)
@@ -771,26 +797,19 @@ defmodule Backplane.Settings.Credentials do
     if expires_at_ms > now_ms + 60_000 do
       cache_and_return(cred.name, access, expires_at_ms)
     else
-      do_refresh_and_persist(cred, vendor, parsed)
+      do_refresh_and_persist(cred, vendor, opts)
     end
   end
 
   # OpenAI CLI import format or any unrecognized — always refresh.
-  defp handle_device_oauth(cred, vendor, parsed) do
-    do_refresh_and_persist(cred, vendor, parsed)
+  defp handle_device_oauth(cred, vendor, _parsed, opts) do
+    do_refresh_and_persist(cred, vendor, opts)
   end
 
   # Serialize refreshes per credential without holding a database connection while
   # the remote token endpoint is in flight. Persistence uses a separate, short row
   # lock and refuses to overwrite a refresh token changed during the request.
-  defp do_refresh_and_persist(
-         cred,
-         vendor,
-         _parsed,
-         refresh_window_ms \\ 60_000,
-         refresh_interval_ms \\ @default_oauth_refresh_interval_ms,
-         force? \\ false
-       ) do
+  defp do_refresh_and_persist(cred, vendor, opts) do
     result =
       :global.trans({{__MODULE__, :oauth_refresh, cred.name}, self()}, fn ->
         case Repo.get_by(Credential, name: cred.name) do
@@ -798,7 +817,7 @@ defmodule Backplane.Settings.Credentials do
             {:error, :not_found}
 
           current ->
-            do_refresh_inner(current, vendor, refresh_window_ms, refresh_interval_ms, force?)
+            do_refresh_inner(current, vendor, opts)
         end
       end)
 
@@ -819,7 +838,11 @@ defmodule Backplane.Settings.Credentials do
     {:error, reason}
   end
 
-  defp do_refresh_inner(current, vendor, refresh_window_ms, refresh_interval_ms, force?) do
+  defp do_refresh_inner(current, vendor, opts) do
+    refresh_window_ms = Keyword.get(opts, :refresh_window_ms, 60_000)
+    refresh_interval_ms = refresh_interval_ms(opts)
+    force? = Keyword.get(opts, :force, false)
+
     with {:ok, blob} <- Encryption.decrypt(current.encrypted_value),
          {:ok, current_parsed} <- Formata.JSON.decode(blob) do
       now_ms = System.system_time(:millisecond)
@@ -834,7 +857,7 @@ defmodule Backplane.Settings.Credentials do
            ) do
         with refresh_token when is_binary(refresh_token) <-
                extract_refresh_token(vendor, current_parsed) do
-          refresh_and_persist(current.name, vendor, refresh_token, current_parsed)
+          refresh_and_persist(current, vendor, refresh_token, current_parsed, opts)
         else
           _ -> {:error, :missing_refresh_token}
         end
@@ -888,11 +911,23 @@ defmodule Backplane.Settings.Credentials do
     end
   end
 
-  defp refresh_and_persist(name, vendor, refresh_token, parsed) do
+  defp refresh_and_persist(
+         %Credential{name: name} = credential,
+         vendor,
+         refresh_token,
+         parsed,
+         opts
+       ) do
     alias Backplane.Settings.OAuthRefresher
 
-    with {:ok, refresh_options} <- oauth_refresh_options(vendor, parsed),
-         {:ok, refreshed} <- OAuthRefresher.refresh(vendor, refresh_token, refresh_options),
+    with {:ok, proxy_opts} <- request_proxy_options(credential, opts),
+         {:ok, refresh_options} <- oauth_refresh_options(vendor, parsed),
+         {:ok, refreshed} <-
+           OAuthRefresher.refresh(
+             vendor,
+             refresh_token,
+             refresh_options ++ proxy_opts
+           ),
          {:ok, updated_cred} <-
            persist_refreshed_tokens(name, vendor, refresh_token, refreshed) do
       notify_changed({:ok, updated_cred})

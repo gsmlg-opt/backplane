@@ -9,7 +9,6 @@ defmodule Backplane.Settings.OpenAICodexAuth do
   """
 
   alias Backplane.HTTPClient
-  alias Backplane.HTTPClient.Proxy
   alias Backplane.Repo
   alias Backplane.Settings.{Credential, Credentials, Encryption}
 
@@ -18,6 +17,7 @@ defmodule Backplane.Settings.OpenAICodexAuth do
   @device_callback_url "https://auth.openai.com/deviceauth/callback"
   @default_credential_name "openai-codex"
   @device_ttl_ms 15 * 60 * 1000
+  @binding_fields [:credential_name, :outbound_proxy_id]
 
   @type device_login :: %{
           required(:login_id) => String.t(),
@@ -26,22 +26,27 @@ defmodule Backplane.Settings.OpenAICodexAuth do
           required(:user_code) => String.t(),
           required(:interval_seconds) => pos_integer(),
           required(:expires_at) => integer(),
-          required(:status) => :pending
+          required(:status) => :pending,
+          optional(:credential_name) => String.t(),
+          optional(:outbound_proxy_id) => String.t() | nil
         }
 
   @type code_result :: %{
           required(:authorization_code) => String.t(),
           required(:code_challenge) => String.t(),
           required(:code_verifier) => String.t(),
-          optional(:credential_name) => String.t()
+          optional(:credential_name) => String.t(),
+          optional(:outbound_proxy_id) => String.t() | nil
         }
 
   @doc "Start a Codex device-code login and return the verification URL plus one-time code."
-  @spec start_device_login() :: {:ok, device_login()} | {:error, term()}
-  def start_device_login do
-    case post_json(url(:device_user_code_url), %{"client_id" => @client_id}) do
+  @spec start_device_login(keyword()) :: {:ok, device_login()} | {:error, term()}
+  def start_device_login(opts \\ []) do
+    binding = opts |> Keyword.take(@binding_fields) |> Map.new()
+
+    case post_json(url(:device_user_code_url), %{"client_id" => @client_id}, binding) do
       {:ok, %{status: 200, body: body}} ->
-        parse_device_login(body)
+        with {:ok, login} <- parse_device_login(body), do: {:ok, Map.merge(login, binding)}
 
       {:ok, %{status: 404}} ->
         {:error, :device_code_login_disabled}
@@ -71,13 +76,21 @@ defmodule Backplane.Settings.OpenAICodexAuth do
   end
 
   @doc "Exchange a Codex authorization code for tokens and persist them securely."
-  @spec exchange_authorization_code(code_result() | map()) :: {:ok, map()} | {:error, term()}
+  @spec exchange_authorization_code(code_result() | map()) ::
+          {:ok, map()} | {:error, term()}
   def exchange_authorization_code(%{} = code_result) do
+    credential_name = credential_name(code_result)
+    binding = Map.take(code_result, [:outbound_proxy_id])
+
     with {:ok, authorization_code} <- required(code_result, :authorization_code),
          {:ok, code_verifier} <- required(code_result, :code_verifier),
-         {:ok, tokens} <- request_token_exchange(authorization_code, code_verifier),
-         credential_name = credential_name(code_result),
-         {:ok, _credential} <- persist_tokens(credential_name, tokens) do
+         {:ok, tokens} <-
+           request_token_exchange(
+             authorization_code,
+             code_verifier,
+             Map.put(binding, :credential_name, credential_name)
+           ),
+         {:ok, _credential} <- persist_tokens(credential_name, tokens, Map.to_list(binding)) do
       {:ok, token_state(credential_name, tokens)}
     end
   end
@@ -86,10 +99,10 @@ defmodule Backplane.Settings.OpenAICodexAuth do
   @spec refresh_tokens(map()) :: {:ok, map()} | {:error, term()}
   def refresh_tokens(%{} = token_set) do
     with {:ok, refresh_token} <- required(token_set, :refresh_token),
-         {:ok, refreshed} <- request_refresh(refresh_token),
          credential_name = credential_name(token_set),
+         {:ok, refreshed} <- request_refresh(refresh_token, %{credential_name: credential_name}),
          tokens = merge_refreshed_tokens(token_set, refreshed),
-         {:ok, _credential} <- persist_tokens(credential_name, tokens) do
+         {:ok, _credential} <- persist_tokens(credential_name, tokens, []) do
       {:ok, token_state(credential_name, tokens)}
     end
   end
@@ -104,7 +117,7 @@ defmodule Backplane.Settings.OpenAICodexAuth do
         "client_id" => @client_id
       }
 
-      case post_json(url(:revoke_url), body) do
+      case post_json(url(:revoke_url), body, %{credential_name: credential_name(token_set)}) do
         {:ok, %{status: status}} when status in 200..299 ->
           :ok
 
@@ -153,12 +166,18 @@ defmodule Backplane.Settings.OpenAICodexAuth do
   end
 
   defp poll_device_token(login, device_auth_id, user_code) do
-    case post_json(url(:device_token_url), %{
-           "device_auth_id" => device_auth_id,
-           "user_code" => user_code
-         }) do
+    binding = Map.take(login, @binding_fields)
+
+    case post_json(
+           url(:device_token_url),
+           %{
+             "device_auth_id" => device_auth_id,
+             "user_code" => user_code
+           },
+           binding
+         ) do
       {:ok, %{status: 200, body: body}} ->
-        parse_code_result(body)
+        with {:ok, code} <- parse_code_result(body), do: {:ok, Map.merge(code, binding)}
 
       {:ok, %{status: status}} when status in [403, 404] ->
         {:pending, login}
@@ -171,7 +190,7 @@ defmodule Backplane.Settings.OpenAICodexAuth do
     end
   end
 
-  defp request_token_exchange(authorization_code, code_verifier) do
+  defp request_token_exchange(authorization_code, code_verifier, opts) do
     body = %{
       "grant_type" => "authorization_code",
       "code" => authorization_code,
@@ -180,7 +199,7 @@ defmodule Backplane.Settings.OpenAICodexAuth do
       "code_verifier" => code_verifier
     }
 
-    case post_form(url(:token_url), body) do
+    case post_form(url(:token_url), body, opts) do
       {:ok, %{status: 200, body: body}} ->
         parse_token_response(body)
 
@@ -192,14 +211,14 @@ defmodule Backplane.Settings.OpenAICodexAuth do
     end
   end
 
-  defp request_refresh(refresh_token) do
+  defp request_refresh(refresh_token, opts) do
     body = %{
       "grant_type" => "refresh_token",
       "refresh_token" => refresh_token,
       "client_id" => @client_id
     }
 
-    case post_form(url(:token_url), body) do
+    case post_form(url(:token_url), body, opts) do
       {:ok, %{status: 200, body: body}} ->
         parse_token_response(body, refresh_token)
 
@@ -279,8 +298,14 @@ defmodule Backplane.Settings.OpenAICodexAuth do
     end
   end
 
-  defp persist_tokens(credential_name, tokens) do
-    Credentials.store_device_token(credential_name, "openai_oauth", tokens, token_hints(tokens))
+  defp persist_tokens(credential_name, tokens, opts) do
+    Credentials.store_device_token(
+      credential_name,
+      "openai_oauth",
+      tokens,
+      token_hints(tokens),
+      opts
+    )
   end
 
   defp load_tokens(credential_name) do
@@ -441,35 +466,32 @@ defmodule Backplane.Settings.OpenAICodexAuth do
 
   @request_timeout_ms 30_000
 
-  defp post_json(url, body) do
-    HTTPClient.post(
-      url,
-      Keyword.merge(http_options(url), json: body, receive_timeout: @request_timeout_ms)
-    )
-  end
+  defp post_json(url, body, opts), do: post(url, :json, body, opts)
+  defp post_form(url, body, opts), do: post(url, :form, body, opts)
 
-  defp post_form(url, body) do
-    HTTPClient.post(
-      url,
-      Keyword.merge(http_options(url), form: body, receive_timeout: @request_timeout_ms)
-    )
-  end
+  defp post(url, encoding, body, binding) do
+    id =
+      Map.get_lazy(binding, :outbound_proxy_id, fn ->
+        case Credentials.Vault.get(credential_name(binding)) do
+          nil -> nil
+          cred -> cred.outbound_proxy_id
+        end
+      end)
 
-  defp http_options(url) do
-    config = Application.get_env(:backplane, __MODULE__, [])
+    with {:ok, proxy_opts} <- Credentials.oauth_proxy_options(id) do
+      options = Keyword.merge(http_options(), proxy_opts)
 
-    case Keyword.fetch(config, :http_options) do
-      {:ok, opts} -> opts
-      :error -> default_http_options(url)
+      HTTPClient.post(
+        url,
+        Keyword.merge(options, [{encoding, body}, {:receive_timeout, @request_timeout_ms}])
+      )
     end
   end
 
-  # Same HTTP(S)_PROXY / ALL_PROXY / NO_PROXY resolution as the former local helper.
-  defp default_http_options(url) do
-    case Proxy.from_env(url) do
-      nil -> [inet6: true]
-      proxy -> [proxy: proxy]
-    end
+  defp http_options do
+    :backplane
+    |> Application.get_env(__MODULE__, [])
+    |> Keyword.get(:http_options, inet6: true)
   end
 
   defp url(key) do

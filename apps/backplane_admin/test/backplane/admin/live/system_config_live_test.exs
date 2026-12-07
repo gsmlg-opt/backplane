@@ -68,6 +68,29 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
     assert Settings.get("auth.mail.from") == "sender@example.test"
   end
 
+  test "Postmark saves the proxy with the credential and can switch back to direct", %{conn: conn} do
+    key = "auth.mail.postmark_credential"
+    binding = Backplane.Auth.Notifications.proxy_binding_key()
+    previous = Settings.get(key)
+    on_exit(fn -> :ets.insert(:backplane_settings, {key, previous}) end)
+    {:ok, credential} = Settings.Credentials.store("mail-proxy-test", "test-key", "service")
+    on_exit(fn -> Settings.Credentials.Vault.remove(credential.name) end)
+    proxy = Repo.insert!(%Backplane.OutboundProxies{name: "mail", url: "http://proxy.test:3128"})
+    {:ok, view, _} = live(conn, "/system/config")
+
+    view
+    |> form("#mail-service", config: %{value: credential.name, outbound_proxy_id: proxy.id})
+    |> render_submit()
+
+    assert Settings.get(key) == credential.name
+    assert Backplane.OutboundProxies.binding_id(binding) == proxy.id
+    assert has_element?(view, "#account-mail-proxy option[value='#{proxy.id}'][selected]")
+
+    view |> form("#mail-service", config: %{value: "", outbound_proxy_id: ""}) |> render_submit()
+    assert is_nil(Settings.get(key))
+    assert is_nil(Backplane.OutboundProxies.binding_id(binding))
+  end
+
   test "defaults to enabled and explains the independent global policy", %{conn: conn} do
     if setting = Repo.get(Setting, @setting), do: Repo.delete!(setting)
     :ets.delete(:backplane_settings, @setting)

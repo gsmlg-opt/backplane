@@ -12,6 +12,7 @@ defmodule Backplane.Admin.AdminSettingsSplitLiveTest do
     ProviderModelSurface
   }
 
+  alias Backplane.OutboundProxies
   alias Backplane.Repo
   alias Backplane.Settings.{Credentials, OAuthRefresher, OAuthStateStore}
 
@@ -627,6 +628,61 @@ defmodule Backplane.Admin.AdminSettingsSplitLiveTest do
       refute inspect(Backplane.Admin.Audit.list()) =~ "sk-test-123"
     end
 
+    test "client credentials can bind a proxy and release it when switching to an API key", %{
+      conn: conn
+    } do
+      {:ok, proxy} =
+        OutboundProxies.save(%OutboundProxies{}, %{name: "client", url: "http://proxy.test:3128"})
+
+      {:ok, stale} =
+        OutboundProxies.save(%OutboundProxies{}, %{name: "removed", url: "http://old.test:3128"})
+
+      {:ok, view, _} = live(conn, "/system/credentials/new")
+      render_change(element(view, "#cred-auth-type"), %{auth_type: "oauth2_client_credentials"})
+
+      view
+      |> form("form[phx-submit=save_credential]", %{
+        "name" => "bound-client",
+        "auth_type" => "oauth2_client_credentials",
+        "secret" => "original",
+        "client_id" => "client",
+        "token_url" => "https://oauth.test/token",
+        "credential" => %{"outbound_proxy_id" => proxy.id}
+      })
+      |> render_submit()
+
+      assert_patched(view, "/system/credentials")
+      assert Credentials.Vault.get("bound-client").outbound_proxy_id == proxy.id
+      render_patch(view, "/system/credentials/bound-client/edit")
+
+      assert has_element?(
+               view,
+               "#credential_outbound_proxy_id option[value='#{proxy.id}'][selected]"
+             )
+
+      {:ok, _} = OutboundProxies.delete(stale)
+
+      html =
+        view
+        |> form("form[phx-submit=save_credential]", %{
+          "secret" => "rejected",
+          "credential" => %{"outbound_proxy_id" => stale.id}
+        })
+        |> render_submit()
+
+      assert html =~ "Failed to update credential"
+      assert Credentials.Vault.get("bound-client").outbound_proxy_id == proxy.id
+
+      render_change(element(view, "#cred-auth-type"), %{auth_type: "api_key"})
+      refute has_element?(view, "#credential_outbound_proxy_id")
+
+      view |> form("form[phx-submit=save_credential]") |> render_submit()
+      assert_patched(view, "/system/credentials")
+      assert is_nil(Credentials.Vault.get("bound-client").outbound_proxy_id)
+      assert {:ok, "original"} = Credentials.fetch("bound-client")
+      assert {:ok, _} = OutboundProxies.delete(proxy)
+    end
+
     test "clicking Connect Claude Plan patches the URL to the oauth form", %{conn: conn} do
       {:ok, view, _html} = live(conn, "/system/credentials")
 
@@ -981,13 +1037,30 @@ defmodule Backplane.Admin.AdminSettingsSplitLiveTest do
       refute html =~ "my-claude-plan-denied"
     end
 
-    test "submitting device auth form for OpenAI requests device code and polls", %{conn: conn} do
+    test "submitting device auth form for OpenAI requests device code and polls", %{
+      conn: conn,
+      device_auth_port: port
+    } do
+      {:ok, proxy} =
+        OutboundProxies.save(%OutboundProxies{}, %{
+          name: "device",
+          url: "http://127.0.0.1:#{port}"
+        })
+
+      Application.put_env(:backplane, Backplane.Settings.OpenAICodexAuth,
+        device_user_code_url: "http://auth-origin.invalid/api/accounts/deviceauth/usercode",
+        device_token_url: "http://auth-origin.invalid/api/accounts/deviceauth/token",
+        token_url: "http://auth-origin.invalid/oauth/token",
+        http_options: [proxy: {:http, "127.0.0.1", 1, []}]
+      )
+
       {:ok, view, _html} = live(conn, "/system/credentials/new/openai_oauth")
 
       html =
         view
         |> form("form[phx-submit=start_device_auth]", %{
-          "cred_name" => "my-openai-codex"
+          "cred_name" => "my-openai-codex",
+          "credential" => %{"outbound_proxy_id" => proxy.id}
         })
         |> render_submit()
 
@@ -1008,6 +1081,21 @@ defmodule Backplane.Admin.AdminSettingsSplitLiveTest do
 
       assert_patched(view, "/system/credentials")
       assert render(view) =~ "my-openai-codex"
+      assert Credentials.Vault.get("my-openai-codex").outbound_proxy_id == proxy.id
+
+      render_patch(view, "/system/credentials/my-openai-codex/edit")
+
+      assert has_element?(
+               view,
+               "#credential_outbound_proxy_id option[value='#{proxy.id}'][selected]"
+             )
+
+      view
+      |> form("#credential-oauth-proxy-form", credential: %{outbound_proxy_id: ""})
+      |> render_submit()
+
+      assert is_nil(Credentials.Vault.get("my-openai-codex").outbound_proxy_id)
+      refute has_element?(view, "#credential_outbound_proxy_id option[selected]")
     end
 
     test "submitting Google Antigravity auth form exchanges a pasted CLI auth code", %{conn: conn} do
@@ -1112,46 +1200,40 @@ defmodule Backplane.Admin.AdminSettingsSplitLiveTest do
       assert {:ok, "goog-antigravity-access"} = Credentials.fetch("my-google-antigravity-default")
     end
 
-    test "submitting Google Antigravity auth code uses proxy settings for token exchange", %{
-      conn: conn,
-      device_auth_port: port
-    } do
-      prior_refresher = Application.get_env(:backplane, Backplane.Settings.OAuthRefresher, [])
+    test "submitting Google Antigravity auth code uses the configured proxy for token exchange",
+         %{
+           conn: conn,
+           device_auth_port: port
+         } do
+      {:ok, proxy} =
+        OutboundProxies.save(%OutboundProxies{}, %{
+          name: "google",
+          url: "http://localhost:#{port}"
+        })
 
-      prior_env =
-        snapshot_env(
-          ~w[HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy]
-        )
+      prior_refresher = Application.get_env(:backplane, Backplane.Settings.OAuthRefresher, [])
 
       Application.put_env(
         :backplane,
         Backplane.Settings.OAuthRefresher,
         Keyword.merge(prior_refresher,
+          http_options: [proxy: {:http, "localhost", 1, []}],
           google_token_url: "http://oauth2.googleapis.com.invalid/google/token",
           google_client_id: "test-google-client",
           google_client_secret: "test-google-secret"
         )
       )
 
-      System.delete_env("HTTP_PROXY")
-      System.put_env("http_proxy", "http://localhost:#{port}")
-      System.delete_env("HTTPS_PROXY")
-      System.delete_env("https_proxy")
-      System.delete_env("ALL_PROXY")
-      System.delete_env("all_proxy")
-      System.put_env("NO_PROXY", "localhost,127.0.0.1")
-      System.put_env("no_proxy", "localhost,127.0.0.1")
-
       on_exit(fn ->
         Application.put_env(:backplane, Backplane.Settings.OAuthRefresher, prior_refresher)
-        restore_env(prior_env)
       end)
 
       {:ok, view, _html} = live(conn, "/system/credentials/new/google_oauth")
 
       view
       |> form("form[phx-submit=start_device_auth]", %{
-        "cred_name" => "my-google-antigravity-proxy"
+        "cred_name" => "my-google-antigravity-proxy",
+        "credential" => %{"outbound_proxy_id" => proxy.id}
       })
       |> render_submit()
 
@@ -1166,6 +1248,7 @@ defmodule Backplane.Admin.AdminSettingsSplitLiveTest do
 
       assert_patched(view, "/system/credentials")
       assert html =~ "my-google-antigravity-proxy"
+      assert Credentials.Vault.get("my-google-antigravity-proxy").outbound_proxy_id == proxy.id
       assert {:ok, "goog-antigravity-access"} = Credentials.fetch("my-google-antigravity-proxy")
     end
 
@@ -1227,38 +1310,24 @@ defmodule Backplane.Admin.AdminSettingsSplitLiveTest do
               }} = Credentials.fetch_with_meta("my-xai-grok")
     end
 
-    test "submitting xAI Grok auth code uses proxy settings for token exchange", %{
+    test "submitting xAI Grok auth code uses the configured proxy for token exchange", %{
       conn: conn,
       device_auth_port: port
     } do
       prior_refresher = Application.get_env(:backplane, Backplane.Settings.OAuthRefresher, [])
 
-      prior_env =
-        snapshot_env(
-          ~w[HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy]
-        )
-
       Application.put_env(
         :backplane,
         Backplane.Settings.OAuthRefresher,
         Keyword.merge(prior_refresher,
+          http_options: [proxy: {:http, "localhost", port, []}],
           xai_token_url: "http://auth.x.ai.invalid/xai/token",
           xai_client_id: "test-xai-client"
         )
       )
 
-      System.delete_env("HTTP_PROXY")
-      System.put_env("http_proxy", "http://localhost:#{port}")
-      System.delete_env("HTTPS_PROXY")
-      System.delete_env("https_proxy")
-      System.delete_env("ALL_PROXY")
-      System.delete_env("all_proxy")
-      System.put_env("NO_PROXY", "localhost,127.0.0.1")
-      System.put_env("no_proxy", "localhost,127.0.0.1")
-
       on_exit(fn ->
         Application.put_env(:backplane, Backplane.Settings.OAuthRefresher, prior_refresher)
-        restore_env(prior_env)
       end)
 
       {:ok, view, _html} = live(conn, "/system/credentials/new/xai_oauth")

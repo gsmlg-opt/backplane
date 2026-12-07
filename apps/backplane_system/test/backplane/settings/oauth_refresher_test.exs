@@ -11,7 +11,7 @@ defmodule Backplane.Settings.OAuthRefresherTest do
 
     prior_env =
       snapshot_env(
-        ~w[HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy FIGMA_MCP_CLIENT_ID FIGMA_MCP_CLIENT_SECRET FIGMA_MCP_TOKEN_ENDPOINT_AUTH_METHOD]
+        ~w[HTTPS_PROXY NO_PROXY no_proxy FIGMA_MCP_CLIENT_ID FIGMA_MCP_CLIENT_SECRET FIGMA_MCP_TOKEN_ENDPOINT_AUTH_METHOD]
       )
 
     Application.put_env(:backplane, OAuthRefresher,
@@ -300,19 +300,11 @@ defmodule Backplane.Settings.OAuthRefresherTest do
       assert_in_delta expires_at, now_ms + 3600 * 1000, 5_000
     end
 
-    test "uses HTTP_PROXY for refresh requests when target is not in NO_PROXY", %{port: port} do
+    test "uses an explicitly configured proxy for refresh requests", %{port: port} do
       Application.put_env(:backplane, OAuthRefresher,
-        openai_token_url: "http://auth.openai.invalid/openai/token"
+        openai_token_url: "http://auth.openai.invalid/openai/token",
+        http_options: [proxy: {:http, "127.0.0.1", port, []}]
       )
-
-      System.put_env("HTTP_PROXY", "http://localhost:#{port}")
-      System.delete_env("http_proxy")
-      System.delete_env("HTTPS_PROXY")
-      System.delete_env("https_proxy")
-      System.delete_env("ALL_PROXY")
-      System.delete_env("all_proxy")
-      System.put_env("NO_PROXY", "localhost,127.0.0.1")
-      System.put_env("no_proxy", "localhost,127.0.0.1")
 
       assert {:ok,
               %{
@@ -322,20 +314,14 @@ defmodule Backplane.Settings.OAuthRefresherTest do
               }} = OAuthRefresher.refresh(:openai_oauth, "good-openai")
     end
 
-    test "bounds proxy connection and CONNECT tunnel waits" do
-      System.put_env("HTTPS_PROXY", "http://proxy.example:3128")
-      System.delete_env("https_proxy")
+    test "uses direct connection options when an environment proxy is set" do
+      System.put_env("HTTPS_PROXY", "http://127.0.0.1:3128")
       System.delete_env("NO_PROXY")
       System.delete_env("no_proxy")
 
-      options = OAuthRefresher.request_options("https://auth.openai.invalid/oauth/token")
-      connect_options = Keyword.fetch!(options, :connect_options)
-
-      assert {:http, "proxy.example", 3128, proxy_options} =
-               Keyword.fetch!(connect_options, :proxy)
-
-      assert Keyword.fetch!(proxy_options, :tunnel_timeout) == 30_000
-      assert Keyword.fetch!(proxy_options, :transport_opts)[:timeout] == 30_000
+      assert OAuthRefresher.request_options("https://auth.openai.invalid/oauth/token") == [
+               inet6: true
+             ]
     end
 
     test "returns {:error, {:refresh_failed, 401}} on bad refresh token" do

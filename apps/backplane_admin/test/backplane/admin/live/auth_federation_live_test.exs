@@ -19,6 +19,12 @@ defmodule Backplane.Admin.AuthFederationLiveTest do
   test "creates and toggles a provider with encrypted credentials and operator audit", %{
     conn: conn
   } do
+    proxy =
+      Backplane.Repo.insert!(%Backplane.OutboundProxies{
+        name: "login",
+        url: "http://proxy.test:3128"
+      })
+
     {:ok, view, _html} = live(conn, @path)
     render_click(view, "add", %{})
     assert has_element?(view, "#sign-in-provider-form")
@@ -30,6 +36,7 @@ defmodule Backplane.Admin.AuthFederationLiveTest do
           "slug" => "github",
           "client_id" => "fixture-app",
           "credential_name" => @credential,
+          "outbound_proxy_id" => proxy.id,
           "enabled" => "false"
         }
       })
@@ -38,6 +45,7 @@ defmodule Backplane.Admin.AuthFederationLiveTest do
     assert html =~ "/login/providers/github/callback"
     refute html =~ @secret
     provider = Accounts.get_auth_provider_by_slug("github")
+    assert provider.outbound_proxy_id == proxy.id
     assert provider.enabled
     assert provider.metadata["credential_name"] == @credential
     refute provider.encrypted_client_secret =~ @secret
@@ -51,6 +59,9 @@ defmodule Backplane.Admin.AuthFederationLiveTest do
 
     assert render_click(view, "edit", %{"id" => provider.id}) =~ "fixture-app"
     refute render(view) =~ @secret
+    assert has_element?(view, "#provider_outbound_proxy_id option[value='#{proxy.id}'][selected]")
+    view |> form("#sign-in-provider-form", provider: %{outbound_proxy_id: ""}) |> render_submit()
+    assert is_nil(Accounts.get_auth_provider_by_slug("github").outbound_proxy_id)
   end
 
   test "invalid key keeps the form open with no echoed credential", %{conn: conn} do

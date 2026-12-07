@@ -96,7 +96,14 @@ defmodule Backplane.Accounts.FederatedLoginTest do
 
     test "exchanges the code, verifies the ID token, provisions a user, and returns resume params",
          %{jwk: jwk, public_jwk: public_jwk} do
-      {:ok, provider} = auth_provider("google", allowed_email_domains: ["example.com"])
+      proxy =
+        Repo.insert!(%Backplane.OutboundProxies{name: "oidc", url: "http://oidc-proxy.test:3128"})
+
+      {:ok, provider} =
+        auth_provider("google",
+          allowed_email_domains: ["example.com"],
+          outbound_proxy_id: proxy.id
+        )
 
       {:ok, %{authorization_url: authorization_url, state: state}} =
         FederatedLogin.start("google", %{"return_to" => "/mcp"})
@@ -107,7 +114,7 @@ defmodule Backplane.Accounts.FederatedLoginTest do
           valid_oidc_claims(provider, nonce_from(authorization_url))
         )
 
-      stub_oidc_provider(id_token, public_jwk)
+      stub_oidc_provider(id_token, public_jwk, {:http, "oidc-proxy.test", 3128, []})
 
       assert {:ok,
               %{
@@ -527,9 +534,10 @@ defmodule Backplane.Accounts.FederatedLoginTest do
   defp apply_claim_override(claims, fun) when is_function(fun, 1), do: fun.(claims)
   defp apply_claim_override(claims, overrides), do: Map.merge(claims, overrides)
 
-  defp stub_oidc_provider(id_token, public_jwk) do
+  defp stub_oidc_provider(id_token, public_jwk, proxy \\ nil) do
     HTTP.Test.stub(__MODULE__, fn
       %HTTP.Request{method: :post, url: %URI{path: "/token"}} = request ->
+        assert request.transport_options[:proxy] == proxy
         form = request.body |> IO.iodata_to_binary() |> URI.decode_query()
 
         assert %{
@@ -550,7 +558,8 @@ defmodule Backplane.Accounts.FederatedLoginTest do
           "token_type" => "Bearer"
         })
 
-      %HTTP.Request{method: :get, url: %URI{path: "/jwks"}} ->
+      %HTTP.Request{method: :get, url: %URI{path: "/jwks"}} = request ->
+        assert request.transport_options[:proxy] == proxy
         HTTP.Test.json(%{"keys" => [public_jwk]})
     end)
   end

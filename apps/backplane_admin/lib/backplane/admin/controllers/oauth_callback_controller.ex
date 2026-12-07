@@ -27,35 +27,10 @@ defmodule Backplane.Admin.OAuthCallbackController do
        %{
          "vendor" => vendor,
          "cred_name" => cred_name,
-         "code_verifier" => code_verifier,
-         "redirect_uri" => redirect_uri
+         "code_verifier" => _,
+         "redirect_uri" => _
        } = attrs} ->
-        attrs = Map.put(attrs, "oauth_state", state)
-
-        result =
-          if vendor == "figma_oauth" do
-            FigmaOAuth.complete_popped(code, attrs)
-          else
-            case exchange_code(vendor, code, code_verifier, redirect_uri, attrs) do
-              {:ok, tokens, hints} ->
-                case store_callback_tokens(cred_name, vendor, tokens, hints) do
-                  {:ok, credential} ->
-                    Backplane.Admin.Audit.record(
-                      "credential.oauth_connect",
-                      "credential",
-                      credential.id
-                    )
-
-                    {:ok, credential}
-
-                  {:error, reason} ->
-                    {:credential_store_error, reason}
-                end
-
-              {:error, _reason} = error ->
-                error
-            end
-          end
+        result = complete_callback(code, Map.put(attrs, "oauth_state", state))
 
         case result do
           {:ok, _credential} ->
@@ -125,11 +100,40 @@ defmodule Backplane.Admin.OAuthCallbackController do
 
   # ── Private helpers ─────────────────────────────────────────────────────────
 
-  defp store_callback_tokens(name, vendor, tokens, hints) do
-    Credentials.store_device_token(name, vendor, tokens, hints)
+  defp complete_callback(code, %{"vendor" => "figma_oauth"} = attrs),
+    do: FigmaOAuth.complete_popped(code, attrs)
+
+  defp complete_callback(code, attrs) do
+    vendor = attrs["vendor"]
+
+    with {:ok, proxy_opts} <- Credentials.oauth_proxy_options(attrs["outbound_proxy_id"]),
+         {:ok, tokens, hints} <-
+           exchange_code(
+             vendor,
+             code,
+             attrs["code_verifier"],
+             attrs["redirect_uri"],
+             attrs,
+             proxy_opts
+           ) do
+      case Credentials.store_device_token(
+             attrs["cred_name"],
+             vendor,
+             tokens,
+             hints,
+             OAuthStateStore.credential_options(attrs)
+           ) do
+        {:ok, credential} ->
+          Backplane.Admin.Audit.record("credential.oauth_connect", "credential", credential.id)
+          {:ok, credential}
+
+        {:error, reason} ->
+          {:credential_store_error, reason}
+      end
+    end
   end
 
-  defp exchange_code("anthropic_oauth", code, code_verifier, redirect_uri, attrs) do
+  defp exchange_code("anthropic_oauth", code, code_verifier, redirect_uri, attrs, proxy_opts) do
     body = %{
       "grant_type" => "authorization_code",
       "code" => code,
@@ -139,7 +143,7 @@ defmodule Backplane.Admin.OAuthCallbackController do
       "code_verifier" => code_verifier
     }
 
-    case Backplane.HTTPClient.post(@anthropic_token_url,
+    case post_token(@anthropic_token_url, proxy_opts,
            json: body,
            headers: OAuthRefresher.anthropic_oauth_token_headers(),
            receive_timeout: @request_timeout_ms
@@ -162,7 +166,7 @@ defmodule Backplane.Admin.OAuthCallbackController do
     end
   end
 
-  defp exchange_code("openai_oauth", code, code_verifier, redirect_uri, _attrs) do
+  defp exchange_code("openai_oauth", code, code_verifier, redirect_uri, _attrs, proxy_opts) do
     body = %{
       "grant_type" => "authorization_code",
       "code" => code,
@@ -171,7 +175,7 @@ defmodule Backplane.Admin.OAuthCallbackController do
       "code_verifier" => code_verifier
     }
 
-    case Backplane.HTTPClient.post(@openai_token_url,
+    case post_token(@openai_token_url, proxy_opts,
            form: body,
            receive_timeout: @request_timeout_ms
          ) do
@@ -193,7 +197,7 @@ defmodule Backplane.Admin.OAuthCallbackController do
     end
   end
 
-  defp exchange_code("google_oauth", code, code_verifier, redirect_uri, _attrs) do
+  defp exchange_code("google_oauth", code, code_verifier, redirect_uri, _attrs, proxy_opts) do
     with {:ok, client_id, client_secret} <- google_client_credentials() do
       body =
         %{
@@ -205,7 +209,7 @@ defmodule Backplane.Admin.OAuthCallbackController do
         }
         |> maybe_put("client_secret", client_secret)
 
-      case Backplane.HTTPClient.post(google_token_url(),
+      case post_token(google_token_url(), proxy_opts,
              form: body,
              receive_timeout: @request_timeout_ms
            ) do
@@ -228,8 +232,12 @@ defmodule Backplane.Admin.OAuthCallbackController do
     end
   end
 
-  defp exchange_code(vendor, _code, _code_verifier, _redirect_uri, _attrs) do
+  defp exchange_code(vendor, _code, _code_verifier, _redirect_uri, _attrs, _proxy_opts) do
     {:error, {:unsupported_vendor, vendor}}
+  end
+
+  defp post_token(url, proxy_opts, opts) do
+    Backplane.HTTPClient.post(url, Keyword.merge(proxy_opts, opts))
   end
 
   defp build_anthropic_hints(resp) do

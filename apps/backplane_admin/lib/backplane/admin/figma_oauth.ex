@@ -34,9 +34,18 @@ defmodule Backplane.Admin.FigmaOAuth do
       )
       when is_binary(code) and is_binary(cred_name) and is_binary(code_verifier) and
              is_binary(redirect_uri) do
-    with {:ok, oauth_client} <- figma_oauth_client(attrs),
-         {:ok, tokens} <- exchange_code(code, code_verifier, redirect_uri, attrs, oauth_client) do
-      case Credentials.store_oauth_token(cred_name, "figma_oauth", tokens, "upstream", %{}) do
+    with {:ok, proxy_opts} <- Credentials.oauth_proxy_options(attrs["outbound_proxy_id"]),
+         {:ok, oauth_client} <- figma_oauth_client(attrs, proxy_opts),
+         {:ok, tokens} <-
+           exchange_code(code, code_verifier, redirect_uri, attrs, oauth_client, proxy_opts) do
+      case Credentials.store_oauth_token(
+             cred_name,
+             "figma_oauth",
+             tokens,
+             "upstream",
+             %{},
+             OAuthStateStore.credential_options(attrs)
+           ) do
         {:ok, credential} ->
           Backplane.Admin.Audit.record("credential.oauth_connect", "credential", credential.id)
           {:ok, credential}
@@ -50,9 +59,14 @@ defmodule Backplane.Admin.FigmaOAuth do
   def complete_popped(_code, _attrs), do: {:error, :invalid_figma_oauth_state}
 
   @spec format_error(term()) :: String.t()
-  def format_error(:invalid_figma_callback_url), do: dgettext("errors", "Paste the full Figma callback URL")
-  def format_error(:missing_figma_callback_state), do: dgettext("errors", "The callback URL is missing state")
-  def format_error(:missing_figma_callback_code), do: dgettext("errors", "The callback URL is missing code")
+  def format_error(:invalid_figma_callback_url),
+    do: dgettext("errors", "Paste the full Figma callback URL")
+
+  def format_error(:missing_figma_callback_state),
+    do: dgettext("errors", "The callback URL is missing state")
+
+  def format_error(:missing_figma_callback_code),
+    do: dgettext("errors", "The callback URL is missing code")
 
   def format_error(:figma_callback_redirect_mismatch),
     do: dgettext("errors", "The callback URL does not match this login")
@@ -84,7 +98,10 @@ defmodule Backplane.Admin.FigmaOAuth do
     do: "#{description} (#{status})"
 
   def format_error({:http, status, %{"error" => error}}), do: "#{error} (#{status})"
-  def format_error({:http, status, _body}), do: dgettext("errors", "HTTP %{status}", status: status)
+
+  def format_error({:http, status, _body}),
+    do: dgettext("errors", "HTTP %{status}", status: status)
+
   def format_error(reason), do: inspect(reason)
 
   defp parse_callback_url(callback_url) do
@@ -139,19 +156,20 @@ defmodule Backplane.Admin.FigmaOAuth do
     end
   end
 
-  defp figma_oauth_client(%{"oauth_client" => client}) do
+  defp figma_oauth_client(%{"oauth_client" => client}, _proxy_opts) do
     if OAuthRefresher.valid_figma_client_context?(client),
       do: {:ok, client},
       else: {:error, :invalid_figma_oauth_client}
   end
 
-  defp figma_oauth_client(%{"redirect_uri" => redirect_uri}) do
-    with {:ok, client, _persist?} <- OAuthRefresher.resolve_figma_mcp_client(redirect_uri) do
+  defp figma_oauth_client(%{"redirect_uri" => redirect_uri}, proxy_opts) do
+    with {:ok, client, _persist?} <-
+           OAuthRefresher.resolve_figma_mcp_client(redirect_uri, proxy_opts) do
       {:ok, client}
     end
   end
 
-  defp exchange_code(code, code_verifier, redirect_uri, attrs, oauth_client) do
+  defp exchange_code(code, code_verifier, redirect_uri, attrs, oauth_client, proxy_opts) do
     with {:ok, headers, auth_body} <- OAuthRefresher.figma_client_auth(oauth_client) do
       token_url = OAuthRefresher.figma_token_url()
 
@@ -169,7 +187,7 @@ defmodule Backplane.Admin.FigmaOAuth do
 
       request_options =
         token_url
-        |> OAuthRefresher.request_options()
+        |> OAuthRefresher.request_options(proxy_opts)
         |> Keyword.merge(form: body, headers: headers, receive_timeout: @request_timeout_ms)
 
       case Backplane.HTTPClient.post(token_url, request_options) do

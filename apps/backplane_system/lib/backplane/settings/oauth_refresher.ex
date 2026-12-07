@@ -122,7 +122,7 @@ defmodule Backplane.Settings.OAuthRefresher do
       option_or_config(opts, :figma_registration_url, nil) ||
         cfg(:figma_registration_url) || @figma_registration_url
 
-    request_options(registration_url)
+    request_options(registration_url, opts)
     |> Keyword.merge(
       body: Formata.JSON.encode!(body),
       headers: [{"accept", "application/json"}, {"content-type", "application/json"}],
@@ -228,19 +228,20 @@ defmodule Backplane.Settings.OAuthRefresher do
   @spec figma_scope() :: String.t()
   def figma_scope, do: @figma_scope
 
-  @spec request_options(String.t()) :: keyword()
-  def request_options(url) do
-    case Keyword.fetch(Application.get_env(:backplane, __MODULE__, []), :http_options) do
-      {:ok, opts} -> opts
-      :error -> default_http_options(url)
-    end
+  @spec request_options(String.t(), keyword()) :: keyword()
+  def request_options(_url, opts \\ []) do
+    :backplane
+    |> Application.get_env(__MODULE__, [])
+    |> Keyword.get(:http_options, inet6: true)
+    |> Keyword.merge(Keyword.take(opts, [:proxy]))
   end
 
   @spec refresh(vendor(), String.t(), keyword()) :: {:ok, refreshed()} | {:error, term()}
   def refresh(vendor, refresh_token, opts \\ [])
 
-  def refresh(:anthropic_oauth, refresh_token, _opts) when is_binary(refresh_token) do
+  def refresh(:anthropic_oauth, refresh_token, opts) when is_binary(refresh_token) do
     do_refresh(
+      opts,
       url(:anthropic_token_url),
       :json,
       %{
@@ -252,8 +253,9 @@ defmodule Backplane.Settings.OAuthRefresher do
     )
   end
 
-  def refresh(:openai_oauth, refresh_token, _opts) when is_binary(refresh_token) do
+  def refresh(:openai_oauth, refresh_token, opts) when is_binary(refresh_token) do
     do_refresh(
+      opts,
       url(:openai_token_url),
       :form,
       %{
@@ -267,6 +269,7 @@ defmodule Backplane.Settings.OAuthRefresher do
   def refresh(:google_oauth, refresh_token, opts) when is_binary(refresh_token) do
     with {:ok, body} <- google_refresh_body(refresh_token, opts) do
       do_refresh(
+        opts,
         url(:google_token_url),
         :form,
         body
@@ -276,6 +279,7 @@ defmodule Backplane.Settings.OAuthRefresher do
 
   def refresh(:xai_oauth, refresh_token, opts) when is_binary(refresh_token) do
     do_refresh(
+      opts,
       url(:xai_token_url),
       :form,
       %{
@@ -290,6 +294,7 @@ defmodule Backplane.Settings.OAuthRefresher do
     with {:ok, client} <- figma_client_for_refresh(opts),
          {:ok, headers, auth_body} <- figma_client_auth(client) do
       do_refresh(
+        opts,
         figma_token_url(),
         :form,
         Map.merge(
@@ -361,9 +366,9 @@ defmodule Backplane.Settings.OAuthRefresher do
       else: {:error, :invalid_figma_oauth_client}
   end
 
-  defp do_refresh(url, encoding, body, headers \\ []) do
+  defp do_refresh(opts, url, encoding, body, headers \\ []) do
     req_opts =
-      request_options(url)
+      request_options(url, opts)
       |> Keyword.merge(req_body_options(encoding, body, headers))
 
     case HTTPClient.post(url, req_opts) do
@@ -471,110 +476,6 @@ defmodule Backplane.Settings.OAuthRefresher do
 
   defp request_timeout_ms do
     cfg(:request_timeout_ms) || @request_timeout_ms
-  end
-
-  defp default_http_options(url) do
-    case proxy_connect_options(url) do
-      [] -> [inet6: true]
-      connect_options -> [connect_options: connect_options]
-    end
-  end
-
-  defp proxy_connect_options(url) do
-    uri = URI.parse(url)
-
-    if proxy_bypassed?(uri.host) do
-      []
-    else
-      uri.scheme
-      |> proxy_url_from_env()
-      |> proxy_connect_options_from_url()
-    end
-  end
-
-  defp proxy_url_from_env("https") do
-    env("HTTPS_PROXY") || env("https_proxy") ||
-      env("HTTP_PROXY") || env("http_proxy") ||
-      env("ALL_PROXY") || env("all_proxy")
-  end
-
-  defp proxy_url_from_env("http") do
-    env("HTTP_PROXY") || env("http_proxy") ||
-      env("ALL_PROXY") || env("all_proxy")
-  end
-
-  defp proxy_url_from_env(_scheme), do: nil
-
-  defp proxy_connect_options_from_url(nil), do: []
-
-  defp proxy_connect_options_from_url(proxy_url) do
-    uri = URI.parse(proxy_url)
-    scheme = proxy_scheme(uri.scheme)
-
-    cond do
-      is_nil(scheme) or is_nil(uri.host) ->
-        []
-
-      is_binary(uri.userinfo) and uri.userinfo != "" ->
-        [
-          proxy: proxy_tuple(scheme, uri),
-          proxy_headers: [{"proxy-authorization", "Basic " <> Base.encode64(uri.userinfo)}]
-        ]
-
-      true ->
-        [proxy: proxy_tuple(scheme, uri)]
-    end
-  end
-
-  defp proxy_tuple(scheme, uri) do
-    timeout = request_timeout_ms()
-
-    options = [
-      transport_opts: [timeout: timeout],
-      tunnel_timeout: timeout
-    ]
-
-    {scheme, uri.host, uri.port || default_proxy_port(scheme), options}
-  end
-
-  defp proxy_scheme("http"), do: :http
-  defp proxy_scheme("https"), do: :https
-  defp proxy_scheme(_), do: nil
-
-  defp default_proxy_port(:http), do: 80
-  defp default_proxy_port(:https), do: 443
-
-  defp proxy_bypassed?(nil), do: false
-
-  defp proxy_bypassed?(host) do
-    no_proxy = env("NO_PROXY") || env("no_proxy")
-    no_proxy && no_proxy_match?(String.downcase(host), no_proxy)
-  end
-
-  defp no_proxy_match?(host, no_proxy) do
-    no_proxy
-    |> String.split(",", trim: true)
-    |> Enum.map(&String.trim/1)
-    |> Enum.any?(&no_proxy_entry_match?(host, String.downcase(&1)))
-  end
-
-  defp no_proxy_entry_match?(_host, "*"), do: true
-  defp no_proxy_entry_match?(_host, ""), do: false
-
-  defp no_proxy_entry_match?(host, "*." <> domain) do
-    host == domain or String.ends_with?(host, "." <> domain)
-  end
-
-  defp no_proxy_entry_match?(host, "." <> domain) do
-    host == domain or String.ends_with?(host, "." <> domain)
-  end
-
-  defp no_proxy_entry_match?(host, entry), do: host == entry
-
-  defp env(name) do
-    name
-    |> System.get_env()
-    |> normalize_optional_string()
   end
 
   defp normalize_optional_string(value) when is_binary(value) do

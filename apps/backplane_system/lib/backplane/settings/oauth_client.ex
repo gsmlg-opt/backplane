@@ -4,10 +4,11 @@ defmodule Backplane.Settings.OAuthClient do
 
   @request_timeout_ms 30_000
 
-  @spec exchange(map()) :: {:ok, String.t(), non_neg_integer()} | {:error, term()}
+  @spec exchange(map(), keyword()) :: {:ok, String.t(), non_neg_integer()} | {:error, term()}
   def exchange(
         %{"client_id" => client_id, "token_url" => token_url, "client_secret" => client_secret} =
-          params
+          params,
+        opts \\ []
       ) do
     body = %{
       "grant_type" => "client_credentials",
@@ -20,7 +21,9 @@ defmodule Backplane.Settings.OAuthClient do
 
     receive_timeout = Map.get(params, "receive_timeout", @request_timeout_ms)
 
-    case Backplane.HTTPClient.post(token_url, form: body, receive_timeout: receive_timeout) do
+    request_opts = Keyword.take(opts, [:proxy]) ++ [form: body, receive_timeout: receive_timeout]
+
+    case Backplane.HTTPClient.post(token_url, request_opts) do
       {:ok, %{status: 200, body: %{"access_token" => token} = resp}} ->
         {:ok, token, resp["expires_in"] || 3600}
 

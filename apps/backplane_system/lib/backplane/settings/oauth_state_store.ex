@@ -42,6 +42,10 @@ defmodule Backplane.Settings.OAuthStateStore do
     GenServer.call(__MODULE__, {:pop, state})
   end
 
+  @doc "Return the credential binding selected when the authorization request started."
+  def credential_options(%{"outbound_proxy_id" => id}), do: [outbound_proxy_id: id]
+  def credential_options(_state), do: []
+
   @doc "Clear all stored OAuth states. Intended for test isolation and explicit cleanup."
   @spec clear() :: :ok
   def clear do

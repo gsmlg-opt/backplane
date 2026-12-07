@@ -1,6 +1,8 @@
 defmodule Backplane.Settings.CredentialsCliOAuthTest do
   use BackplaneSystem.DataCase, async: false
 
+  alias Backplane.OutboundProxies
+
   alias Backplane.Settings.{
     Credentials,
     Encryption,
@@ -44,7 +46,7 @@ defmodule Backplane.Settings.CredentialsCliOAuthTest do
       end
     end)
 
-    :ok
+    %{refresh_port: port}
   end
 
   defmodule RefreshEndpoint do
@@ -587,6 +589,45 @@ defmodule Backplane.Settings.CredentialsCliOAuthTest do
 
       stored = decrypt_credential_json("oai-auto-skip")
       assert stored["access_token"] == "oai-FRESH"
+    end
+
+    test "on-demand, forced and scheduled refreshes use the credential proxy", %{
+      refresh_port: port
+    } do
+      {:ok, proxy} =
+        OutboundProxies.save(%OutboundProxies{}, %{name: "oauth", url: "http://127.0.0.1:#{port}"})
+
+      Application.put_env(:backplane, OAuthRefresher,
+        anthropic_token_url: "http://oauth-origin.invalid/anthropic/token",
+        http_options: [proxy: {:http, "127.0.0.1", 1, []}]
+      )
+
+      name = "bound-refresh"
+      opts = [outbound_proxy_id: proxy.id]
+
+      expired_json =
+        @anthropic_json
+        |> Formata.JSON.decode!()
+        |> put_in(["claudeAiOauth", "expiresAt"], 0)
+        |> Formata.JSON.encode!()
+
+      {:ok, _} = Credentials.import_cli_auth(name, expired_json, opts)
+      assert {:ok, "sk-ant-oat01-REFRESHED"} = Credentials.fetch(name)
+      assert {:ok, :refreshed} = Credentials.refresh_oauth_token(name, force: true)
+
+      assert {:error, {:refresh_error, _}} =
+               Credentials.refresh_oauth_token(name,
+                 force: true,
+                 proxy: {:http, "127.0.0.1", 1, []}
+               )
+
+      {:ok, _} = Credentials.import_cli_auth(name, expired_json)
+      assert :ok = OAuthTokenRefreshWorker.perform(%Styx.Job{args: %{"credential_name" => name}})
+
+      assert decrypt_credential_json(name)["claudeAiOauth"]["accessToken"] ==
+               "sk-ant-oat01-REFRESHED"
+
+      assert Credentials.Vault.get(name).outbound_proxy_id == proxy.id
     end
 
     test "refresh_oauth_token/2 force refreshes a fresh Claude Plan token" do

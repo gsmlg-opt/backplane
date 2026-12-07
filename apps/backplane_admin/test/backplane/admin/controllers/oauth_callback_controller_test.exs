@@ -37,7 +37,7 @@ defmodule Backplane.Admin.OAuthCallbackControllerTest do
       end
     end)
 
-    :ok
+    {:ok, port: port}
   end
 
   test "exchanges a Figma code with Basic auth and stores an upstream credential", %{conn: conn} do
@@ -51,6 +51,49 @@ defmodule Backplane.Admin.OAuthCallbackControllerTest do
     assert credential.kind == "upstream"
     assert credential.metadata == %{"auth_type" => "figma_oauth"}
     assert {:ok, "figma-access-token"} = Credentials.fetch("shared-figma")
+  end
+
+  test "Figma and Google use the proxy from saved authorization state", %{port: port} do
+    proxy =
+      Repo.insert!(%Backplane.OutboundProxies{name: "login", url: "http://127.0.0.1:#{port}"})
+
+    options = Application.get_env(:backplane, OAuthRefresher)
+
+    Application.put_env(
+      :backplane,
+      OAuthRefresher,
+      Keyword.merge(options,
+        figma_token_url: "http://127.0.0.1:1/figma/token",
+        google_token_url: "http://127.0.0.1:1/google/token"
+      )
+    )
+
+    for {vendor, token} <- [
+          {"figma_oauth", "figma-access-token"},
+          {"google_oauth", "google-access-token"}
+        ] do
+      name = "callback-proxy-#{vendor}"
+
+      state =
+        OAuthStateStore.put(%{
+          "vendor" => vendor,
+          "cred_name" => name,
+          "code_verifier" => "test-code-verifier",
+          "redirect_uri" => @redirect_uri,
+          "outbound_proxy_id" => proxy.id
+        })
+
+      conn =
+        get(build_conn(), "/oauth/callback", %{
+          "code" => "valid-code",
+          "state" => state,
+          "outbound_proxy_id" => ""
+        })
+
+      assert redirected_to(conn) == "/system/credentials"
+      assert Repo.get_by!(Credential, name: name).outbound_proxy_id == proxy.id
+      assert {:ok, ^token} = Credentials.fetch(name)
+    end
   end
 
   test "uses the dynamically registered identity and stores it only in the encrypted blob", %{
@@ -241,6 +284,14 @@ defmodule Backplane.Admin.OAuthCallbackControllerTest.FigmaTokenEndpoint do
   plug(:match)
   plug(Plug.Parsers, parsers: [:urlencoded], pass: ["*/*"])
   plug(:dispatch)
+
+  post "/google/token" do
+    json(conn, 200, %{
+      "access_token" => "google-access-token",
+      "refresh_token" => "google-refresh",
+      "expires_in" => 3600
+    })
+  end
 
   post "/figma/token" do
     configured_auth = "Basic " <> Base.encode64("figma+client:secret%3Awith%2Fslash")

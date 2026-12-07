@@ -5,6 +5,8 @@ defmodule Backplane.Admin.SettingsLive do
 
   require Logger
 
+  import Backplane.Admin.Components.OutboundProxySelect
+
   alias Backplane.Admin.FigmaOAuth
   alias Backplane.LLM.AutoModel
   alias Backplane.LLM.ModelAlias
@@ -76,6 +78,7 @@ defmodule Backplane.Admin.SettingsLive do
   defp apply_action(socket, :credentials_new, _params) do
     assign(socket,
       cred_form_mode: :add,
+      credential_proxy_id: nil,
       cred_editing_name: nil,
       cred_name: "",
       cred_kind: "llm",
@@ -100,6 +103,7 @@ defmodule Backplane.Admin.SettingsLive do
 
     assign(socket,
       cred_form_mode: :device_auth,
+      credential_proxy_id: nil,
       device_flow_vendor: vendor,
       device_flow_state: :idle,
       device_flow_cred_name: default_name,
@@ -121,6 +125,7 @@ defmodule Backplane.Admin.SettingsLive do
 
     assign(socket,
       cred_form_mode: :edit,
+      credential_proxy_id: cred && cred.outbound_proxy_id,
       cred_editing_name: name,
       cred_name: name,
       cred_kind: (cred && cred.kind) || "llm",
@@ -161,6 +166,7 @@ defmodule Backplane.Admin.SettingsLive do
 
     assign(socket,
       credentials: credentials,
+      credential_proxy_id: nil,
       cred_form_mode: nil,
       cred_editing_name: nil,
       cred_name: "",
@@ -401,11 +407,35 @@ defmodule Backplane.Admin.SettingsLive do
     vendor = socket.assigns.device_flow_vendor
     name = String.trim(params["cred_name"] || "")
 
+    socket =
+      assign(
+        socket,
+        :credential_proxy_id,
+        normalize_optional_string(get_in(params, ["credential", "outbound_proxy_id"]))
+      )
+
     start_device_auth(socket, vendor, name)
   end
 
   def handle_event("reconnect_oauth", _, socket) do
     start_device_auth(socket, socket.assigns.cred_auth_type, socket.assigns.cred_editing_name)
+  end
+
+  def handle_event("save_oauth_proxy", %{"credential" => %{"outbound_proxy_id" => id}}, socket) do
+    name = socket.assigns.cred_editing_name
+
+    case Credentials.update(name, %{outbound_proxy_id: id}) do
+      {:ok, credential} ->
+        Backplane.Admin.Audit.record("credential.update", "credential", credential.id)
+
+        {:noreply,
+         socket
+         |> put_flash(:info, dgettext("admin", "Credential '%{name}' updated", name: name))
+         |> refresh_credential_edit(name)}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, dgettext("errors", "Failed to update credential"))}
+    end
   end
 
   def handle_event("renew_oauth_token", _, socket) do
@@ -458,9 +488,17 @@ defmodule Backplane.Admin.SettingsLive do
         complete_figma_callback(socket, code, cred_name)
 
       true ->
-        case exchange_auth_code(vendor, code, verifier, redirect_uri, expected_state) do
+        result =
+          with {:ok, proxy_opts} <-
+                 Credentials.oauth_proxy_options(socket.assigns.credential_proxy_id) do
+            exchange_auth_code(vendor, code, verifier, redirect_uri, expected_state, proxy_opts)
+          end
+
+        case result do
           {:ok, tokens, hints} ->
-            case Credentials.store_device_token(cred_name, vendor, tokens, hints) do
+            case Credentials.store_device_token(cred_name, vendor, tokens, hints,
+                   outbound_proxy_id: socket.assigns.credential_proxy_id
+                 ) do
               {:ok, credential} ->
                 Backplane.Admin.Audit.record(
                   "credential.oauth_connect",
@@ -527,7 +565,7 @@ defmodule Backplane.Admin.SettingsLive do
          put_flash(socket, :error, dgettext("errors", "Claude Code auth JSON is required"))}
 
       true ->
-        case import_claude_code_auth(name, auth_json) do
+        case import_claude_code_auth(name, auth_json, proxy_binding(params)) do
           {:ok, credential} ->
             Backplane.Admin.Audit.record("credential.import", "credential", credential.id)
 
@@ -662,11 +700,11 @@ defmodule Backplane.Admin.SettingsLive do
   @impl true
   def handle_info({:poll_openai_codex_auth, login, cred_name}, socket) do
     if socket.assigns.device_flow_state == :waiting_code and
-         socket.assigns.device_flow_vendor == "openai_oauth" do
-      case OpenAICodexAuth.poll_device_login(login) do
+         socket.assigns.device_flow_vendor == "openai_oauth" and
+         socket.assigns.device_flow_cred_name == cred_name and
+         socket.assigns.device_flow_login.device_auth_id == login.device_auth_id do
+      case OpenAICodexAuth.poll_device_login(socket.assigns.device_flow_login) do
         {:ok, code_result} ->
-          code_result = Map.put(code_result, :credential_name, cred_name)
-
           case OpenAICodexAuth.exchange_authorization_code(code_result) do
             {:ok, _state} ->
               Backplane.Admin.Audit.record("credential.oauth_connect", "credential")
@@ -725,6 +763,21 @@ defmodule Backplane.Admin.SettingsLive do
   def handle_info(_, socket), do: {:noreply, socket}
 
   defp start_device_auth(socket, vendor, name) do
+    case Credentials.oauth_proxy_options(socket.assigns.credential_proxy_id) do
+      {:ok, proxy_opts} ->
+        start_device_auth(socket, vendor, name, proxy_opts)
+
+      {:error, _} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           dgettext("errors", "The selected outbound proxy is unavailable.")
+         )}
+    end
+  end
+
+  defp start_device_auth(socket, vendor, name, proxy_opts) do
     socket =
       assign(socket,
         cred_form_mode: :device_auth,
@@ -737,7 +790,10 @@ defmodule Backplane.Admin.SettingsLive do
         {:noreply, put_flash(socket, :error, dgettext("errors", "Credential name is required"))}
 
       vendor == "openai_oauth" ->
-        case OpenAICodexAuth.start_device_login() do
+        case OpenAICodexAuth.start_device_login(
+               credential_name: name,
+               outbound_proxy_id: socket.assigns.credential_proxy_id
+             ) do
           {:ok, login} ->
             schedule_openai_codex_poll(login, name)
 
@@ -854,7 +910,7 @@ defmodule Backplane.Admin.SettingsLive do
             {:error, :missing_figma_mcp_client_id} -> @figma_redirect_uri
           end
 
-        case OAuthRefresher.resolve_figma_mcp_client(redirect_uri) do
+        case OAuthRefresher.resolve_figma_mcp_client(redirect_uri, proxy_opts) do
           {:ok, oauth_client, persist_oauth_client?} ->
             {verifier, challenge} = pkce_pair()
 
@@ -862,6 +918,7 @@ defmodule Backplane.Admin.SettingsLive do
               OAuthStateStore.put(%{
                 "vendor" => vendor,
                 "cred_name" => name,
+                "outbound_proxy_id" => socket.assigns.credential_proxy_id,
                 "code_verifier" => verifier,
                 "redirect_uri" => redirect_uri,
                 "oauth_client" => oauth_client,
@@ -900,6 +957,7 @@ defmodule Backplane.Admin.SettingsLive do
           OAuthStateStore.put(%{
             "vendor" => vendor,
             "cred_name" => name,
+            "outbound_proxy_id" => socket.assigns.credential_proxy_id,
             "code_verifier" => verifier,
             "redirect_uri" => redirect_uri
           })
@@ -977,6 +1035,14 @@ defmodule Backplane.Admin.SettingsLive do
     Process.send_after(self(), {:poll_openai_codex_auth, login, cred_name}, delay_ms)
   end
 
+  defp proxy_binding(%{"kind" => "script"}), do: [outbound_proxy_id: nil]
+  defp proxy_binding(%{"auth_type" => "api_key"}), do: [outbound_proxy_id: nil]
+
+  defp proxy_binding(%{"credential" => %{"outbound_proxy_id" => id}}),
+    do: [outbound_proxy_id: normalize_optional_string(id)]
+
+  defp proxy_binding(_), do: []
+
   defp handle_add_credential(params, socket) do
     name = params["name"] || ""
     kind = params["kind"] || "llm"
@@ -986,7 +1052,7 @@ defmodule Backplane.Admin.SettingsLive do
     if name == "" or secret == "" do
       {:noreply, put_flash(socket, :error, dgettext("errors", "Name and secret are required"))}
     else
-      case Credentials.store(name, secret, kind, metadata) do
+      case Credentials.store(name, secret, kind, metadata, proxy_binding(params)) do
         {:ok, credential} ->
           Backplane.Admin.Audit.record("credential.create", "credential", credential.id)
 
@@ -1007,32 +1073,23 @@ defmodule Backplane.Admin.SettingsLive do
     secret = params["secret"] || ""
     metadata = build_metadata(params)
 
-    case Credentials.update(name, %{kind: kind, metadata: metadata}) do
+    attrs = Map.merge(%{kind: kind, metadata: metadata}, Map.new(proxy_binding(params)))
+
+    case Credentials.update(name, attrs, if(secret != "", do: secret)) do
       {:ok, credential} ->
         Backplane.Admin.Audit.record("credential.update", "credential", credential.id)
 
-      {:error, _} ->
-        :ok
-    end
-
-    if secret != "" do
-      case Credentials.rotate(name, secret) do
-        {:ok, credential} ->
+        if secret != "" do
           Backplane.Admin.Audit.record("credential.rotate", "credential", credential.id)
+        end
 
-          {:noreply,
-           socket
-           |> put_flash(:info, dgettext("admin", "Credential '%{name}' updated", name: name))
-           |> push_patch(to: ~p"/system/credentials")}
+        {:noreply,
+         socket
+         |> put_flash(:info, dgettext("admin", "Credential '%{name}' updated", name: name))
+         |> push_patch(to: ~p"/system/credentials")}
 
-        {:error, _} ->
-          {:noreply, put_flash(socket, :error, dgettext("errors", "Failed to update credential"))}
-      end
-    else
-      {:noreply,
-       socket
-       |> put_flash(:info, dgettext("admin", "Credential '%{name}' updated", name: name))
-       |> push_patch(to: ~p"/system/credentials")}
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, dgettext("errors", "Failed to update credential"))}
     end
   end
 
@@ -1774,6 +1831,7 @@ defmodule Backplane.Admin.SettingsLive do
             />
 
             <%= if @cred_auth_type == "oauth2_client_credentials" do %>
+              <.outbound_proxy_select id="credential_outbound_proxy_id" name="credential[outbound_proxy_id]" value={@credential_proxy_id} />
               <.dm_input
                 id="cred-client-id"
                 name="client_id"
@@ -1897,6 +1955,11 @@ defmodule Backplane.Admin.SettingsLive do
           </div>
         </div>
 
+        <form id="credential-oauth-proxy-form" phx-submit="save_oauth_proxy" class="space-y-3">
+          <.outbound_proxy_select id="credential_outbound_proxy_id" name="credential[outbound_proxy_id]" value={@credential_proxy_id} />
+          <.dm_btn type="submit" variant="outline" phx-disable-with={dgettext("admin", "Saving...")}>{dgettext("common", "Save Changes")}</.dm_btn>
+        </form>
+
         <div class="flex flex-wrap gap-2 pt-1">
           <.dm_btn
             type="button"
@@ -2014,6 +2077,7 @@ defmodule Backplane.Admin.SettingsLive do
             autocomplete="off"
             required
           />
+          <.outbound_proxy_select id="device-auth_outbound_proxy_id" name="credential[outbound_proxy_id]" value={@credential_proxy_id} />
           <div class="flex gap-2 pt-2">
             <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("admin", "Connecting...")}>{dgettext("admin", "Connect")}</.dm_btn>
             <.dm_btn type="button" phx-click="cancel_device_auth">{dgettext("common", "Cancel")}</.dm_btn>
@@ -2032,6 +2096,7 @@ defmodule Backplane.Admin.SettingsLive do
               autocomplete="off"
               required
             />
+            <.outbound_proxy_select id="cli-auth_outbound_proxy_id" name="credential[outbound_proxy_id]" value={@credential_proxy_id} />
             <.dm_textarea
               id="claude-code-auth-json"
               name="auth_json"
@@ -2359,9 +2424,9 @@ defmodule Backplane.Admin.SettingsLive do
 
   defp normalize_optional_string(_), do: nil
 
-  defp import_claude_code_auth(name, auth_json) do
+  defp import_claude_code_auth(name, auth_json, opts \\ []) do
     with :ok <- validate_claude_code_auth_json(auth_json),
-         {:ok, cred} <- Credentials.import_cli_auth(name, auth_json) do
+         {:ok, cred} <- Credentials.import_cli_auth(name, auth_json, opts) do
       {:ok, cred}
     end
   end
@@ -2394,7 +2459,8 @@ defmodule Backplane.Admin.SettingsLive do
          pasted_code,
          code_verifier,
          redirect_uri,
-         expected_state
+         expected_state,
+         proxy_opts
        ) do
     with {:ok, code, returned_state} <- split_anthropic_auth_code(pasted_code),
          :ok <- verify_anthropic_state(expected_state, returned_state) do
@@ -2409,7 +2475,7 @@ defmodule Backplane.Admin.SettingsLive do
         "code_verifier" => code_verifier
       }
 
-      case exchange_anthropic_token(body) do
+      case exchange_anthropic_token(body, proxy_opts) do
         {:ok, %{status: 200, body: resp}} ->
           access = resp["access_token"] || resp["api_key"]
           refresh = resp["refresh_token"] || ""
@@ -2442,7 +2508,8 @@ defmodule Backplane.Admin.SettingsLive do
          pasted_code,
          code_verifier,
          redirect_uri,
-         expected_state
+         expected_state,
+         proxy_opts
        ) do
     with {:ok, code, returned_state} <- split_google_auth_code(pasted_code),
          :ok <- verify_google_state(expected_state, returned_state),
@@ -2461,7 +2528,7 @@ defmodule Backplane.Admin.SettingsLive do
 
       req_opts =
         token_url
-        |> OAuthRefresher.request_options()
+        |> OAuthRefresher.request_options(proxy_opts)
         |> Keyword.merge(form: body, headers: google_token_headers(), receive_timeout: 30_000)
 
       case Backplane.HTTPClient.post(token_url, req_opts) do
@@ -2500,7 +2567,8 @@ defmodule Backplane.Admin.SettingsLive do
          pasted_code,
          code_verifier,
          redirect_uri,
-         expected_state
+         expected_state,
+         proxy_opts
        ) do
     with {:ok, code, returned_state} <- split_xai_auth_code(pasted_code),
          :ok <- verify_xai_state(expected_state, returned_state) do
@@ -2516,7 +2584,7 @@ defmodule Backplane.Admin.SettingsLive do
 
       req_opts =
         token_url
-        |> OAuthRefresher.request_options()
+        |> OAuthRefresher.request_options(proxy_opts)
         |> Keyword.merge(form: body, receive_timeout: 30_000)
 
       case Backplane.HTTPClient.post(token_url, req_opts) do
@@ -2558,15 +2626,18 @@ defmodule Backplane.Admin.SettingsLive do
     ]
   end
 
-  defp exchange_anthropic_token(body) do
+  defp exchange_anthropic_token(body, proxy_opts) do
     token_url = anthropic_token_url()
     request_detail = anthropic_token_request_detail(token_url, body)
     log_anthropic_token_request(request_detail)
 
-    case Backplane.HTTPClient.post(token_url,
-           json: body,
-           headers: Backplane.Settings.OAuthRefresher.anthropic_oauth_token_headers(),
-           receive_timeout: 30_000
+    case Backplane.HTTPClient.post(
+           token_url,
+           Keyword.merge(OAuthRefresher.request_options(token_url, proxy_opts),
+             json: body,
+             headers: OAuthRefresher.anthropic_oauth_token_headers(),
+             receive_timeout: 30_000
+           )
          ) do
       {:ok, %{status: 403, body: response_body}} ->
         log_anthropic_token_failure(403, response_body)

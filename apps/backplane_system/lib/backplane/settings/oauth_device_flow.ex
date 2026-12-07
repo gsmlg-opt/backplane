@@ -41,20 +41,20 @@ defmodule Backplane.Settings.OAuthDeviceFlow do
   """
   @spec request_device_code(vendor(), keyword()) ::
           {:ok, device_code_response()} | {:error, term()}
-  def request_device_code(:anthropic_oauth, _opts) do
+  def request_device_code(:anthropic_oauth, opts) do
     url = cfg(:anthropic_device_url)
 
-    post_form(url, %{
+    post(url, opts, :form, %{
       "client_id" => @anthropic_client_id,
       "scope" => "user:inference user:profile"
     })
     |> parse_device_code_response()
   end
 
-  def request_device_code(:openai_oauth, _opts) do
+  def request_device_code(:openai_oauth, opts) do
     url = cfg(:openai_device_url)
 
-    post_form(url, %{
+    post(url, opts, :form, %{
       "client_id" => @openai_client_id,
       "scope" => "openid profile email offline_access"
     })
@@ -65,7 +65,7 @@ defmodule Backplane.Settings.OAuthDeviceFlow do
     client_id = Keyword.fetch!(opts, :client_id)
     url = cfg(:google_device_url)
 
-    post_form(url, %{
+    post(url, opts, :form, %{
       "client_id" => client_id,
       "scope" => "https://www.googleapis.com/auth/generativelanguage"
     })
@@ -84,10 +84,10 @@ defmodule Backplane.Settings.OAuthDeviceFlow do
   """
   @spec poll(vendor(), String.t(), keyword()) ::
           {:ok, tokens()} | {:pending} | {:slow_down} | {:expired} | {:error, term()}
-  def poll(:anthropic_oauth, device_code, _opts) do
+  def poll(:anthropic_oauth, device_code, opts) do
     url = cfg(:anthropic_token_url)
 
-    post_json(url, %{
+    post(url, opts, :json, %{
       "grant_type" => "urn:ietf:params:oauth:grant-type:device_code",
       "device_code" => device_code,
       "client_id" => @anthropic_client_id
@@ -95,10 +95,10 @@ defmodule Backplane.Settings.OAuthDeviceFlow do
     |> parse_poll_response()
   end
 
-  def poll(:openai_oauth, device_code, _opts) do
+  def poll(:openai_oauth, device_code, opts) do
     url = cfg(:openai_token_url)
 
-    post_form(url, %{
+    post(url, opts, :form, %{
       "grant_type" => "urn:ietf:params:oauth:grant-type:device_code",
       "device_code" => device_code,
       "client_id" => @openai_client_id
@@ -111,7 +111,7 @@ defmodule Backplane.Settings.OAuthDeviceFlow do
     client_secret = Keyword.get(opts, :client_secret, "")
     url = cfg(:google_token_url)
 
-    post_form(url, %{
+    post(url, opts, :form, %{
       "grant_type" => "urn:ietf:params:oauth:grant-type:device_code",
       "device_code" => device_code,
       "client_id" => client_id,
@@ -122,12 +122,11 @@ defmodule Backplane.Settings.OAuthDeviceFlow do
 
   @request_timeout_ms 30_000
 
-  defp post_form(url, body) do
-    Backplane.HTTPClient.post(url, form: body, receive_timeout: @request_timeout_ms)
-  end
-
-  defp post_json(url, body) do
-    Backplane.HTTPClient.post(url, json: body, receive_timeout: @request_timeout_ms)
+  defp post(url, opts, encoding, body) do
+    Backplane.HTTPClient.post(url, [
+      {encoding, body},
+      {:receive_timeout, @request_timeout_ms} | Keyword.take(opts, [:proxy])
+    ])
   end
 
   defp parse_device_code_response({:ok, %{status: 200, body: body}}) do

@@ -1,7 +1,18 @@
 defmodule Backplane.Settings.CredentialsOAuthTest do
   use BackplaneSystem.DataCase, async: false
 
+  alias Backplane.OutboundProxies
   alias Backplane.Settings.{Credentials, TokenCache}
+
+  defmodule TokenProxy do
+    def init(opts), do: opts
+
+    def call(%{method: "POST", request_path: "/token"} = conn, _opts) do
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(200, ~s({"access_token":"tok-abc","expires_in":3600}))
+    end
+  end
 
   setup do
     TokenCache.clear()
@@ -86,6 +97,51 @@ defmodule Backplane.Settings.CredentialsOAuthTest do
 
       # Cache should be invalidated
       assert :miss = TokenCache.get("rot-oauth")
+    end
+  end
+
+  test "client credentials use the stored binding unless the resource explicitly selects a route" do
+    {:ok, pid} = Gaoxy.HTTP.start_link(plug: {TokenProxy, []}, port: 0)
+
+    %{local: {:ok, {_ip, port}}} = Gaoxy.info(pid, :http)
+
+    try do
+      meta = %{
+        "auth_type" => "oauth2_client_credentials",
+        "client_id" => "test-client",
+        "token_url" => "http://localhost:1/token"
+      }
+
+      {:ok, proxy} =
+        OutboundProxies.save(%OutboundProxies{}, %{
+          name: "exchange",
+          url: "http://127.0.0.1:#{port}"
+        })
+
+      assert {:ok, _} =
+               Credentials.store("proxy-exchange", "valid-secret", "llm", meta,
+                 outbound_proxy_id: proxy.id
+               )
+
+      assert {:ok, "tok-abc"} = Credentials.fetch("proxy-exchange")
+      assert {:error, _} = OutboundProxies.delete(proxy)
+
+      Credentials.invalidate_token("proxy-exchange")
+
+      assert {:error, {:token_exchange_error, _}} =
+               Credentials.fetch("proxy-exchange", proxy: nil)
+
+      assert {:error, {:token_exchange_error, _}} =
+               Credentials.fetch("proxy-exchange", proxy: {:http, "127.0.0.1", 1, []})
+
+      assert {:ok, _} = Credentials.update("proxy-exchange", %{outbound_proxy_id: nil})
+
+      assert {:ok, "tok-abc"} =
+               Credentials.fetch("proxy-exchange", proxy: {:http, "127.0.0.1", port, []})
+
+      assert {:ok, _} = OutboundProxies.delete(proxy)
+    after
+      Gaoxy.stop(pid)
     end
   end
 

@@ -21,6 +21,7 @@ defmodule Backplane.Accounts.AuthProvider do
     field :token_url, :string
     field :userinfo_url, :string
     field :jwks_uri, :string
+    field :outbound_proxy_id, :binary_id
     field :client_id, :string
     field :client_secret, :string, virtual: true, redact: true
     field :encrypted_client_secret, :binary, redact: true
@@ -39,12 +40,13 @@ defmodule Backplane.Accounts.AuthProvider do
 
   def changeset(provider, attrs) do
     provider
-    |> cast(attrs, @fields ++ [:client_secret])
+    |> cast(attrs, @fields ++ [:client_secret, :outbound_proxy_id])
     |> validate_required([:slug, :name, :kind, :client_id])
     |> validate_inclusion(:kind, @kinds)
     |> update_change(:slug, &normalize_slug/1)
     |> put_encrypted_secret()
     |> validate_required([:encrypted_client_secret])
+    |> foreign_key_constraint(:outbound_proxy_id)
     |> unique_constraint(:slug)
   end
 

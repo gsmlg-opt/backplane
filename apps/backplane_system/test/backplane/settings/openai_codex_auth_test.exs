@@ -1,6 +1,7 @@
 defmodule Backplane.Settings.OpenAICodexAuthTest do
   use BackplaneSystem.DataCase, async: false
 
+  alias Backplane.OutboundProxies
   alias Backplane.Settings.{Credential, Credentials, Encryption, OpenAICodexAuth, TokenCache}
 
   setup do
@@ -11,11 +12,6 @@ defmodule Backplane.Settings.OpenAICodexAuthTest do
 
     prior_codex = Application.get_env(:backplane, OpenAICodexAuth, [])
     prior_refresher = Application.get_env(:backplane, Backplane.Settings.OAuthRefresher, [])
-
-    prior_env =
-      snapshot_env(
-        ~w[HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy]
-      )
 
     Application.put_env(:backplane, OpenAICodexAuth,
       device_user_code_url: "http://localhost:#{port}/api/accounts/deviceauth/usercode",
@@ -31,7 +27,6 @@ defmodule Backplane.Settings.OpenAICodexAuthTest do
     on_exit(fn ->
       Application.put_env(:backplane, OpenAICodexAuth, prior_codex)
       Application.put_env(:backplane, Backplane.Settings.OAuthRefresher, prior_refresher)
-      restore_env(prior_env)
 
       try do
         Gaoxy.stop(pid)
@@ -159,25 +154,62 @@ defmodule Backplane.Settings.OpenAICodexAuthTest do
       assert login.expires_at > System.system_time(:millisecond)
     end
 
-    test "uses HTTP_PROXY for device-code requests when the target is not in NO_PROXY", %{
+    test "uses an explicitly configured proxy for device-code requests", %{
       mock_port: port
     } do
       Application.put_env(:backplane, OpenAICodexAuth,
-        device_user_code_url: "http://auth.openai.invalid/api/accounts/deviceauth/usercode"
+        device_user_code_url: "http://auth.openai.invalid/api/accounts/deviceauth/usercode",
+        http_options: [proxy: {:http, "127.0.0.1", port, []}]
       )
-
-      System.put_env("HTTP_PROXY", "http://localhost:#{port}")
-      System.delete_env("http_proxy")
-      System.delete_env("HTTPS_PROXY")
-      System.delete_env("https_proxy")
-      System.delete_env("ALL_PROXY")
-      System.delete_env("all_proxy")
-      System.put_env("NO_PROXY", "localhost,127.0.0.1")
-      System.put_env("no_proxy", "localhost,127.0.0.1")
 
       assert {:ok, login} = OpenAICodexAuth.start_device_login()
       assert login.device_auth_id == "mock-device-auth-id"
     end
+  end
+
+  test "device login carries its proxy through polling, exchange, refresh and revocation", %{
+    mock_port: port
+  } do
+    {:ok, proxy} =
+      OutboundProxies.save(%OutboundProxies{}, %{name: "codex", url: "http://127.0.0.1:#{port}"})
+
+    Application.put_env(:backplane, OpenAICodexAuth,
+      device_user_code_url: "http://codex-origin.invalid/api/accounts/deviceauth/usercode",
+      device_token_url: "http://codex-origin.invalid/api/accounts/deviceauth/token",
+      token_url: "http://codex-origin.invalid/oauth/token",
+      revoke_url: "http://codex-origin.invalid/oauth/revoke",
+      http_options: [proxy: {:http, "127.0.0.1", 1, []}]
+    )
+
+    name = "bound-codex"
+
+    assert {:ok, login} =
+             OpenAICodexAuth.start_device_login(
+               credential_name: name,
+               outbound_proxy_id: proxy.id
+             )
+
+    assert {:ok, code} = OpenAICodexAuth.poll_device_login(login)
+    assert {:ok, %{credential_name: ^name}} = OpenAICodexAuth.exchange_authorization_code(code)
+    assert Credentials.Vault.get(name).outbound_proxy_id == proxy.id
+
+    tokens = %{credential_name: name, refresh_token: "refresh-from-code"}
+    assert {:ok, %{account_id: "acc-456"}} = OpenAICodexAuth.refresh_tokens(tokens)
+    assert :ok = OpenAICodexAuth.revoke_tokens(tokens)
+  end
+
+  test "a deleted proxy ends an in-progress device login before contacting the reachable origin",
+       %{
+         mock_port: port
+       } do
+    {:ok, proxy} =
+      OutboundProxies.save(%OutboundProxies{}, %{name: "pending", url: "http://127.0.0.1:#{port}"})
+
+    assert {:ok, login} = OpenAICodexAuth.start_device_login(outbound_proxy_id: proxy.id)
+    assert {:ok, _} = OutboundProxies.delete(proxy)
+
+    assert {:error, {:transport_error, :outbound_proxy_unavailable}} =
+             OpenAICodexAuth.poll_device_login(login)
   end
 
   describe "poll_device_login/1" do
@@ -311,16 +343,5 @@ defmodule Backplane.Settings.OpenAICodexAuthTest do
       assert {:ok, %{status: :logged_out}} = OpenAICodexAuth.logout()
       assert {:error, :not_found} = Credentials.fetch("openai-codex")
     end
-  end
-
-  defp snapshot_env(names) do
-    Map.new(names, &{&1, System.get_env(&1)})
-  end
-
-  defp restore_env(snapshot) do
-    Enum.each(snapshot, fn
-      {name, nil} -> System.delete_env(name)
-      {name, value} -> System.put_env(name, value)
-    end)
   end
 end
