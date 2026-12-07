@@ -10,6 +10,12 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
 
   @services [
     %{
+      module: Backplane.Services.Image,
+      name: "Image",
+      prefix: "image",
+      description: "Persistent image operations"
+    },
+    %{
       module: Backplane.Services.Day,
       name: "Day",
       prefix: "day",
@@ -140,6 +146,9 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
       other -> {:ok, other}
     end
   end
+
+  defp call_tool(%{handler: handler}, _) when is_function(handler, 2),
+    do: {:error, dgettext("errors", "Use an authenticated MCP client to call this tool.")}
 
   defp format_value(value) do
     Formata.JSON.encode!(value, pretty: true)

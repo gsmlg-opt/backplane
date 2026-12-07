@@ -238,6 +238,86 @@ defmodule Backplane.Admin.OpenAIProxyLiveTest do
     assert {:ok, _} = Service.resolve(:images, "native-openai/arbitrary-image", :image_edit)
   end
 
+  test "Images can configure Codex OAuth without probing and shows the last MCP result", %{
+    conn: conn
+  } do
+    owner = self()
+
+    {:ok, listener} =
+      Gaoxy.HTTP.start_link(plug: {__MODULE__.Probe, owner}, ip: {127, 0, 0, 1}, port: 0)
+
+    %{local: {:ok, {_ip, port}}} = Gaoxy.info(listener, :http)
+    on_exit(fn -> if Process.alive?(listener), do: Gaoxy.stop(listener) end)
+
+    {:ok, _} =
+      Credentials.store_device_token("images-ui-test", "openai_oauth", %{
+        "type" => "codex_device_oauth",
+        "access_token" => "private-image-test-token",
+        "refresh_token" => "test-refresh",
+        "expires_at" => System.system_time(:millisecond) + 3_600_000
+      })
+
+    {:ok, provider} =
+      Provider.create(%{
+        name: "codex-images-test",
+        preset_key: "openai-codex",
+        credential: "images-ui-test"
+      })
+
+    {:ok, _} =
+      ProviderApi.create(%{
+        provider_id: provider.id,
+        api_surface: :openai,
+        base_url: "http://127.0.0.1:#{port}/backend-api/codex"
+      })
+
+    {:ok, view, _} = live(conn, "/llama/openai/images")
+    view |> element("#add-openai-service") |> render_click()
+    assert has_element?(view, "option[value='#{provider.id}']", provider.name)
+    view |> form("#openai-service-form", %{service: params(provider.id)}) |> render_submit()
+    assert has_element?(view, "#openai-services-table", "Codex Images")
+    assert has_element?(view, "#openai-services-table", "Upstream image access unverified")
+    [service] = Service.list(:images)
+
+    Backplane.Repo.insert!(%Backplane.LLM.Images.Operation{
+      owner: "test-owner",
+      idempotency_key: "private-idem",
+      authorization: %{},
+      fingerprint: "test-digest",
+      payload: "private test payload",
+      action: "generate",
+      route: %{"backend" => "codex", "model" => "decision-model", "service_id" => service.id},
+      relations: %{},
+      input_ids: [],
+      output_id: Ecto.UUID.generate(),
+      status: "failed",
+      submission_state: "response_received",
+      error_code: "upstream_unauthorized",
+      expires_at: DateTime.add(DateTime.utc_now(), 90, :day)
+    })
+
+    {:ok, reloaded, html} = live(conn, "/llama/openai/images")
+    assert has_element?(reloaded, "#openai-services-table", "Last MCP operation")
+    assert html =~ "upstream_unauthorized"
+    refute html =~ "private-idem"
+    refute html =~ "private test payload"
+    refute html =~ "private-image-test-token"
+
+    {:ok, speech, _} = live(conn, "/llama/openai/speech")
+    speech |> element("#add-openai-service") |> render_click()
+    refute has_element?(speech, "option[value='#{provider.id}']")
+    refute_received :probe
+  end
+
+  defmodule Probe do
+    def init(owner), do: owner
+
+    def call(conn, owner) do
+      send(owner, :probe)
+      Plug.Conn.send_resp(conn, 418, "unexpected probe")
+    end
+  end
+
   test "Realtime modal separates session budgets from HTTP bodies and preserves state", %{
     conn: conn,
     provider: provider

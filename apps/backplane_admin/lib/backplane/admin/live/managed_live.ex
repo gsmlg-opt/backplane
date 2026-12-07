@@ -8,6 +8,7 @@ defmodule Backplane.Admin.ManagedLive do
   @toggle_lock {__MODULE__, :service_toggle}
 
   @managed_services [
+    %{module: Backplane.Services.Image, name: "Image", setting_key: "services.image.enabled"},
     %{
       module: Backplane.Services.Day,
       name: "Day",
@@ -92,6 +93,9 @@ defmodule Backplane.Admin.ManagedLive do
     assign(socket, loading: false, services: services)
   end
 
+  defp service_description(Backplane.Services.Image),
+    do: dgettext("admin", "Generate and edit persistent image assets")
+
   defp service_description(Backplane.Services.Day), do: dgettext("admin", "Date/time utilities")
 
   defp service_description(Backplane.Services.Web),
@@ -107,6 +111,10 @@ defmodule Backplane.Admin.ManagedLive do
     fun.()
   rescue
     _ -> default
+  end
+
+  defp set_enabled(Backplane.Services.Image = mod, enabled) do
+    with :ok <- Settings.set("services.image.enabled", enabled), do: sync_registry(mod, enabled)
   end
 
   defp set_enabled(Backplane.Services.Day = mod, enabled) do

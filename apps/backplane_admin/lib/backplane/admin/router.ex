@@ -51,6 +51,7 @@ defmodule Backplane.Admin.Router do
     live("/mcp/upstreams/new", UpstreamsLive, :new)
     live("/mcp/upstreams/:id/edit", UpstreamsLive, :edit)
     live("/mcp/managed", ManagedLive, :index)
+    live("/mcp/managed/image", ImageSettingsLive, :show)
     live("/mcp/managed/:prefix", ManagedServiceSettingsLive, :show)
     live("/mcp/managed/:prefix/tool/:tool_name", ManagedToolDetailLive, :show)
     live("/mcp/agent", AgentMcpLive, :index)

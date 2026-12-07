@@ -2,9 +2,9 @@ defmodule Backplane.Admin.OpenAIProxyLive do
   use Backplane.Admin, :live_view
 
   alias Backplane.Admin.Audit
+  alias Backplane.LLM.Images.Backend
   alias Backplane.LLM.OpenAI.Service
   alias Backplane.LLM.{Provider, ProviderApi}
-  alias Backplane.Settings.Credentials
 
   defp page(:decisions) do
     %{
@@ -25,7 +25,7 @@ defmodule Backplane.Admin.OpenAIProxyLive do
       description:
         dgettext(
           "admin",
-          "Configure native image generation and editing, including image uploads."
+          "Configure image generation and editing. Platform routes serve MCP and the native HTTP API. Codex routes serve MCP."
         ),
       endpoints: ["POST /v1/images/generations", "POST /v1/images/edits"],
       example: dgettext("admin", "Enter the image model IDs available to your account")
@@ -227,21 +227,16 @@ defmodule Backplane.Admin.OpenAIProxyLive do
   end
 
   defp load(socket) do
-    credentials = Map.new(Credentials.list(), &{&1.name, &1})
-
-    providers =
-      Provider.list()
-      |> Enum.filter(fn provider ->
-        credential = credentials[provider.credential]
-
-        is_nil(provider.host_service_id) and credential != nil and
-          credential.kind in ["llm", "service"] and
-          Map.get(credential.metadata || %{}, "auth_type") in [nil, "api_key"] and
-          Enum.any?(provider.apis, &(&1.api_surface == :openai))
-      end)
+    kind = socket.assigns.kind
+    services = Service.list(kind)
+    providers = Enum.filter(Provider.list(), &Service.eligible_provider?(&1, kind))
+    eligible_ids = MapSet.new(providers, & &1.id)
 
     assign(socket,
-      services: Service.list(socket.assigns.kind),
+      services: services,
+      statuses: Map.new(services, &{&1.id, status(&1, eligible_ids)}),
+      last_operations:
+        if(kind == :images, do: Backend.last_operations(Enum.map(services, & &1.id)), else: %{}),
       legacy_providers:
         if(socket.assigns.kind == :embeddings,
           do: Enum.filter(Backplane.Embedding.list_providers(), &is_nil(&1.llm_provider_id)),
@@ -310,7 +305,7 @@ defmodule Backplane.Admin.OpenAIProxyLive do
     |> Enum.flat_map(fn {field, messages} -> Enum.map(messages, &"#{field}: #{&1}") end)
   end
 
-  defp status(service) do
+  defp status(service, eligible_ids) do
     api =
       Enum.find(ProviderApi.list_for_provider(service.provider_id), &(&1.api_surface == :openai))
 
@@ -330,13 +325,19 @@ defmodule Backplane.Admin.OpenAIProxyLive do
       not api.enabled ->
         dgettext("admin", "OpenAI API disabled")
 
-      not Service.eligible_provider?(service.provider) ->
-        dgettext("admin", "API-key credential or direct connection required")
+      MapSet.member?(eligible_ids, service.provider_id) ->
+        dgettext("admin", "Configured")
+
+      service.kind == :images ->
+        dgettext("admin", "Images connection or credential unavailable")
 
       true ->
-        dgettext("admin", "Configured")
+        dgettext("admin", "API-key credential or direct connection required")
     end
   end
+
+  defp image_backend(%{preset_key: "openai-codex"}), do: dgettext("admin", "Codex Images")
+  defp image_backend(_), do: dgettext("admin", "Platform Images")
 
   @impl true
   def render(assigns) do
@@ -389,6 +390,7 @@ defmodule Backplane.Admin.OpenAIProxyLive do
           <.admin_data_grid style="min-width: 42rem" id="openai-services-table" data={@services} hover zebra>
             <:col :let={service} label={dgettext("admin", "Provider")}>
               <div class="break-all font-medium">{service.provider.name}</div>
+              <p :if={service.kind == :images} class="text-xs">{image_backend(service.provider)}</p>
               <div class="break-all text-xs text-on-surface-variant">{dgettext("admin", "Credential: %{name}", name: service.provider.credential)}</div>
             </:col>
             <:col :let={service} label={dgettext("admin", "Models")}>
@@ -401,13 +403,22 @@ defmodule Backplane.Admin.OpenAIProxyLive do
               </p>
             </:col>
             <:col :let={service} label={dgettext("common", "Status")}>
-              <.dm_badge variant={if status(service) == dgettext("admin", "Configured"), do: "info", else: "neutral"}>
-                {status(service)}
+              <.dm_badge variant={if @statuses[service.id] == dgettext("admin", "Configured"), do: "info", else: "neutral"}>
+                {@statuses[service.id]}
               </.dm_badge>
               <p :if={service.kind == :images} class="mt-1 text-xs text-on-surface-variant">
                 {dgettext("admin", "Generation: %{state}", state: if(service.image_generation_enabled, do: "On", else: "Off"))}
                 · {dgettext("admin", "Edit: %{state}", state: if(service.image_edit_enabled, do: "On", else: "Off"))}
               </p>
+              <div :if={service.kind == :images} class="mt-1 break-words text-xs text-on-surface-variant">
+                <%= if operation = @last_operations[service.id] do %>
+                  <p>{dgettext("admin", "Last MCP operation")} · {operation.backend}/{operation.model}</p>
+                  <p>{operation.action} · {operation.status} · <time datetime={DateTime.to_iso8601(operation.updated_at)}>{Calendar.strftime(operation.updated_at, "%Y-%m-%d %H:%M UTC")}</time></p>
+                  <code :if={operation.error_code}>{operation.error_code}</code>
+                <% else %>
+                  <p>{dgettext("admin", "Upstream image access unverified")}</p>
+                <% end %>
+              </div>
             </:col>
             <:col :let={service} label={dgettext("common", "Actions")}>
               <div class="flex items-center gap-1">
@@ -474,6 +485,8 @@ defmodule Backplane.Admin.OpenAIProxyLive do
         </div>
       </.dm_card>
 
+      <.live_component :if={@kind == :images} module={Backplane.Admin.ImageLimitsComponent} id="image-limits" />
+
       <.dm_modal
         :if={@modal_open}
         id="openai-service-modal"
@@ -492,7 +505,9 @@ defmodule Backplane.Admin.OpenAIProxyLive do
             <.link navigate={~p"/llama/providers"} class="text-primary underline">{dgettext("admin", "Manage providers")}</.link>
           </p>
           <.dm_alert :if={@providers == []} variant="info">
-            {dgettext("admin", "Add a provider with an OpenAI API surface and an API-key credential first.")}
+            {if @kind == :images,
+              do: dgettext("admin", "Add a Platform API-key connection or a Codex OAuth connection in Providers."),
+              else: dgettext("admin", "Add a provider with an OpenAI API surface and an API-key credential first.")}
           </.dm_alert>
           <div :if={@errors != []} id="openai-service-errors" role="alert" class="mb-4 text-sm text-error">
             <p :for={error <- @errors}>{error}</p>
