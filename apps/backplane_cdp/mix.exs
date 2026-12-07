@@ -1,7 +1,7 @@
 defmodule Backplane.CDP.MixProject do
   use Mix.Project
 
-  @version "1.10.123"
+  @version "1.10.124"
   @source_url "https://github.com/gsmlg-opt/backplane"
 
   def application, do: [mod: {Backplane.CDP.Application, []}, extra_applications: [:crypto]]
