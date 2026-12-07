@@ -17,6 +17,7 @@ in {
   stdenv = pkgs-beam.stdenv;
 
   env.GREET = "Backplane";
+  env.BACKPLANE_IMAGE_PYTHON = "${pkgs-stable.python3.withPackages (ps: [ps.pillow])}/bin/python3";
   # Disable the Erlang break menu so Ctrl+C stops service-like Mix tasks
   # such as `mix agent.run` instead of leaving the BEAM at a BREAK prompt.
   env.ELIXIR_ERL_OPTIONS = "+B";

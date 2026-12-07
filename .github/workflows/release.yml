@@ -294,6 +294,12 @@ jobs:
           rm -rf -- "_build/prod/rel/$RELEASE_NAME"
           mix release "$RELEASE_NAME" --overwrite --version "$RELEASE_VERSION"
 
+      - name: Verify image codecs in the packaged gateway
+        if: matrix.release == 'backplane'
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-pil
+          /usr/bin/python3 -I -B _build/prod/rel/backplane/lib/backplane_llama-*/priv/images/preview.py --self-test
+
       - name: Check packaged release inventory
         run: |
           test -x _build/prod/rel/backplane/bin/backplane

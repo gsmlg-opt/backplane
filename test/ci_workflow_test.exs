@@ -70,6 +70,10 @@ defmodule Backplane.CIWorkflowTest do
   """
 
   @audio_tools_run "sudo apt-get install -y --no-install-recommends ffmpeg\n"
+  @image_tools_run ~S"""
+  sudo apt-get install -y --no-install-recommends python3-pil
+  echo "BACKPLANE_IMAGE_PYTHON=/usr/bin/python3" >> "$GITHUB_ENV"
+  """
   @audio_sdk_run ~S"""
   sudo apt-get install -y --no-install-recommends python3-venv
   python3 -m venv "$RUNNER_TEMP/audio-sdk-venv"
@@ -233,6 +237,7 @@ defmodule Backplane.CIWorkflowTest do
       "Set up qualified OpenClaw Node runtime",
       "Install native build dependencies",
       "Install audio media tools",
+      "Install image codecs",
       "Install pinned OpenAI SDK for audio conformance",
       "Restore dependencies cache",
       "Clean cached umbrella applications",
@@ -264,6 +269,13 @@ defmodule Backplane.CIWorkflowTest do
       "if" =>
         "contains(fromJSON('[\"backplane_api\",\"backplane_llama\",\"backplane_admin\"]'), matrix.app)",
       "run" => @audio_tools_run
+    })
+
+    assert_step(job, %{
+      "name" => "Install image codecs",
+      "if" =>
+        ~s|contains(fromJSON('["backplane_api","backplane_llama","backplane_mcp","backplane"]'), matrix.app)|,
+      "run" => @image_tools_run
     })
 
     assert_step(job, %{

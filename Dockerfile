@@ -182,11 +182,14 @@ RUN apt-get update \
     libncurses6 \
     libstdc++6 \
     ffmpeg \
+    python3-pil \
     git \
     openssl \
   && rm -rf /var/lib/apt/lists/* \
   && groupadd --system --gid 10001 backplane \
   && useradd --system --uid 10001 --gid backplane --home-dir /app --shell /usr/sbin/nologin backplane
+
+RUN install -d -o backplane -g backplane -m 0700 /app/.local/share/backplane/images
 
 WORKDIR /app
 
@@ -204,6 +207,10 @@ ENV BACKPLANE_BUILD_DATE="${BUILD_DATE}" \
   PORT=4100
 
 USER backplane
+
+RUN python3 -I -B lib/backplane_llama-*/priv/images/preview.py --self-test \
+  && test -w /app/.local/share/backplane/images
+VOLUME ["/app/.local/share/backplane/images"]
 
 EXPOSE 4100 4101
 
