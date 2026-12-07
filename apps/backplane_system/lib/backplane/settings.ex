@@ -11,6 +11,7 @@ defmodule Backplane.Settings do
 
   require Logger
 
+  alias Backplane.OutboundProxies
   alias Backplane.Repo
   alias Backplane.Settings.Setting
 
@@ -467,6 +468,12 @@ defmodule Backplane.Settings do
   @doc "Publish a group of related settings after the entire database transaction commits."
   def set_many(values) when is_map(values), do: GenServer.call(__MODULE__, {:set_many, values})
 
+  @doc "Atomically save settings and their outbound proxy selections."
+  @spec set_with_proxy_bindings([{String.t(), term()}], map()) :: :ok | {:error, term()}
+  def set_with_proxy_bindings(settings, bindings) when is_list(settings) and is_map(bindings) do
+    GenServer.call(__MODULE__, {:set_with_proxy_bindings, settings, bindings})
+  end
+
   @type expectation :: {String.t(), term()}
 
   @doc "Get several setting values from one serialized snapshot."
@@ -583,6 +590,24 @@ defmodule Backplane.Settings do
     end
   end
 
+  def handle_call({:set_with_proxy_bindings, settings, bindings}, _from, state) do
+    result =
+      Repo.transact(fn ->
+        with :ok <- OutboundProxies.set_bindings(bindings) do
+          write_settings(settings)
+        end
+      end)
+
+    case result do
+      {:ok, :saved} ->
+        publish_settings(settings)
+        {:reply, :ok, state}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
+  end
+
   def handle_call({:set_if, key, value, expectations}, _from, state) do
     case get(key) do
       current when current === value ->
@@ -610,13 +635,29 @@ defmodule Backplane.Settings do
   defp persist_single_setting(key, value, state) do
     case write_setting(key, value) do
       {:ok, _} ->
-        :ets.insert(@table, {key, value})
-        Phoenix.PubSub.broadcast(@pubsub, @topic, {:setting_changed, key, value})
+        publish_settings([{key, value}])
         {:reply, :ok, state}
 
       {:error, changeset} ->
         {:reply, {:error, changeset}, state}
     end
+  end
+
+  defp publish_settings(settings) do
+    :ets.insert(@table, settings)
+
+    Enum.each(settings, fn {key, value} ->
+      Phoenix.PubSub.broadcast(@pubsub, @topic, {:setting_changed, key, value})
+    end)
+  end
+
+  defp write_settings(settings) do
+    Enum.reduce_while(settings, {:ok, :saved}, fn {key, value}, acc ->
+      case write_setting(key, value) do
+        {:ok, _setting} -> {:cont, acc}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
   end
 
   defp write_setting(key, value) do

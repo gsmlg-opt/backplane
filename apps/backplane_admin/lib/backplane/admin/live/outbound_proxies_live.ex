@@ -71,7 +71,7 @@ defmodule Backplane.Admin.OutboundProxiesLive do
            :error,
            dgettext(
              "errors",
-             "This proxy is in use. Remove it from its upstreams before deleting it."
+             "This proxy is in use. Clear its assignments before deleting it."
            )
          )}
     end
@@ -96,7 +96,7 @@ defmodule Backplane.Admin.OutboundProxiesLive do
         <div>
           <h1 class="text-3xl font-bold">{dgettext("admin", "Outbound Proxies")}</h1>
           <p class="mt-1 text-sm text-on-surface-variant">
-            {dgettext("admin", "Manage HTTP forward proxies for LLM, MCP, Skills, and Plugins upstreams.")}
+            {dgettext("admin", "Manage HTTP forward proxies for outbound connections.")}
           </p>
         </div>
         <.dm_btn patch={~p"/system/proxies/new"} variant="primary">{dgettext("common", "Add")}</.dm_btn>

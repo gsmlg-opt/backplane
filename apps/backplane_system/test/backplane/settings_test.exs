@@ -7,6 +7,7 @@ defmodule Backplane.SettingsTest do
 
   import Ecto.Query
 
+  alias Backplane.OutboundProxies
   alias Backplane.Repo
   alias Backplane.Settings
   alias Backplane.Settings.Setting
@@ -53,6 +54,35 @@ defmodule Backplane.SettingsTest do
   end
 
   describe "serialized settings operations" do
+    test "settings and proxy selections commit together before publishing changes" do
+      key = unique_key("settings-with-proxy")
+      binding_key = unique_key("proxy-binding")
+      on_exit(fn -> delete_cached([key]) end)
+
+      {:ok, proxy} =
+        OutboundProxies.save(%OutboundProxies{}, %{
+          name: "settings-proxy",
+          url: "http://example.test"
+        })
+
+      bindings = %{binding_key => proxy.id}
+      assert :ok = Settings.subscribe()
+
+      assert {:error, %Ecto.Changeset{}} =
+               Settings.set_with_proxy_bindings([{key, "first"}, {"", "invalid"}], bindings)
+
+      assert OutboundProxies.binding_id(binding_key) == nil
+      assert Settings.get(key) == nil
+      assert Repo.get(Setting, key) == nil
+      refute_receive {:setting_changed, ^key, _}
+
+      assert :ok = Settings.set_with_proxy_bindings([{key, "second"}], bindings)
+      assert OutboundProxies.binding_id(binding_key) == proxy.id
+      assert Settings.get(key) == "second"
+      assert Repo.get!(Setting, key).value == %{"v" => "second"}
+      assert_receive {:setting_changed, ^key, "second"}
+    end
+
     test "fetch_many/1 returns the requested values after the initial load succeeds" do
       assert {:ok, values} =
                Settings.fetch_many([

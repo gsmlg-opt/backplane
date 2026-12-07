@@ -7,14 +7,68 @@ defmodule Backplane.OutboundProxies do
 
   alias Backplane.HTTPClient.Proxy
   alias Backplane.Repo
+  alias Ecto.Multi
 
   @primary_key {:id, :binary_id, autogenerate: true}
-  @tables ~w(llm_providers mcp_upstreams skill_sources plugin_sources)
+  @tables ~w(llm_providers mcp_upstreams skill_sources plugin_sources monitor_api_accounts monitor_plans credentials embedding_providers auth_providers outbound_proxy_bindings)
 
   schema "outbound_proxies" do
     field :name, :string
     field :url, :string, redact: true
     timestamps(type: :utc_datetime_usec)
+  end
+
+  defmodule Binding do
+    @moduledoc false
+    use Ecto.Schema
+
+    @primary_key {:key, :string, autogenerate: false}
+    schema "outbound_proxy_bindings" do
+      field :outbound_proxy_id, :binary_id
+    end
+  end
+
+  def binding_id(key) do
+    Repo.one(from b in Binding, where: b.key == ^key, select: b.outbound_proxy_id)
+  end
+
+  def resolve_binding(key) do
+    from(b in Binding,
+      join: proxy in __MODULE__,
+      on: b.outbound_proxy_id == proxy.id,
+      where: b.key == ^key,
+      select: proxy.url
+    )
+    |> Repo.one()
+    |> resolve_url()
+  end
+
+  def set_bindings(bindings) do
+    bindings
+    |> Enum.sort()
+    |> Enum.reduce(Multi.new(), &put_binding/2)
+    |> Repo.transact()
+    |> case do
+      {:ok, _} -> :ok
+      {:error, _key, _changeset, _changes} -> {:error, :outbound_proxy_unavailable}
+    end
+  end
+
+  defp put_binding({key, id}, multi) when id in [nil, ""] do
+    Multi.delete_all(multi, key, from(b in Binding, where: b.key == ^key))
+  end
+
+  defp put_binding({key, id}, multi) do
+    changeset =
+      %Binding{key: key}
+      |> cast(%{outbound_proxy_id: id}, [:outbound_proxy_id])
+      |> validate_required([:outbound_proxy_id])
+      |> foreign_key_constraint(:outbound_proxy_id)
+
+    Multi.insert(multi, key, changeset,
+      on_conflict: {:replace, [:outbound_proxy_id]},
+      conflict_target: :key
+    )
   end
 
   def list, do: Repo.all(from proxy in __MODULE__, order_by: proxy.name)
@@ -51,6 +105,8 @@ defmodule Backplane.OutboundProxies do
     |> Repo.delete(stale_error_field: :id)
   end
 
+  def url(%{outbound_proxy_id: ""}), do: {:ok, nil}
+
   def url(%{outbound_proxy_id: id}) when is_binary(id) do
     case get(id) do
       %__MODULE__{url: url} -> {:ok, url}
@@ -58,6 +114,7 @@ defmodule Backplane.OutboundProxies do
     end
   end
 
+  def url(%{outbound_proxy_id: id}) when not is_nil(id), do: {:error, :outbound_proxy_unavailable}
   def url(_upstream), do: {:ok, nil}
 
   def resolve(upstream) do
