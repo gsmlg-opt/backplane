@@ -326,9 +326,13 @@
   gap: 0.25rem 0.5rem;
 }
 
-.data-grid-pagination > .pagination-info,
-.data-grid-pagination > .pagination-info > .pagination-info-text {
+.data-grid-pagination > .data-grid-pagination-summary {
   display: contents;
+}
+
+/* DuskMoon sets the range wrapper's display inline on the element. */
+.data-grid-pagination-summary > [data-grid-page-range] {
+  display: contents !important;
 }
 
 .admin-pagination-refresh-slot,
