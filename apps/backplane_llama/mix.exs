@@ -31,7 +31,7 @@ defmodule BackplaneLlama.MixProject do
 
   defp deps do
     [
-      {:http_test, "~> 1.0.0-rc.15", only: :test},
+      {:http_test, "~> 1.0", only: :test},
       {:backplane_system, in_umbrella: true},
       {:backplane_auth, in_umbrella: true},
       {:backplane_telemetry, in_umbrella: true},
@@ -43,7 +43,7 @@ defmodule BackplaneLlama.MixProject do
       {:ecto_sql, "~> 3.12"},
       {:postgrex, "~> 0.19"},
       {:styx, "~> 0.2"},
-      {:http_fetch, "~> 1.0.0-rc.15"},
+      {:http_fetch, "~> 1.0"},
       {:formata, "~> 0.4"},
       {:http_web_socket, "~> 1.0.0-rc.21"},
       {:telemetry_poller, "~> 1.1"},

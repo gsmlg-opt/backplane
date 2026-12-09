@@ -49,7 +49,7 @@ defmodule BackplaneOauth.MixProject do
   defp deps do
     [
       {:ecto_sql, ">= 3.5.2"},
-      {:http_fetch, "~> 1.0.0-rc.15"},
+      {:http_fetch, "~> 1.0"},
       {:formata, "~> 0.4"},
       {:joken, "~> 2.0"},
       {:jose, "~> 1.11"},
@@ -60,7 +60,7 @@ defmodule BackplaneOauth.MixProject do
       {:postgrex, ">= 0.0.0"},
       {:secure_random, "~> 0.5"},
       {:shards, "~> 1.0"},
-      {:http_test, "~> 1.0.0-rc.15", only: :test},
+      {:http_test, "~> 1.0", only: :test},
       {:ex_doc, ">= 0.0.0", only: [:dev, :test], runtime: false}
     ]
   end

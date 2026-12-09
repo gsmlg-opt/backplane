@@ -30,14 +30,14 @@ defmodule Backplane.HostAgent.MixProject do
 
   defp deps do
     [
-      {:http_test, "~> 1.0.0-rc.15", only: :test},
+      {:http_test, "~> 1.0", only: :test},
       {:backplane_plugin_protocol, in_umbrella: true},
       {:backplane_skill_protocol, in_umbrella: true},
       {:backplane_cdp, in_umbrella: true},
       {:backplane_mcp_protocol, in_umbrella: true},
       # TODO(upstream): gsmlg-dev/phoenix_socket_client#113
       {:phoenix_socket_client, "~> 0.9.0"},
-      {:http_fetch, "~> 1.0.0-rc.15"},
+      {:http_fetch, "~> 1.0"},
       {:formata, "~> 0.4"},
       {:backplane_diagnostics_client, in_umbrella: true},
       {:plug, "~> 1.16"},

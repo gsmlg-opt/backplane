@@ -31,7 +31,7 @@ defmodule BackplaneAdmin.MixProject do
 
   defp deps do
     [
-      {:http_test, "~> 1.0.0-rc.15", only: :test},
+      {:http_test, "~> 1.0", only: :test},
       {:backplane, in_umbrella: true},
       {:backplane_auth, in_umbrella: true},
       {:backplane_system, in_umbrella: true},
@@ -50,7 +50,7 @@ defmodule BackplaneAdmin.MixProject do
       {:phoenix_ecto, "~> 4.6"},
       {:phoenix_live_view, "~> 1.0"},
       {:phoenix_live_dashboard, "~> 0.8"},
-      {:duskmoon_phoenix, "2.5.2"},
+      {:duskmoon_phoenix, "~> 2.5"},
       {:phoenix_session_process, "~> 1.0"},
       {:gettext, "~> 1.0"},
       {:gaoxy_http, "~> 0.15"},

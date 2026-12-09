@@ -30,7 +30,7 @@ defmodule BackplaneMcp.MixProject do
 
   defp deps do
     [
-      {:http_test, "~> 1.0.0-rc.15", only: :test},
+      {:http_test, "~> 1.0", only: :test},
       {:backplane_system, in_umbrella: true},
       {:backplane_telemetry, in_umbrella: true},
       {:backplane_diagnostics_client, in_umbrella: true},
@@ -47,7 +47,7 @@ defmodule BackplaneMcp.MixProject do
       {:gaoxy_http, "~> 0.15"},
       {:ecto_sql, "~> 3.12"},
       {:postgrex, "~> 0.19"},
-      {:http_fetch, "~> 1.0.0-rc.15"},
+      {:http_fetch, "~> 1.0"},
       {:lazy_html, ">= 0.1.0"},
       {:formata, "~> 0.4"},
       {:decimal, "~> 3.0"},
