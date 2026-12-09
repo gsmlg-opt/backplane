@@ -338,8 +338,6 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
       </header>
       <.dm_alert :if={@notice} variant="success" role="status" compact>{@notice}</.dm_alert>
       <div class="flex flex-wrap gap-2">
-        <.dm_btn id="refresh-host-skills" type="button" size="sm" variant="outline" disabled={not @online or not @controls_supported or @locked}
-          phx-target={@myself} phx-click="refresh">{dgettext("common", "Refresh")}</.dm_btn>
         <.dm_btn id="sync-host-skills" type="button" size="sm" variant="outline" disabled={not @online or not @controls_supported or @locked}
           phx-target={@myself} phx-click="sync">{dgettext("admin", "Sync from cloud")}</.dm_btn>
       </div>
@@ -404,7 +402,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
           <% end %>
         </p>
       </div>
-      <.pagination id="host-skill-inventory-pages" selected_count={@count} page={@page} page_size={@page_size} total={@total} target={@myself} />
+      <.pagination id="host-skill-inventory-pages" refresh_event="refresh" refresh_disabled={not @online or not @controls_supported or @locked} selected_count={@count} page={@page} page_size={@page_size} total={@total} target={@myself} />
       <.dm_modal :if={@confirmation} id="host-skill-delete-modal" phx-hook="OpenAIServiceModal"
         phx-remove={JS.dispatch("click", to: "#host-skill-delete-modal .dialog-close") |> JS.pop_focus()} close_label={dgettext("common", "Close")}>
         <:title>{dgettext("admin", "Delete installed skills")}</:title>

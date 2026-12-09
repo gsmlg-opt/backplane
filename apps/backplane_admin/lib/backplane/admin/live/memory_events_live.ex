@@ -13,9 +13,14 @@ defmodule Backplane.Admin.MemoryEventsLive do
   @impl true
   def handle_params(_params, _uri, socket) do
     if connected?(socket),
-      do: {:noreply, assign(socket, events: AdminQueries.recent_events(100))},
+      do: {:noreply, load_events(socket)},
       else: {:noreply, socket}
   end
+
+  @impl true
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load_events(socket)}
+
+  defp load_events(socket), do: assign(socket, events: AdminQueries.recent_events(100))
 
   @impl true
   def render(assigns) do

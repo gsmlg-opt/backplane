@@ -62,6 +62,8 @@ defmodule Backplane.Admin.SkillUploadLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load_skills(socket)}
+
   def handle_event("validate", _params, socket) do
     {:noreply, socket}
   end

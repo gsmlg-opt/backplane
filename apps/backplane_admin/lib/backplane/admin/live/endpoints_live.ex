@@ -49,6 +49,9 @@ defmodule Backplane.Admin.EndpointsLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, load(socket)}
+
   def handle_event("add", _params, socket),
     do: {:noreply, push_patch(socket, to: ~p"/system/endpoints/new")}
 

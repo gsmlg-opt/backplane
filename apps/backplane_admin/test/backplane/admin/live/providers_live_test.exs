@@ -45,6 +45,18 @@ defmodule Backplane.Admin.ProvidersLiveTest do
   end
 
   describe "provider connections" do
+    test "grid refresh reads changes made since the list opened", %{conn: conn} do
+      {provider, _, _} = create_provider_with_apis("existing-connection")
+      {:ok, view, _html} = live(conn, "/llama/providers")
+      assert has_element?(view, "#llm-providers-table tbody", "existing-connection")
+
+      # Update storage directly so the usual provider broadcast cannot refresh this view.
+      provider |> Ecto.Changeset.change(name: "renamed-connection") |> Repo.update!()
+      refute has_element?(view, "#llm-providers-table tbody", "renamed-connection")
+      render_hook(view, "refresh_grid", %{"id" => "llm-providers-table-grid"})
+      assert has_element?(view, "#llm-providers-table tbody", "renamed-connection")
+    end
+
     test "Platform creates only a connection and defers API configuration to LLM", %{conn: conn} do
       {:ok, view, _} = live(conn, "/llama/providers/new?preset=openai")
       assert has_element?(view, "button[phx-value-preset='openai']", "OpenAI Platform")

@@ -9,6 +9,8 @@ defmodule Backplane.Admin.Components.DataGrid do
   def pagination_attrs(selected_count \\ 0) do
     %{
       "data-page-sizes" => JSON.encode!(Pagination.page_sizes()),
+      "data-refresh-label" => dgettext("common", "Refresh"),
+      "data-refresh-error" => dgettext("errors", "Refresh unavailable"),
       "data-selected-label" => dgettext("admin", "%{count} selected", count: selected_count)
     }
   end

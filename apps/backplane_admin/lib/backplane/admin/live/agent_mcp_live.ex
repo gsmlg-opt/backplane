@@ -91,6 +91,11 @@ defmodule Backplane.Admin.AgentMcpLive do
   # ── Events ──────────────────────────────────────────────────────────────────
 
   @impl true
+  def handle_event("refresh_grid", _params, %{assigns: %{live_action: :proxied}} = socket),
+    do: {:noreply, load_proxied(socket)}
+
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load_all(socket)}
+
   def handle_event("cancel", _params, socket) do
     {:noreply, push_patch(socket, to: ~p"/mcp/agent")}
   end

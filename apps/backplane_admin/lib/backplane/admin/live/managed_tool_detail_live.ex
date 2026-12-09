@@ -66,30 +66,20 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
          |> push_navigate(to: ~p"/mcp/managed")}
 
       service ->
-        case find_tool(service.module.tools(), full_name) do
-          nil ->
-            {:noreply,
-             socket
-             |> put_flash(:error, dgettext("errors", "Unknown tool: %{name}", name: full_name))
-             |> push_navigate(to: ~p"/mcp/managed")}
+        socket =
+          assign(socket,
+            current_path: "/mcp/managed/#{prefix}/tool/#{short_name}",
+            test_arguments: sample_arguments(full_name)
+          )
 
-          tool ->
-            schema_text = format_value(Map.get(tool, :input_schema, %{}))
-
-            {:noreply,
-             assign(socket,
-               loading: false,
-               service: service,
-               tool: tool,
-               schema_text: schema_text,
-               test_arguments: sample_arguments(full_name),
-               current_path: "/mcp/managed/#{prefix}/tool/#{short_name}"
-             )}
-        end
+        {:noreply, load_tool(socket, service, full_name)}
     end
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, load_tool(socket, socket.assigns.service, socket.assigns.tool.name)}
+
   def handle_event("run_test", %{"test" => %{"arguments" => arguments}}, socket) do
     tool = socket.assigns.tool
 
@@ -119,6 +109,23 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
   end
 
   # ── Private ────────────────────────────────────────────────────────────────
+
+  defp load_tool(socket, service, full_name) do
+    case find_tool(service.module.tools(), full_name) do
+      nil ->
+        socket
+        |> put_flash(:error, dgettext("errors", "Unknown tool: %{name}", name: full_name))
+        |> push_navigate(to: ~p"/mcp/managed")
+
+      tool ->
+        assign(socket,
+          loading: false,
+          service: service,
+          tool: tool,
+          schema_text: format_value(Map.get(tool, :input_schema, %{}))
+        )
+    end
+  end
 
   defp find_service(prefix), do: Enum.find(@services, &(&1.prefix == prefix))
 

@@ -16,11 +16,13 @@ defmodule Backplane.Admin.MemorySessionsLive do
   @impl true
   def handle_params(_params, _uri, socket) do
     if connected?(socket),
-      do: {:noreply, assign(socket, sessions: AdminQueries.recent_sessions(100))},
+      do: {:noreply, load_sessions(socket)},
       else: {:noreply, socket}
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load_sessions(socket)}
+
   def handle_event("retry-distillation", %{"subject_id" => subject_id}, socket) do
     socket =
       case Distillations.retry(subject_id) do
@@ -31,13 +33,15 @@ defmodule Backplane.Admin.MemorySessionsLive do
           put_flash(socket, :error, dgettext("errors", "Session cannot be retried"))
       end
 
-    {:noreply, assign(socket, sessions: AdminQueries.recent_sessions(100))}
+    {:noreply, load_sessions(socket)}
   end
 
   defp retryable?(%{distillation: %{status: status}}), do: status in @retryable
   defp retryable?(_), do: false
 
   defp truncate_error(error), do: String.slice(error, 0, @error_limit)
+
+  defp load_sessions(socket), do: assign(socket, sessions: AdminQueries.recent_sessions(100))
 
   @impl true
   def render(assigns) do

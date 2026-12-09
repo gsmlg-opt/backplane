@@ -39,6 +39,9 @@ defmodule Backplane.Admin.ClientsLive do
   def handle_info(_, socket), do: {:noreply, socket}
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, load_clients(socket)}
+
   def handle_event("open-auth-bypass", _, socket) do
     {:noreply,
      assign(socket,

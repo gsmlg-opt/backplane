@@ -120,6 +120,24 @@ defmodule Backplane.Admin.PluginCraftConfigLive do
      assign(socket, mode: if(mode == "compose", do: :compose, else: :upload), error: nil)}
   end
 
+  def handle_event("skill-page", %{"refresh" => "true"}, socket) do
+    skills = skill_choices(socket.assigns.draft)
+    current_pins = Map.new(skills, &{&1.id, &1.pins})
+    fields = socket.assigns.compose_form.params
+    selected = Enum.filter(fields["skill_ids"], &Map.has_key?(current_pins, &1))
+
+    # Keep the revisions chosen before refreshing the available skills.
+    pins = Map.merge(current_pins, Map.take(socket.assigns.skill_pins, selected))
+
+    {:noreply,
+     assign(socket,
+       skills: skills,
+       skill_pins: pins,
+       compose_form: to_form(Map.put(fields, "skill_ids", selected), as: :compose),
+       paging: skill_page(skills, fields["skill_query"], socket.assigns.paging)
+     )}
+  end
+
   def handle_event("skill-page", params, socket) do
     request = PluginTablePage.request(socket.assigns.paging, params)
 

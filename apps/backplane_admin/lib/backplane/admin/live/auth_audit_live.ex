@@ -24,6 +24,9 @@ defmodule Backplane.Admin.AuthAuditLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, assign(socket, events: Auth.Audit.list_events(socket.assigns.filters))}
+
   def handle_event("filter", params, socket) do
     filters = params |> audit_filters() |> Map.reject(fn {_key, value} -> value == "" end)
     {:noreply, push_patch(socket, to: ~p"/auth/audit?#{filters}")}

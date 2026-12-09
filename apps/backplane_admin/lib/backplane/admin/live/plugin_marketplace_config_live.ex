@@ -20,11 +20,9 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
           into: %{},
           do: {plugin.id, r.id}
 
-    defaults = for {plugin, [latest | _]} <- choices, into: %{}, do: {plugin.id, latest.id}
-
     fields = %{
       "enabled_plugins" => Map.keys(selected),
-      "versions" => Map.merge(defaults, selected)
+      "versions" => Map.merge(default_versions(choices), selected)
     }
 
     {:noreply,
@@ -44,6 +42,32 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
   def handle_event("marketplace-search", %{"q" => q}, socket) when is_binary(q) do
     request = %{socket.assigns.paging | page: 1}
     {:noreply, socket |> assign(search: q) |> paginate(request)}
+  end
+
+  def handle_event("marketplace-page", %{"refresh" => "true"}, socket) do
+    choices = Marketplaces.choices()
+    fields = socket.assigns.form.params
+
+    retained =
+      for {plugin, releases} <- choices,
+          release <- releases,
+          release.id == fields["versions"][plugin.id],
+          into: %{},
+          do: {plugin.id, release.id}
+
+    fields = %{
+      "enabled_plugins" => Enum.filter(fields["enabled_plugins"], &Map.has_key?(retained, &1)),
+      "versions" => Map.merge(default_versions(choices), retained)
+    }
+
+    {:noreply,
+     socket
+     |> assign(
+       choices: choices,
+       source_names: Map.new(Plugins.list_sources(), &{&1.id, &1.name}),
+       form: to_form(fields, as: :marketplace)
+     )
+     |> paginate(socket.assigns.paging)}
   end
 
   def handle_event("marketplace-page", params, socket) do
@@ -79,6 +103,10 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
     else
       _ -> {:noreply, assign(socket, error: selection_error())}
     end
+  end
+
+  defp default_versions(choices) do
+    for {plugin, [latest | _]} <- choices, into: %{}, do: {plugin.id, latest.id}
   end
 
   defp paginate(socket, request) do

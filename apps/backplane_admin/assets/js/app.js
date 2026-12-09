@@ -39,8 +39,11 @@ const AdminDataGrid = {
     try {
       const {mountAdminDataGrid} = await import("./hooks/admin_data_grid.js")
       if (this.gridRemoved || !this.el.isConnected) return
-      this.adminGrid = mountAdminDataGrid(this.el, filters =>
-        this.pushEventTo(this.el, this.el.dataset.filterEvent, filters))
+      this.adminGrid = mountAdminDataGrid(
+        this.el,
+        filters => this.pushEventTo(this.el, this.el.dataset.filterEvent, filters),
+        () => this.pushEvent("refresh_grid", {id: this.el.id})
+      )
       adminDataGrids.add(this.adminGrid)
     } catch (error) {
       console.error("Could not enhance the admin data grid", error)

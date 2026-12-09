@@ -58,6 +58,19 @@ defmodule Backplane.Admin.ProviderShowLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket) do
+    case Provider.get(socket.assigns.provider.id) do
+      nil ->
+        {:noreply,
+         socket
+         |> put_flash(:error, dgettext("errors", "Provider not found"))
+         |> push_navigate(to: ~p"/llama/providers")}
+
+      provider ->
+        {:noreply, assign_models(socket, normalize_provider(provider))}
+    end
+  end
+
   def handle_event("validate_provider", %{"provider" => params}, socket) do
     {:noreply,
      assign(socket,
@@ -291,12 +304,16 @@ defmodule Backplane.Admin.ProviderShowLive do
   defp assign_provider(socket, provider) do
     provider = normalize_provider(provider)
 
-    assign(socket,
-      provider: provider,
-      model_groups: antigravity_model_groups(provider),
+    socket
+    |> assign_models(provider)
+    |> assign(
       provider_form: to_form(provider_params(provider), as: :provider),
       provider_errors: %{}
     )
+  end
+
+  defp assign_models(socket, provider) do
+    assign(socket, provider: provider, model_groups: antigravity_model_groups(provider))
   end
 
   defp normalize_provider(%Provider{} = provider) do

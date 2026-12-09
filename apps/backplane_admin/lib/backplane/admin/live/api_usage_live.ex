@@ -46,6 +46,9 @@ defmodule Backplane.Admin.ApiUsageLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, load_accounts(socket)}
+
   def handle_event("validate", %{"account" => params}, socket) do
     changeset = ApiAccounts.change_account(form_account(socket), account_params(params))
     {:noreply, assign(socket, form: account_form(%{changeset | action: :validate}))}

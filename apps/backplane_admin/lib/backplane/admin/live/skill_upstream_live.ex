@@ -105,6 +105,8 @@ defmodule Backplane.Admin.SkillUpstreamLive do
   # ── Events ──────────────────────────────────────────────────────────────────
 
   @impl true
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load_sources(socket)}
+
   def handle_event("save-source", %{"skill_source" => params}, socket) do
     input = Map.get(params, "sync_tags_input", socket.assigns.tag_input)
     socket = assign(socket, :tag_input, input)

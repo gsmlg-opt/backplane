@@ -41,6 +41,8 @@ defmodule Backplane.Admin.SkillMetadataLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load_metadata(socket)}
+
   def handle_event("edit-tag", %{"tag" => tag}, socket) do
     {:noreply, assign(socket, editing_tag: tag, new_tag_name: tag)}
   end

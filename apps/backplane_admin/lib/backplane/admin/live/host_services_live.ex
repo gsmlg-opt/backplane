@@ -44,6 +44,9 @@ defmodule Backplane.Admin.HostServicesLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, reload(socket)}
+
   def handle_event("add_service", _params, socket) do
     {:noreply,
      assign(socket, editing: nil, form: to_form(%{"name" => ""}, as: :service), errors: %{})}

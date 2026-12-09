@@ -8,9 +8,11 @@ const numberFormat = new Intl.NumberFormat("en")
 export const ClientUsageGrid = createDuskmoonDataGrid({
   mountRoot(mount) {
     const root = createRoot(mount)
-    const pagination = gridPaginationProps(mount.parentElement)
     return {
-      render: grid => root.render(cloneElement(grid, pagination)),
+      render(grid) {
+        const pagination = gridPaginationProps(mount.parentElement, grid.props.onRetry)
+        root.render(cloneElement(grid, pagination))
+      },
       unmount: () => root.unmount()
     }
   },

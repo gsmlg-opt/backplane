@@ -36,7 +36,9 @@ defmodule Backplane.Admin.LogsLlmLive do
     load_detail(socket, id)
   end
 
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, uri, socket) do
+    socket = assign(socket, :pagination_refresh, JS.patch(uri, replace: true))
+
     case parse_llm_filters(params) do
       %{} = filters ->
         load_index(socket, params, filters)
@@ -160,7 +162,7 @@ defmodule Backplane.Admin.LogsLlmLive do
         </.admin_data_grid>
       </div>
 
-      <.pagination :if={!@error} id="llm-logs-pagination" page={@page} page_size={@page_size} total={@total} event="log-page" />
+      <.pagination refresh_event={@pagination_refresh} :if={!@error} id="llm-logs-pagination" page={@page} page_size={@page_size} total={@total} event="log-page" />
     </div>
     """
   end

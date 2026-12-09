@@ -66,6 +66,8 @@ defmodule Backplane.Admin.MonitorPlansLive do
   def handle_info(_, socket), do: {:noreply, socket}
 
   @impl true
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load_plans(socket)}
+
   def handle_event("toggle_active", %{"id" => id}, socket) do
     case Monitor.get_plan(id) do
       nil ->

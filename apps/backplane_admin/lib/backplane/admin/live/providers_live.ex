@@ -31,6 +31,8 @@ defmodule Backplane.Admin.ProvidersLive do
   def handle_info(_, socket), do: {:noreply, socket}
 
   @impl true
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load_providers(socket)}
+
   def handle_event("delete", %{"id" => id}, socket) do
     case Provider.get(id) do
       nil ->

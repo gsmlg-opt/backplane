@@ -121,6 +121,8 @@ defmodule Backplane.Admin.OpenAIProxyLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load(socket)}
+
   def handle_event("add", _params, socket) do
     {:noreply, socket |> reset_form() |> assign(modal_open: true) |> load()}
   end

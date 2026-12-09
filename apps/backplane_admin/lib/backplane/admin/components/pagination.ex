@@ -17,6 +17,8 @@ defmodule Backplane.Admin.Components.Pagination do
   attr(:outside_page_count, :integer, default: nil)
   attr(:target, :any, default: nil)
   attr(:event, :string, default: "page")
+  attr(:refresh_event, :any, default: nil)
+  attr(:refresh_disabled, :boolean, default: false)
 
   def pagination(assigns) do
     first = if assigns.total > 0, do: (assigns.page - 1) * assigns.page_size + 1, else: 0
@@ -25,36 +27,58 @@ defmodule Backplane.Admin.Components.Pagination do
 
     ~H"""
     <div class="w-full min-w-0" data-admin-pagination-slot>
-      <.dm_pagination
-        id={@id}
-        page_num={@page}
-        page_size={@page_size}
-        total={@total}
-        show_size_changer
-        page_size_options={@page_sizes}
-        show_page_jumper
-        phx-target={@target}
-        update_event={if @target, do: JS.push(@event, target: @target), else: @event}
-        page_size_event={@event}
-        page_size_label={dgettext("common", "Page size")}
-        jump_to_page_label={dgettext("common", "Jump to page")}
-        pagination_label={dgettext("common", "Pagination")}
-        prev_page_label={dgettext("common", "Previous page")}
-        next_page_label={dgettext("common", "Next page")}
-        page_button_label={dgettext("common", "Page %{page}", page: "{page}")}
-        el_size="sm"
-        class="admin-pagination"
-      >
-        <output id={@id <> "-selected"} class="admin-pagination-selected">
-          {dgettext("admin", "%{count} selected", count: @selected_count)}
-          <span :if={!is_nil(@outside_page_count)} class="block text-xs">
-            {dgettext("admin", "%{count} outside this page", count: @outside_page_count)}
-          </span>
-        </output>
-        <output id={@id <> "-range"} class="admin-pagination-range">
-          {"#{@first}–#{@last}/#{@total}"}
-        </output>
-      </.dm_pagination>
+      <div id={@id <> "-bar"} class="admin-pagination">
+        <div class="admin-pagination-summary">
+          <output id={@id <> "-range"} class="admin-pagination-range">
+            {"#{@first}–#{@last}/#{@total}"}
+          </output>
+          <span aria-hidden="true">·</span>
+          <output id={@id <> "-selected"} class="admin-pagination-selected">
+            {dgettext("admin", "%{count} selected", count: @selected_count)}
+            <span :if={!is_nil(@outside_page_count)} class="block text-xs">
+              {dgettext("admin", "%{count} outside this page", count: @outside_page_count)}
+            </span>
+          </output>
+        </div>
+        <.dm_tooltip :let={attrs} id={@id <> "-refresh-tip"} content={dgettext("common", "Refresh")} position="top">
+          <.dm_btn
+            {attrs}
+            id={@id <> "-refresh"}
+            class="admin-pagination-refresh"
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label={dgettext("common", "Refresh")}
+            phx-click={@refresh_event || @event}
+            phx-target={@target}
+            phx-value-current={@page}
+            phx-value-refresh="true"
+            disabled={@refresh_disabled}
+          >
+            <.dm_mdi name="refresh" class="size-4" aria-hidden="true" />
+          </.dm_btn>
+        </.dm_tooltip>
+        <.dm_pagination
+          id={@id}
+          page_num={@page}
+          page_size={@page_size}
+          total={@total}
+          show_size_changer
+          page_size_options={@page_sizes}
+          show_page_jumper
+          phx-target={@target}
+          update_event={if @target, do: JS.push(@event, target: @target), else: @event}
+          page_size_event={@event}
+          page_size_label={dgettext("common", "Page size")}
+          jump_to_page_label={dgettext("common", "Jump to page")}
+          pagination_label={dgettext("common", "Pagination")}
+          prev_page_label={dgettext("common", "Previous page")}
+          next_page_label={dgettext("common", "Next page")}
+          page_button_label={dgettext("common", "Page %{page}", page: "{page}")}
+          el_size="sm"
+          class="admin-pagination-controls"
+        />
+      </div>
     </div>
     """
   end

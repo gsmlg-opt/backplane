@@ -79,6 +79,8 @@ defmodule Backplane.Admin.UpstreamsLive do
   # ── Events ──────────────────────────────────────────────────────────────────
 
   @impl true
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load_upstreams(socket)}
+
   def handle_event("validate", %{"mcp_upstream" => params}, socket) do
     params = prepare_params(params)
 

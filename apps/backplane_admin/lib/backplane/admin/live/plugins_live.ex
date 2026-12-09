@@ -65,6 +65,8 @@ defmodule Backplane.Admin.PluginsLive do
   end
 
   @impl true
+  def handle_event("table-page", %{"refresh" => "true"}, socket), do: {:noreply, reload(socket)}
+
   def handle_event("table-page", params, socket) do
     request = PluginTablePage.request(socket.assigns.list_page, params)
     {:noreply, paginate(socket, request)}

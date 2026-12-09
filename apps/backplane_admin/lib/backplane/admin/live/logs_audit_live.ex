@@ -20,7 +20,9 @@ defmodule Backplane.Admin.LogsAuditLive do
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, uri, socket) do
+    socket = assign(socket, :pagination_refresh, JS.patch(uri, replace: true))
+
     case parse_time_range(params) do
       {:ok, time} ->
         load_index(socket, params, time)
@@ -73,7 +75,7 @@ defmodule Backplane.Admin.LogsAuditLive do
           <span data-grid-value={grid_timestamp(row.inserted_at)}><.local_time id={"audit-log-time-#{row.id}"} datetime={row.inserted_at} format="short" /></span>
         </:col>
       </.admin_data_grid>
-      <.pagination id="audit-log-pagination" page={@page} page_size={@page_size} total={@total} event="audit-page" />
+      <.pagination refresh_event={@pagination_refresh} id="audit-log-pagination" page={@page} page_size={@page_size} total={@total} event="audit-page" />
     </div>
     """
   end

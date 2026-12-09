@@ -29,6 +29,9 @@ defmodule Backplane.Admin.EmbeddingLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, load_embedding_models(socket)}
+
   def handle_event("open_provider_modal", _params, socket) do
     {:noreply,
      assign(socket,

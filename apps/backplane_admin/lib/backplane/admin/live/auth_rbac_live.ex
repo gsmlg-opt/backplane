@@ -47,6 +47,9 @@ defmodule Backplane.Admin.AuthRbacLive do
   def terminate(_reason, _socket), do: :ok
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, assign_action_data(socket, socket.assigns.live_action)}
+
   def handle_event(
         "add-user",
         _params,

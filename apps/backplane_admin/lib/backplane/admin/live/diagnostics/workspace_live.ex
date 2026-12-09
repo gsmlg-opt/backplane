@@ -61,6 +61,15 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
     {:noreply, push_patch(socket, to: ~p"/system/diagnostics?#{filters}")}
   end
 
+  def handle_event(
+        "issues-page",
+        %{"refresh" => "true"},
+        %{assigns: %{live_action: :issues}} = socket
+      ) do
+    %{filters: filters, page: page, page_size: size} = socket.assigns
+    {:noreply, load_page(socket, :issues, with_issue_page(filters, page, size))}
+  end
+
   def handle_event("issues-page", params, %{assigns: %{live_action: :issues}} = socket) do
     %{filters: filters, page: page, page_size: size, total: total} = socket.assigns
     requested_size = Pagination.page_size(params["page_size"], size)

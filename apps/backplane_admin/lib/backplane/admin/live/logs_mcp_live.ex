@@ -28,7 +28,9 @@ defmodule Backplane.Admin.LogsMcpLive do
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, uri, socket) do
+    socket = assign(socket, :pagination_refresh, JS.patch(uri, replace: true))
+
     case socket.assigns.live_action do
       :show -> load_detail(socket, params)
       _ -> load_index(socket, params)
@@ -124,7 +126,7 @@ defmodule Backplane.Admin.LogsMcpLive do
               <.local_time id={"mcp-tool-time-#{row.id}"} datetime={row.inserted_at} format="short" />
             </:col>
           </.admin_data_grid>
-          <.pagination id="mcp-tool-calls-pagination" page={@page} page_size={@page_size} total={@total} event="tool-calls-page" />
+          <.pagination refresh_event={@pagination_refresh} id="mcp-tool-calls-pagination" page={@page} page_size={@page_size} total={@total} event="tool-calls-page" />
         </section>
       </div>
     </div>
@@ -171,7 +173,7 @@ defmodule Backplane.Admin.LogsMcpLive do
         </.admin_data_grid>
       </div>
 
-      <.pagination :if={!@error} id="mcp-logs-pagination" page={@page} page_size={@page_size} total={@total} event="log-page" />
+      <.pagination refresh_event={@pagination_refresh} :if={!@error} id="mcp-logs-pagination" page={@page} page_size={@page_size} total={@total} event="log-page" />
     </div>
     """
   end

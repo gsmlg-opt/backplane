@@ -41,6 +41,9 @@ defmodule Backplane.Admin.LLMLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, load(socket)}
+
   def handle_event("select_provider", %{"llm" => %{"provider_id" => id}}, socket) do
     case Enum.find(socket.assigns.available_providers, &(&1.id == id)) do
       nil -> {:noreply, socket}

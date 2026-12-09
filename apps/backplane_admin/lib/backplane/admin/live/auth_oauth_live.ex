@@ -59,6 +59,9 @@ defmodule Backplane.Admin.AuthOAuthLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, assign_action_data(socket, socket.assigns.live_action)}
+
   def handle_event(
         "validate-client",
         %{"client" => %{"mode" => mode} = params},

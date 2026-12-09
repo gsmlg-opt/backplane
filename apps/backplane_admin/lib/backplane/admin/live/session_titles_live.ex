@@ -17,6 +17,8 @@ defmodule Backplane.Admin.SessionTitlesLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load(socket)}
+
   def handle_event("open", _, socket) do
     socket = load(socket)
     current = socket.assigns.config || Config.new()

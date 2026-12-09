@@ -155,17 +155,9 @@ defmodule Backplane.Admin.SettingsLive do
   end
 
   defp load_data(socket, "credentials") do
-    alias Backplane.Settings.Credentials.Vault
-    Vault.reload()
-
-    credentials =
-      Credentials.list()
-      |> Enum.map(fn cred ->
-        Map.put(cred, :hint, Credentials.fetch_hint(cred.name))
-      end)
-
-    assign(socket,
-      credentials: credentials,
+    socket
+    |> load_credentials()
+    |> assign(
       credential_proxy_id: nil,
       cred_form_mode: nil,
       cred_editing_name: nil,
@@ -194,9 +186,22 @@ defmodule Backplane.Admin.SettingsLive do
 
   defp load_data(socket, _), do: socket
 
+  defp load_credentials(socket) do
+    Backplane.Settings.Credentials.Vault.reload()
+
+    credentials =
+      Enum.map(Credentials.list(), fn cred ->
+        Map.put(cred, :hint, Credentials.fetch_hint(cred.name))
+      end)
+
+    assign(socket, :credentials, credentials)
+  end
+
   # --- Settings Events ---
 
   @impl true
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load_credentials(socket)}
+
   def handle_event("switch_tab", %{"tab" => tab}, socket) do
     path =
       case tab do

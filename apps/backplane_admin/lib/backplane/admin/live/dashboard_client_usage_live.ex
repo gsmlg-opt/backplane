@@ -7,6 +7,13 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
   alias Backplane.Clients
   alias Backplane.LLM.LogQuery, as: LlmLogQuery
   alias Backplane.MCP.LogQuery, as: McpLogQuery
+  alias DuskmoonPhoenix.Component.DataDisplay.DataGrid, as: PhoenixGrid
+
+  @grid_ids %{
+    llm_rows: "client-llm-usage-table",
+    tool_rows: "client-mcp-tools-table",
+    rpc_rows: "client-mcp-rpc-table"
+  }
 
   @impl true
   def mount(_params, _session, socket) do
@@ -28,11 +35,52 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
   def handle_params(params, _uri, socket), do: {:noreply, load_usage(socket, params)}
 
   @impl true
+  def handle_event(
+        "client_usage_grid",
+        %{"type" => type, "id" => id, "instanceId" => instance, "requestId" => request} = token,
+        socket
+      )
+      when type in ["sync", "retry"] and is_binary(instance) and is_integer(request) and
+             request > 0 do
+    case Enum.find(@grid_ids, fn {_key, prefix} ->
+           id == "#{prefix}-#{socket.assigns.usage_snapshot}"
+         end) do
+      {key, _prefix} when type == "retry" -> {:noreply, refresh_grid(socket, key, token)}
+      {key, _prefix} -> {:noreply, push_rows(socket, key, token)}
+      nil -> {:noreply, socket}
+    end
+  end
+
   def handle_event("client_usage_grid", _params, socket), do: {:noreply, socket}
+
+  defp refresh_grid(socket, key, token) do
+    {_, time_range} = UsageTimeRange.parse(socket.assigns.range)
+    clients = sorted_clients()
+    usage = fetch_tab_usage(socket.assigns.live_action, time_range)
+
+    socket
+    |> assign(:clients, clients)
+    |> assign_tab_rows(socket.assigns.live_action, clients, usage)
+    |> push_rows(key, token)
+  rescue
+    _error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      PhoenixGrid.push_snapshot(socket, token, 0, %{
+        error: dgettext("errors", "Refresh unavailable"),
+        loading: false
+      })
+  end
+
+  defp push_rows(socket, key, token) do
+    PhoenixGrid.push_snapshot(socket, token, 0, %{
+      rows: Map.fetch!(socket.assigns, key),
+      error: nil
+    })
+  end
 
   defp load_usage(socket, params) do
     {range, time_range} = UsageTimeRange.parse(params["range"])
-    clients = safe_call(&Clients.list_clients/0, []) |> Enum.sort_by(&String.downcase(&1.name))
+    clients = safe_call(&sorted_clients/0, [])
+    usage = safe_call(fn -> fetch_tab_usage(socket.assigns.live_action, time_range) end, %{})
 
     socket
     |> assign(
@@ -41,12 +89,14 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
       clients: clients,
       usage_snapshot: System.unique_integer([:positive])
     )
-    |> assign_tab_rows(socket.assigns.live_action, clients, time_range)
+    |> assign_tab_rows(socket.assigns.live_action, clients, usage)
   end
 
-  defp assign_tab_rows(socket, :mcp, clients, time_range) do
-    usage = safe_call(fn -> McpLogQuery.aggregate_by_client(time_range) end, %{})
+  defp sorted_clients, do: Enum.sort_by(Clients.list_clients(), &String.downcase(&1.name))
+  defp fetch_tab_usage(:mcp, time_range), do: McpLogQuery.aggregate_by_client(time_range)
+  defp fetch_tab_usage(_action, time_range), do: LlmLogQuery.aggregate_by_client(time_range)
 
+  defp assign_tab_rows(socket, :mcp, clients, usage) do
     assign(socket,
       rpc_rows: client_rows(clients, usage, :rpc_methods),
       tool_rows: client_rows(clients, usage, :tools),
@@ -55,9 +105,7 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
     )
   end
 
-  defp assign_tab_rows(socket, _llm, clients, time_range) do
-    usage = safe_call(fn -> LlmLogQuery.aggregate_by_client(time_range) end, %{})
-
+  defp assign_tab_rows(socket, _llm, clients, usage) do
     assign(socket,
       llm_rows: client_rows(clients, usage, :models),
       idle_clients: clients_without_usage(clients, usage, &(&1.models == []))
@@ -131,7 +179,7 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
 
       <section :if={!@loading and @clients != [] and tab_action(@live_action) == :llm} id="client-llm-usage" class="space-y-3">
         <div :if={@llm_rows == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No LLM usage recorded in this range.")}</div>
-        <.usage_grid :if={@llm_rows != []} id="client-llm-usage-table" snapshot={@usage_snapshot} rows={@llm_rows} kind={:models} />
+        <.usage_grid :if={@llm_rows != []} id={grid_id(:llm_rows)} snapshot={@usage_snapshot} rows={@llm_rows} kind={:models} />
         <.idle_clients clients={@idle_clients} kind="LLM" />
       </section>
 
@@ -139,17 +187,19 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
         <div :if={@tool_rows == [] and @rpc_rows == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No MCP usage recorded in this range.")}</div>
         <div :if={@tool_rows != []} class="space-y-2">
           <h2 class="font-semibold">{dgettext("admin", "Tool Calls")}</h2>
-          <.usage_grid id="client-mcp-tools-table" snapshot={@usage_snapshot} rows={@tool_rows} kind={:tools} />
+          <.usage_grid id={grid_id(:tool_rows)} snapshot={@usage_snapshot} rows={@tool_rows} kind={:tools} />
         </div>
         <div :if={@rpc_rows != []} class="space-y-2">
           <h2 class="font-semibold">{dgettext("admin", "RPC Methods")}</h2>
-          <.usage_grid id="client-mcp-rpc-table" snapshot={@usage_snapshot} rows={@rpc_rows} kind={:rpc_methods} />
+          <.usage_grid id={grid_id(:rpc_rows)} snapshot={@usage_snapshot} rows={@rpc_rows} kind={:rpc_methods} />
         </div>
         <.idle_clients clients={@idle_clients} kind="MCP" />
       </section>
     </div>
     """
   end
+
+  defp grid_id(key), do: Map.fetch!(@grid_ids, key)
 
   attr(:id, :string, required: true)
   attr(:snapshot, :integer, required: true)

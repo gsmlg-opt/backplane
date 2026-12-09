@@ -108,7 +108,7 @@ function ServerSearchGrid({rows, pagination, serverRules, serverKeyword, serverS
   })
 }
 
-export function mountAdminDataGrid(element, updateFilters) {
+export function mountAdminDataGrid(element, updateFilters, refresh) {
   const source = element.querySelector("[data-grid-source]")
   const display = element.querySelector("[data-grid-display]")
   const root = createRoot(display)
@@ -234,7 +234,7 @@ export function mountAdminDataGrid(element, updateFilters) {
         }),
         search: {label: element.dataset.searchLabel},
         pagination: element.dataset.pagination === "true",
-        ...gridPaginationProps(element),
+        ...gridPaginationProps(element, refresh),
         selectable: false,
         "aria-label": table.getAttribute("aria-label") || undefined,
         "aria-labelledby": table.getAttribute("aria-labelledby") || undefined

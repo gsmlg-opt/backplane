@@ -699,6 +699,33 @@ defmodule Backplane.Admin.PluginsLiveTest do
            )
   end
 
+  test "refreshing marketplace options retains the search and unpublished selection", %{
+    conn: conn
+  } do
+    first = release()
+    {:ok, view, _} = live(conn, "/plugins/marketplace/new")
+    render_hook(view, "marketplace-search", %{"q" => "ui-plugin"})
+
+    render_change(view, "change-marketplace", %{
+      "marketplace" => %{"enabled_plugins" => [first.plugin_id], "versions" => %{}}
+    })
+
+    for name <- ["ui-plugin-new", "unrelated"] do
+      files = Map.update!(package(), "plugin.json", &String.replace(&1, "ui-plugin", name))
+      {:ok, _} = Plugins.import_files(files)
+    end
+
+    view |> element("#marketplace-pagination-refresh") |> render_click()
+    assert has_element?(view, "#marketplace-pagination-range", "1–2/2")
+    assert has_element?(view, "#marketplace-pagination-selected", "1 selected")
+    assert has_element?(view, "#marketplace-enable-#{first.plugin_id}[checked]")
+
+    assert has_element?(
+             view,
+             "#marketplace-release-#{first.plugin_id} option[value='#{first.id}'][selected]"
+           )
+  end
+
   test "marketplace choices, versions and validation survive paging until publication", %{
     conn: conn
   } do

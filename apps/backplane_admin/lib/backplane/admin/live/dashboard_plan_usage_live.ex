@@ -47,6 +47,9 @@ defmodule Backplane.Admin.DashboardPlanUsageLive do
   def handle_info(_, socket), do: {:noreply, socket}
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, load_usage_data(socket)}
+
   def handle_event("refresh", _, socket) do
     {:noreply, load_usage_data(socket, refresh?: true)}
   end

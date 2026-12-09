@@ -25,6 +25,9 @@ defmodule Backplane.Admin.CodexCatalogLive do
   def handle_params(_params, _uri, socket), do: {:noreply, load(socket)}
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, load(socket)}
+
   def handle_event("select_provider", %{"import" => %{"provider_id" => id}}, socket),
     do: {:noreply, assign(socket, import_provider_id: id)}
 

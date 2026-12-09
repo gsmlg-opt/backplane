@@ -100,6 +100,51 @@ defmodule Backplane.Admin.DashboardClientUsageLiveTest do
     assert has_element?(view, "#client-mcp-usage", "No MCP usage recorded in this range.")
   end
 
+  test "refresh reads the selected range and updates rows without replacing the grid", %{
+    conn: conn
+  } do
+    {client, _token} = insert_client(name: "refresh-client", token: "refresh-client-token")
+    yesterday = DateTime.add(DateTime.utc_now(), -1, :day)
+    insert_timed_usage(client, "original", yesterday)
+    {:ok, view, _} = live_with_sandbox(conn, "/dashboard/usage/clients?range=week")
+    %{"id" => id} = grid(view, "#client-llm-usage-table")
+
+    insert_timed_usage(client, "fresh", yesterday)
+    insert_timed_usage(client, "outside-range", DateTime.add(yesterday, -8, :day))
+
+    for {type, request} <- [{"retry", 2}, {"retry", 3}, {"sync", 4}] do
+      render_hook(view, "client_usage_grid", %{
+        "type" => type,
+        "id" => id,
+        "instanceId" => "browser",
+        "requestId" => request
+      })
+
+      assert_push_event(view, "data_grid.update", %{
+        id: ^id,
+        instanceId: "browser",
+        requestId: ^request,
+        props: props
+      })
+
+      assert Enum.map(props.rows, & &1.model) == ["fresh-model", "original-model"]
+      refute Map.has_key?(props, :query)
+      refute Map.has_key?(props, :view)
+      assert %{"id" => ^id} = grid(view, "#client-llm-usage-table")
+    end
+
+    render_patch(view, "/dashboard/usage/clients/mcp?range=week")
+
+    render_hook(view, "client_usage_grid", %{
+      "type" => "retry",
+      "id" => id,
+      "instanceId" => "browser",
+      "requestId" => 5
+    })
+
+    refute_push_event(view, "data_grid.update", %{id: ^id})
+  end
+
   test "defaults missing and invalid client ranges to today for LLM and MCP usage", %{
     conn: conn
   } do

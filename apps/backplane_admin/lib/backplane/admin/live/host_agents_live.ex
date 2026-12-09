@@ -216,20 +216,27 @@ defmodule Backplane.Admin.HostAgentsLive do
     end
   end
 
-  def handle_event("refresh_plugins", _params, %{assigns: %{entry: entry}} = socket) do
-    case AgentPlugins.list(entry) do
-      {:ok, statuses} ->
-        {:noreply,
-         assign(socket,
-           plugin_statuses: statuses,
-           plugin_result: dgettext("admin", "Plugin status refreshed"),
-           plugin_error: nil
-         )}
+  def handle_event("refresh_grid", _params, %{assigns: %{live_action: :index}} = socket),
+    do: {:noreply, assign(socket, agents: AgentManage.list_agents())}
 
-      {:error, reason} ->
-        {:noreply, assign(socket, plugin_result: nil, plugin_error: plugin_error(reason))}
+  def handle_event(
+        "refresh_grid",
+        _params,
+        %{assigns: %{active_tab: "auth", entry: entry}} = socket
+      ) do
+    case AgentManage.get_agent(entry.host.id) do
+      {:ok, current} -> {:noreply, assign(socket, entry: current)}
+      {:error, :not_found} -> {:noreply, load_show(socket, nil, "auth")}
     end
   end
+
+  def handle_event("refresh_grid", _params, %{assigns: %{active_tab: "plugin"}} = socket),
+    do: {:noreply, refresh_plugin_statuses(socket)}
+
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, socket}
+
+  def handle_event("refresh_plugins", _params, socket),
+    do: {:noreply, refresh_plugin_statuses(socket)}
 
   def handle_event(
         "open_plugin_install",
@@ -514,6 +521,20 @@ defmodule Backplane.Admin.HostAgentsLive do
       <.agent_modal :if={@agent_modal_open} error={@create_error} />
     </div>
     """
+  end
+
+  defp refresh_plugin_statuses(socket) do
+    case AgentPlugins.list(socket.assigns.entry) do
+      {:ok, statuses} ->
+        assign(socket,
+          plugin_statuses: statuses,
+          plugin_result: dgettext("admin", "Plugin status refreshed"),
+          plugin_error: nil
+        )
+
+      {:error, reason} ->
+        assign(socket, plugin_result: nil, plugin_error: plugin_error(reason))
+    end
   end
 
   defp load_index(socket) do

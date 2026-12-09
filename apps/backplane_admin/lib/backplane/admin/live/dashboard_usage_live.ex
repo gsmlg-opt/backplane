@@ -21,30 +21,32 @@ defmodule Backplane.Admin.DashboardUsageLive do
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
-    socket =
-      case socket.assigns.live_action do
-        :mcp ->
-          assign(socket,
-            current_path: ~p"/dashboard/usage/mcp",
-            mcp_usage: safe_call(fn -> McpLogQuery.aggregate() end, empty_mcp_usage()),
-            metrics: safe_call(fn -> Metrics.snapshot() end, %{})
-          )
+  def handle_params(params, _uri, socket), do: {:noreply, load_usage(socket, params["range"])}
 
-        category ->
-          {range, time_range} = UsageTimeRange.parse(params["range"])
-          filters = Map.put(time_range, :category, category)
+  @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, load_usage(socket, socket.assigns.range)}
 
-          assign(socket,
-            current_path: "/dashboard/usage/#{category}",
-            page_title: usage_title(category),
-            range: range,
-            daily_tokens: daily_tokens(category),
-            usage: safe_call(fn -> UsageQuery.aggregate(filters) end, nil)
-          )
-      end
+  defp load_usage(%{assigns: %{live_action: :mcp}} = socket, _range) do
+    assign(socket,
+      current_path: ~p"/dashboard/usage/mcp",
+      mcp_usage: safe_call(fn -> McpLogQuery.aggregate() end, empty_mcp_usage()),
+      metrics: safe_call(fn -> Metrics.snapshot() end, %{})
+    )
+  end
 
-    {:noreply, socket}
+  defp load_usage(socket, selected_range) do
+    category = socket.assigns.live_action
+    {range, time_range} = UsageTimeRange.parse(selected_range)
+    filters = Map.put(time_range, :category, category)
+
+    assign(socket,
+      current_path: "/dashboard/usage/#{category}",
+      page_title: usage_title(category),
+      range: range,
+      daily_tokens: daily_tokens(category),
+      usage: safe_call(fn -> UsageQuery.aggregate(filters) end, nil)
+    )
   end
 
   @impl true

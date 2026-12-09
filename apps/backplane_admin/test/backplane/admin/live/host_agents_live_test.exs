@@ -374,7 +374,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
   } do
     {:ok, host, token, _} = Hosts.create_agent_with_token(%{name: "host-skill-controls"})
     {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/skills")
-    refresh = "#refresh-host-skills"
+    refresh = "#host-skill-inventory-pages-refresh"
     sync = "#sync-host-skills"
     result = "#host-skill-control-result"
     assert has_element?(view, refresh <> "[disabled]")

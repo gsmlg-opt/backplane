@@ -198,6 +198,21 @@ defmodule Backplane.Admin.LogsLiveTest do
     refute has_element?(view, link.(boundary))
   end
 
+  test "refresh reads new audit entries on the current filtered page", %{conn: conn} do
+    for n <- 1..11, do: Backplane.Admin.Audit.record("grid.refresh", "fixture", to_string(n))
+    path = "/system/logs/audit?action=grid.refresh&page=2&page_size=10"
+    {:ok, view, _} = live_with_sandbox(conn, path)
+    assert_patch(view, path)
+    assert has_element?(view, "#audit-log-pagination-range", "11–11/11")
+
+    Backplane.Admin.Audit.record("grid.refresh", "fixture", "new")
+    Backplane.Admin.Audit.record("grid.other", "fixture", "excluded")
+    view |> element("#audit-log-pagination-refresh") |> render_click()
+
+    assert has_element?(view, "#audit-log-pagination-range", "11–12/12")
+    assert has_element?(view, "#audit-log-pagination [aria-current=page]", "2")
+  end
+
   test "audit pagination jumps to the last matching page and resets on page size changes", %{
     conn: conn
   } do

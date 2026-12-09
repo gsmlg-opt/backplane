@@ -24,6 +24,9 @@ defmodule Backplane.Admin.MemoryOverviewLive do
     {:noreply, if(connected?(socket), do: load(socket), else: socket)}
   end
 
+  @impl true
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load(socket)}
+
   defp load(socket) do
     rows =
       AdminQueries.record_counts()

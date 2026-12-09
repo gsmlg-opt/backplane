@@ -40,6 +40,9 @@ defmodule Backplane.Admin.ManagedLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, load_services(socket)}
+
   def handle_event("toggle", %{"prefix" => prefix}, socket) do
     result =
       case Enum.find(@managed_services, &(&1.module.prefix() == prefix)) do

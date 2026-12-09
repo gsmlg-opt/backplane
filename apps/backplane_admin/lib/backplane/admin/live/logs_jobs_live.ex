@@ -31,7 +31,9 @@ defmodule Backplane.Admin.LogsJobsLive do
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, uri, socket) do
+    socket = assign(socket, :pagination_refresh, JS.patch(uri, replace: true))
+
     selected_job_id = parse_job_id(params["job_id"])
 
     {:noreply,
@@ -103,7 +105,7 @@ defmodule Backplane.Admin.LogsJobsLive do
         </:col>
       </.admin_data_grid>
 
-      <.pagination :if={!@error} id="jobs-pagination" page={@page} page_size={@page_size} total={@total} event="jobs-page" />
+      <.pagination refresh_event={@pagination_refresh} :if={!@error} id="jobs-pagination" page={@page} page_size={@page_size} total={@total} event="jobs-page" />
     </div>
     """
   end

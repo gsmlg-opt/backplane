@@ -66,6 +66,8 @@ defmodule Backplane.Admin.SkillDraftLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket), do: {:noreply, load_skills(socket)}
+
   def handle_event("new", _params, socket) do
     {:noreply, push_patch(socket, to: ~p"/skills/draft/new")}
   end

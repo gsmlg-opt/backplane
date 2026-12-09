@@ -30,6 +30,9 @@ defmodule Backplane.Admin.AuthFederationLive do
   end
 
   @impl true
+  def handle_event("refresh_grid", _params, socket),
+    do: {:noreply, load_providers(socket)}
+
   def handle_event("add", _params, socket) do
     {:noreply, show_form(socket, nil, %{})}
   end
