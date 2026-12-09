@@ -263,8 +263,17 @@ defmodule Backplane.Admin.PluginsLiveTest do
     assert has_element?(view, "#sync-source-#{source.id}[disabled]")
     view |> element("#toggle-source-#{source.id}") |> render_click()
     view |> element("#plugin-source-#{source.id} [phx-click=sync-source]") |> render_click()
-    assert render_async(view) =~ "invalid_git_url"
+    render_async(view)
     assert Plugins.get_source(source.id).status == "failed"
+    refute has_element?(view, "#plugin-sources pre")
+    assert has_element?(view, "#diagnostics-source-#{source.id}[aria-haspopup=dialog]", "1 issue")
+    view |> element("#diagnostics-source-#{source.id}") |> render_click()
+    assert has_element?(view, "dialog#source-diagnostics-modal", "Invalid Git repository URL")
+    assert has_element?(view, "dialog#source-diagnostics-modal", "invalid_git_url")
+    assert has_element?(view, "dialog#source-diagnostics-modal", "Source-level sync error")
+    assert has_element?(view, "#source-diagnostics-json", "invalid_git_url")
+    render_hook(view, "cancel", %{})
+    refute has_element?(view, "dialog#source-diagnostics-modal")
     view |> element("#edit-source-#{source.id}") |> render_click()
 
     view
@@ -276,6 +285,79 @@ defmodule Backplane.Admin.PluginsLiveTest do
     assert Plugins.get_source(source.id).priority == 0
     view |> element("#delete-source-#{source.id}-confirm") |> render_click()
     assert Plugins.list_sources() == []
+  end
+
+  test "upstreams diagnostics column opens a dialog with grouped summary and raw JSON", %{
+    conn: conn
+  } do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    {:ok, partial} =
+      Plugins.create_source(%{
+        name: "Large Marketplace",
+        url: "https://github.com/example/large-marketplace",
+        kind: "marketplace"
+      })
+
+    diagnostics =
+      Enum.map(0..14, fn idx ->
+        %{"code" => "sync_failed", "entry" => "entry:#{idx}", "message" => "git_failed:128"}
+      end) ++
+        [
+          %{
+            "code" => "sync_failed",
+            "entry" => "entry:15",
+            "message" => "ambiguous_marketplace_entry"
+          }
+        ]
+
+    {:ok, partial} =
+      Plugins.update_source(partial, %{
+        status: "partial",
+        source_commit: "abcdef1234567890",
+        last_attempt_at: now,
+        last_success_at: now,
+        diagnostics: diagnostics
+      })
+
+    {:ok, clean} =
+      Plugins.create_source(%{
+        name: "Clean Marketplace",
+        url: "https://github.com/example/clean-marketplace",
+        kind: "marketplace"
+      })
+
+    {:ok, clean} = Plugins.update_source(clean, %{status: "synced", diagnostics: []})
+
+    {:ok, view, _} = live(conn, "/plugins/upstreams")
+    refute has_element?(view, "#plugin-sources pre")
+    refute has_element?(view, "#diagnostics-source-#{clean.id}")
+    assert has_element?(view, "#diagnostics-source-#{partial.id}", "16 issues")
+
+    view |> element("#diagnostics-source-#{partial.id}") |> render_click()
+
+    dialog = "dialog#source-diagnostics-modal"
+    assert has_element?(view, dialog, "Large Marketplace diagnostics")
+    assert has_element?(view, dialog, "Partial")
+    assert has_element?(view, dialog, "16 issues")
+    assert has_element?(view, dialog, "abcdef1234567890")
+    assert has_element?(view, dialog, "2 issue types")
+    assert has_element?(view, dialog, "Git command failed (exit 128)")
+    assert has_element?(view, dialog, "15 occurrences")
+    assert has_element?(view, dialog, "entry:0")
+    assert has_element?(view, dialog, "Show 7 more entries")
+    assert has_element?(view, dialog, "Duplicate plugin identifier in marketplace")
+    assert has_element?(view, dialog, "entry:15")
+    assert has_element?(view, "#source-diagnostics-json", "git_failed:128")
+    assert has_element?(view, "#copy-source-diagnostics")
+
+    assert has_element?(
+             view,
+             dialog <> " button[command=close][commandfor=source-diagnostics-modal]"
+           )
+
+    render_hook(view, "cancel", %{})
+    refute has_element?(view, dialog)
   end
 
   test "built-in upstreams share the source table, can be disabled, and cannot be deleted", %{

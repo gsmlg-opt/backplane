@@ -5,6 +5,7 @@ defmodule Backplane.Admin.PluginsLive do
   import Backplane.Admin.Components.OutboundProxySelect
   import Backplane.Admin.Components.Pagination
   alias Backplane.Admin.PluginContents
+  alias Backplane.Admin.PluginDiagnostics
   alias Backplane.Admin.PluginTablePage
   alias Backplane.Plugins
   alias Backplane.Plugins.Source
@@ -30,6 +31,7 @@ defmodule Backplane.Admin.PluginsLive do
        list_page: PluginTablePage.page([]),
        source_form: to_form(%{}, as: :source),
        editing_source: nil,
+       diagnostics_source: nil,
        credentials: [],
        busy: []
      )}
@@ -191,6 +193,19 @@ defmodule Backplane.Admin.PluginsLive do
 
   def handle_event("cancel", _, socket),
     do: {:noreply, reset_modal(socket)}
+
+  def handle_event("inspect-diagnostics", %{"id" => id}, socket) do
+    case Plugins.get_source(id) do
+      nil ->
+        {:noreply, put_flash(socket, :error, dgettext("errors", "Source not found"))}
+
+      source ->
+        {:noreply,
+         socket
+         |> reset_modal()
+         |> assign(modal: :diagnostics, diagnostics_source: source)}
+    end
+  end
 
   def handle_event("edit-source", %{"id" => id}, socket) do
     case Plugins.get_source(id) do
@@ -433,6 +448,7 @@ defmodule Backplane.Admin.PluginsLive do
       modal: nil,
       form_error: nil,
       editing_source: nil,
+      diagnostics_source: nil,
       source_form: to_form(%{}, as: :source)
     )
   end
@@ -486,6 +502,18 @@ defmodule Backplane.Admin.PluginsLive do
         []
       end
 
+    {modal, diagnostics_source} =
+      case {socket.assigns.modal, socket.assigns.diagnostics_source} do
+        {:diagnostics, %Source{id: id}} ->
+          case Enum.find(sources, &(&1.id == id)) do
+            nil -> {nil, nil}
+            updated -> {:diagnostics, updated}
+          end
+
+        other ->
+          other
+      end
+
     assign(socket,
       plugins: plugins,
       plugin_labels: plugin_labels,
@@ -493,6 +521,8 @@ defmodule Backplane.Admin.PluginsLive do
       sources: sources,
       marketplace: marketplace,
       published: published,
+      modal: modal,
+      diagnostics_source: diagnostics_source,
       credentials:
         if(socket.assigns.live_action == :upstreams,
           do: Enum.map(Credentials.list(), &{&1.name, &1.name}),
@@ -610,6 +640,179 @@ defmodule Backplane.Admin.PluginsLive do
     <.dm_badge :if={@entry[:transport]} size="sm" variant="neutral" class="ml-1 align-middle">
       {@entry.transport}
     </.dm_badge>
+    """
+  end
+
+  defp diagnostic_icon_class("failed"), do: "text-error"
+  defp diagnostic_icon_class("partial"), do: "text-warning"
+  defp diagnostic_icon_class(_), do: "text-on-surface-variant"
+
+  defp source_diagnostics_modal(assigns) do
+    groups = PluginDiagnostics.summarize(assigns.source.diagnostics)
+    raw_json = PluginDiagnostics.encode_json(assigns.source.diagnostics)
+    {sync_variant, sync_label} = PluginDiagnostics.sync_status_badge(assigns.source.status, true)
+    total = length(assigns.source.diagnostics)
+
+    assigns =
+      assign(assigns,
+        groups: groups,
+        raw_json: raw_json,
+        sync_variant: sync_variant,
+        sync_label: sync_label,
+        total: total
+      )
+
+    ~H"""
+    <.dm_modal
+      id="source-diagnostics-modal"
+      size="xl"
+      phx-hook="OpenAIServiceModal"
+      phx-remove={JS.pop_focus()}
+      close_label={dgettext("common", "Close")}
+    >
+      <:title>{dgettext("admin", "%{name} diagnostics", name: @source.name)}</:title>
+      <:body class="space-y-5">
+        <dl class="grid gap-3 rounded-lg bg-surface-container p-3.5 text-sm sm:grid-cols-2 lg:grid-cols-4">
+          <div class="min-w-0 space-y-1">
+            <dt class="text-xs text-on-surface-variant">{dgettext("admin", "Sync")}</dt>
+            <dd><.dm_badge variant={@sync_variant} size="sm">{@sync_label}</.dm_badge></dd>
+          </div>
+          <div class="min-w-0 space-y-1">
+            <dt class="text-xs text-on-surface-variant">{dgettext("admin", "Diagnostics")}</dt>
+            <dd class="font-medium text-on-surface">
+              {dngettext("admin", "%{count} issue", "%{count} issues", @total, count: @total)}
+            </dd>
+          </div>
+          <div class="min-w-0 space-y-1">
+            <dt class="text-xs text-on-surface-variant">{dgettext("admin", "Last attempt")}</dt>
+            <dd class="text-on-surface">
+              <.local_time :if={@source.last_attempt_at} id={"diag-last-attempt-#{@source.id}"} datetime={@source.last_attempt_at} />
+              <span :if={!@source.last_attempt_at} class="text-on-surface-variant">{dgettext("common", "Never")}</span>
+            </dd>
+          </div>
+          <div class="min-w-0 space-y-1">
+            <dt class="text-xs text-on-surface-variant">{dgettext("admin", "Last success")}</dt>
+            <dd class="text-on-surface">
+              <.local_time :if={@source.last_success_at} id={"diag-last-success-#{@source.id}"} datetime={@source.last_success_at} />
+              <span :if={!@source.last_success_at} class="text-on-surface-variant">{dgettext("common", "Never")}</span>
+            </dd>
+          </div>
+          <div :if={@source.source_commit not in [nil, ""]} class="min-w-0 space-y-1 sm:col-span-2 lg:col-span-4">
+            <dt class="text-xs text-on-surface-variant">{dgettext("admin", "Commit")}</dt>
+            <dd class="font-mono text-xs text-on-surface break-all">{@source.source_commit}</dd>
+          </div>
+        </dl>
+
+        <p :if={@groups == []} class="text-sm text-on-surface-variant">
+          {dgettext("admin", "No sync diagnostics recorded.")}
+        </p>
+
+        <section :if={@groups != []} aria-labelledby="source-diagnostics-summary-heading" class="space-y-3">
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 id="source-diagnostics-summary-heading" class="text-sm font-semibold text-on-surface">
+              {dgettext("admin", "Summary")}
+            </h3>
+            <span class="text-xs text-on-surface-variant">
+              {dngettext("admin", "%{count} issue type", "%{count} issue types", length(@groups), count: length(@groups))}
+            </span>
+          </div>
+
+          <div class="space-y-3">
+            <article
+              :for={group <- @groups}
+              class="min-w-0 space-y-2.5 rounded-lg border border-outline-variant bg-surface-container-low p-3.5"
+            >
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div class="min-w-0 space-y-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <.dm_badge :if={group.code} variant={group.severity} size="sm" class="font-mono">
+                      {group.code}
+                    </.dm_badge>
+                    <span class="break-words font-medium text-on-surface">
+                      {group.summary || group.message || dgettext("admin", "Diagnostic")}
+                    </span>
+                  </div>
+                  <p :if={group.summary && group.message && group.summary != group.message} class="break-all font-mono text-xs text-on-surface-variant">
+                    {group.message}
+                  </p>
+                </div>
+                <.dm_badge variant="neutral" size="sm" class="shrink-0">
+                  {dngettext("admin", "%{count} occurrence", "%{count} occurrences", group.count, count: group.count)}
+                </.dm_badge>
+              </div>
+
+              <%= if group.entries != [] do %>
+                <% {visible_entries, hidden_entries} = PluginDiagnostics.split_entries(group.entries) %>
+                <div class="space-y-1.5">
+                  <p class="text-xs font-medium text-on-surface-variant">
+                    {dgettext("admin", "Affected entries")}
+                  </p>
+                  <div class="flex flex-wrap gap-1.5">
+                    <code
+                      :for={entry <- visible_entries}
+                      class="rounded bg-surface-container px-1.5 py-0.5 font-mono text-xs text-on-surface"
+                    >{entry}</code>
+                  </div>
+                  <details :if={hidden_entries != []} class="pt-0.5 text-xs">
+                    <summary class="cursor-pointer font-medium text-primary">
+                      {dngettext("admin", "Show %{count} more entry", "Show %{count} more entries", length(hidden_entries), count: length(hidden_entries))}
+                    </summary>
+                    <div class="mt-2 flex max-h-40 flex-wrap gap-1.5 overflow-y-auto rounded-md bg-surface-container p-2">
+                      <code
+                        :for={entry <- hidden_entries}
+                        class="rounded bg-surface-container-high px-1.5 py-0.5 font-mono text-xs text-on-surface"
+                      >{entry}</code>
+                    </div>
+                  </details>
+                </div>
+              <% else %>
+                <p class="text-xs text-on-surface-variant">
+                  {dgettext("admin", "Source-level sync error")}
+                </p>
+              <% end %>
+
+              <div :if={group.extras != []} class="space-y-1.5">
+                <p class="text-xs font-medium text-on-surface-variant">
+                  {dgettext("admin", "Additional details")}
+                </p>
+                <div class="space-y-1.5">
+                  <div
+                    :for={{entry, extra} <- group.extras}
+                    class="rounded-md bg-surface-container p-2 font-mono text-xs text-on-surface"
+                  >
+                    <span :if={entry} class="mr-2 font-semibold text-on-surface-variant">{entry}:</span>
+                    <span class="break-all">{Formata.JSON.encode!(extra)}</span>
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <details :if={@total > 0} id="source-diagnostics-raw" class="rounded-lg border border-outline-variant bg-surface-container-low p-3">
+          <summary class="cursor-pointer text-sm font-medium text-on-surface">
+            {dgettext("admin", "Raw JSON")}
+          </summary>
+          <pre id="source-diagnostics-json" class="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-surface-container p-3 font-mono text-xs text-on-surface">{@raw_json}</pre>
+        </details>
+      </:body>
+      <:footer>
+        <.dm_btn
+          :if={@total > 0}
+          id="copy-source-diagnostics"
+          type="button"
+          size="sm"
+          variant="outline"
+          phx-click={JS.dispatch("phx:copy-to-clipboard", detail: %{text: @raw_json})}
+        >
+          <.dm_mdi name="content-copy" class="h-4 w-4" aria-hidden="true" />
+          <span>{dgettext("admin", "Copy JSON")}</span>
+        </.dm_btn>
+        <.dm_btn type="button" size="sm" variant="ghost" command="close" commandfor="source-diagnostics-modal">
+          {dgettext("common", "Close")}
+        </.dm_btn>
+      </:footer>
+    </.dm_modal>
     """
   end
 
@@ -826,7 +1029,8 @@ defmodule Backplane.Admin.PluginsLive do
               <.dm_badge variant={if row.enabled, do: "success", else: "neutral"}>{if row.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}</.dm_badge>
             </:col>
             <:col :let={row} label={dgettext("admin", "Sync")} class="whitespace-nowrap">
-              {if row.persisted, do: row.status, else: dgettext("admin", "Not synchronized yet")}
+              <% {sync_variant, sync_label} = PluginDiagnostics.sync_status_badge(row.status, row.persisted) %>
+              <.dm_badge variant={sync_variant} size="sm">{sync_label}</.dm_badge>
             </:col>
             <:col :let={row} label={dgettext("admin", "Priority")} class="whitespace-nowrap">
               {if row.persisted, do: row.priority, else: "—"}
@@ -835,11 +1039,37 @@ defmodule Backplane.Admin.PluginsLive do
               {if row.persisted, do: upstream_schedule(row), else: "—"}
             </:col>
             <:col :let={row} label={dgettext("admin", "Last success")} class="whitespace-nowrap">
-              {if row.persisted, do: row.last_success_at || dgettext("common", "Never"), else: "—"}
+              <%= cond do %>
+                <% not row.persisted -> %>
+                  <span class="text-on-surface-variant">—</span>
+                <% row.last_success_at -> %>
+                  <.local_time id={"upstream-last-success-#{row.key}"} datetime={row.last_success_at} />
+                <% true -> %>
+                  <span class="text-on-surface-variant">{dgettext("common", "Never")}</span>
+              <% end %>
             </:col>
-            <:col :let={row} label={dgettext("admin", "Diagnostics")} class="max-w-sm">
-              <pre :if={row.diagnostics != []} class="whitespace-pre-wrap break-all font-mono text-xs">{Formata.JSON.encode!(row.diagnostics, pretty: true)}</pre>
-              <span :if={row.diagnostics == []}>—</span>
+            <:col :let={row} label={dgettext("admin", "Diagnostics")} class="whitespace-nowrap">
+              <.dm_tooltip
+                :if={row.diagnostics != []}
+                :let={attrs}
+                content={dgettext("admin", "Inspect diagnostics")}
+                position="bottom"
+              >
+                <.dm_btn
+                  {attrs}
+                  id={"diagnostics-source-#{row.key}"}
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-haspopup="dialog"
+                  aria-label={dngettext("admin", "Inspect %{count} diagnostic for %{name}", "Inspect %{count} diagnostics for %{name}", length(row.diagnostics), count: length(row.diagnostics), name: row.name)}
+                  phx-click={JS.push("inspect-diagnostics", value: %{id: row.source_id}) |> JS.push_focus()}
+                >
+                  <.dm_mdi name="alert-circle-outline" class={["h-4 w-4 shrink-0", diagnostic_icon_class(row.status)]} aria-hidden="true" />
+                  <span>{dngettext("admin", "%{count} issue", "%{count} issues", length(row.diagnostics), count: length(row.diagnostics))}</span>
+                </.dm_btn>
+              </.dm_tooltip>
+              <span :if={row.diagnostics == []} class="text-on-surface-variant">—</span>
             </:col>
             <:col :let={row} label={dgettext("common", "Actions")} class="whitespace-nowrap">
               <div id={"plugin-source-#{row.key}"} class="flex gap-2">
@@ -861,6 +1091,8 @@ defmodule Backplane.Admin.PluginsLive do
         </div>
         <.pagination id="sources-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
       </div>
+
+      <.source_diagnostics_modal :if={@modal == :diagnostics and @diagnostics_source} source={@diagnostics_source} />
 
       <.dm_modal :if={@modal == :source} id="plugin-modal" size="xl" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
         <:title>{source_title(@editing_source)}</:title>
