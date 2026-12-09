@@ -32,6 +32,15 @@ terminal per invocation. Ordinary pipe consumers require no compiler. Actual
 PTY/pidfd probes must pass; see [native build and cleanup contract](c_src/README.md)
 and [Codex terminal setup](CODEX.md#first-party-linux-pty).
 
+Local Codex `exec_command` inherits all exported host environment variables by
+default. Select `LocalCommand.start_link(inherit_environment: ["PATH", "HOME"])`
+to inherit only the named variables that are set, or `inherit_environment: false`
+to disable inheritance. Values are resolved at command launch for pipes and PTYs
+and are kept out of tool definitions, arguments and retained command metadata.
+Shell startup may initialize additional variables. Direct `Command.start/3`
+calls retain their explicit environment behavior. `Command.allowed_environment`
+continues to control variables explicitly supplied by those callers.
+
 Trusted host backends can return `ToolEffects.reject(operation, error)` for a
 proved rejection before dispatch, preserving provider continuation without
 weakening uncertain-effect handling. Existing adapters returning plain errors

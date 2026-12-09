@@ -15,6 +15,12 @@ defmodule Backplane.AgentRuntime.Tools.LocalCommand do
   process group is safe to address. This adapter does not provide an OS sandbox;
   commands that create a new session are outside its descendant-cleanup scope.
 
+  Codex `exec_command` inherits the launching process's exported environment by
+  default. Configure `:inherit_environment` as `:all`, a list of variable names,
+  or `false` when starting this backend. Values are resolved at each launch and
+  never added to retained command requests. Direct `Command.start/3` callers keep
+  their explicit environment unless trusted start options enable inheritance.
+
   macOS requires the packaged native session helper, built explicitly with
   `mix backplane.command.build`; `:session_helper_path` can pin a trusted build.
   Linux construction accepts trusted absolute `:setsid_path`, `:sh_path`, and
@@ -68,8 +74,14 @@ defmodule Backplane.AgentRuntime.Tools.LocalCommand do
   end
 
   @impl Backplane.AgentRuntime.Command
-  def start(command, request, _opts) do
-    GenServer.call(server(command), {:start, request}, call_timeout(request.deadline_limit))
+  def start(command, request, opts) do
+    inherit? = Keyword.get(opts, :inherit_environment, false) == true
+
+    GenServer.call(
+      server(command),
+      {:start, request, inherit?},
+      call_timeout(request.deadline_limit)
+    )
   end
 
   @impl Backplane.AgentRuntime.Command
@@ -129,6 +141,7 @@ defmodule Backplane.AgentRuntime.Tools.LocalCommand do
        %{
          pty: config.pty,
          pipe_stdin: config.pipe_stdin,
+         inherit_environment: config.inherit_environment,
          pty_enabled: config.pty_enabled,
          active: %{},
          completed: %{},
@@ -174,10 +187,11 @@ defmodule Backplane.AgentRuntime.Tools.LocalCommand do
      state}
   end
 
-  def handle_call({:start, request}, from, state) do
+  def handle_call({:start, request, inherit?}, from, state) do
     case admit_session(state, request) do
       {:ok, state} ->
-        start_reserved(request, from, state)
+        inheritance = if inherit?, do: state.inherit_environment, else: false
+        start_reserved(request, from, state, inheritance)
 
       {:error, error} ->
         {:reply, {:error, refusal_error(state, request, error)},
@@ -1277,7 +1291,7 @@ defmodule Backplane.AgentRuntime.Tools.LocalCommand do
     {:noreply, next}
   end
 
-  defp start_reserved(%{tty: true} = request, _from, %{pty_enabled: false} = state) do
+  defp start_reserved(%{tty: true} = request, _from, %{pty_enabled: false} = state, _inheritance) do
     error =
       refusal_error(
         state,
@@ -1289,7 +1303,7 @@ defmodule Backplane.AgentRuntime.Tools.LocalCommand do
     {:reply, {:error, error}, session_status(state, request, :never_started)}
   end
 
-  defp start_reserved(request, from, state) do
+  defp start_reserved(request, from, state, inheritance) do
     if is_pid(Map.get(request, :owner_pid)) and not Process.alive?(request.owner_pid) do
       {:reply,
        {:error,
@@ -1338,7 +1352,7 @@ defmodule Backplane.AgentRuntime.Tools.LocalCommand do
 
           state = session_status(state, request, :launching)
           nonce = nonce()
-          environment = isolated_environment(request.environment)
+          environment = launch_environment(request.environment, inheritance)
 
           spawn_opts = [
             :use_stdio,
@@ -1933,14 +1947,15 @@ defmodule Backplane.AgentRuntime.Tools.LocalCommand do
     |> Base.url_encode64(padding: false)
   end
 
-  defp isolated_environment(requested) do
-    requested_keys = Map.keys(requested) |> MapSet.new()
+  defp launch_environment(requested, inheritance) do
+    requested_keys = Map.keys(requested)
 
     removed =
-      System.get_env()
-      |> Map.keys()
-      |> Enum.reject(&MapSet.member?(requested_keys, &1))
-      |> Enum.map(&{String.to_charlist(&1), false})
+      case inheritance do
+        :all -> []
+        false -> removed_environment(requested_keys)
+        names -> removed_environment(names ++ requested_keys)
+      end
 
     allowed =
       Enum.map(requested, fn {key, value} ->
@@ -1948,6 +1963,15 @@ defmodule Backplane.AgentRuntime.Tools.LocalCommand do
       end)
 
     removed ++ allowed
+  end
+
+  defp removed_environment(allowed_names) do
+    allowed = MapSet.new(allowed_names)
+
+    System.get_env()
+    |> Map.keys()
+    |> Enum.reject(&MapSet.member?(allowed, &1))
+    |> Enum.map(&{String.to_charlist(&1), false})
   end
 
   defp reconcile_process_group(owner, port, token, process_group_id, paths) do
@@ -2239,6 +2263,7 @@ defmodule Backplane.AgentRuntime.Tools.LocalCommand do
              @max_shutdown_timeout_ms
            ),
          {:ok, completion_retention} <- completion_retention(opts),
+         {:ok, inheritance} <- environment_inheritance(opts),
          {:ok, paths} <- bootstrap_paths(opts),
          {:ok, pty} <- Pty.options(opts),
          {:ok, cleanup_reconciler} <- cleanup_reconciler(opts, paths),
@@ -2250,6 +2275,7 @@ defmodule Backplane.AgentRuntime.Tools.LocalCommand do
          cleanup_timeout: cleanup_timeout,
          shutdown_timeout: shutdown_timeout,
          completion_retention: completion_retention,
+         inherit_environment: inheritance,
          bootstrap_paths: paths,
          pty: pty,
          pipe_stdin: Keyword.get(opts, :pipe_stdin, false),
@@ -2260,6 +2286,23 @@ defmodule Backplane.AgentRuntime.Tools.LocalCommand do
          session_capacity: session_capacity
        }}
     end
+  end
+
+  defp environment_inheritance(opts) do
+    inheritance = Keyword.get(opts, :inherit_environment, :all)
+
+    valid? =
+      inheritance in [:all, false] or
+        (is_list(inheritance) and
+           Enum.all?(inheritance, fn name ->
+             is_binary(name) and name != "" and not String.contains?(name, ["=", <<0>>])
+           end))
+
+    if valid?,
+      do: {:ok, inheritance},
+      else:
+        {:error,
+         Error.new(:validation, "inherit_environment must be :all, false, or variable names")}
   end
 
   defp capacity(opts, key, default) do

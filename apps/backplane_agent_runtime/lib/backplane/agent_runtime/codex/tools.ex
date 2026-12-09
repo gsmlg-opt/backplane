@@ -94,7 +94,8 @@ defmodule Backplane.AgentRuntime.Codex.Tools do
         with :ok <- Command.reserve(command, invocation) do
           Command.start(command, invocation,
             deadline_limit: command.deadline_limit,
-            output_limit: command.output_limit
+            output_limit: command.output_limit,
+            inherit_environment: true
           )
         end
 
