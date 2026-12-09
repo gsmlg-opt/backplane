@@ -183,7 +183,7 @@ defmodule Backplane.Plugins.PackageTest do
     assert {:error, :native_skill_path_collision} = Package.normalize(files)
   end
 
-  test "native packages reject unsafe declarations and ambiguous manifests" do
+  test "native packages reject unsafe declarations" do
     path = ".codex-plugin/plugin.json"
     manifest = %{"name" => "native"}
 
@@ -201,12 +201,67 @@ defmodule Backplane.Plugins.PackageTest do
              Plugins.import_files(%{
                path => Formata.JSON.encode!(Map.put(manifest, "skills", "./commands"))
              })
+  end
 
-    assert {:error, :ambiguous_native_manifest} =
-             Plugins.import_files(%{
-               path => Formata.JSON.encode!(manifest),
-               ".cursor-plugin/plugin.json" => Formata.JSON.encode!(manifest)
-             })
+  test "imports select the first Agent Plugin, Codex, Cursor, or Claude Code manifest" do
+    manifests = [
+      {"plugin.json", "Agent Plugin"},
+      {".codex-plugin/plugin.json", "Codex"},
+      {".cursor-plugin/plugin.json", "Cursor"},
+      {".claude-plugin/plugin.json", "Claude Code"}
+    ]
+
+    for index <- 0..3 do
+      selected = Enum.drop(manifests, index)
+      [{_path, description} | _] = selected
+
+      files =
+        Map.new(selected, fn {path, description} ->
+          {path,
+           Formata.JSON.encode!(%{
+             "$schema" => Backplane.PluginProtocol.Manifest.schema(),
+             "name" => "manifest-priority-#{index}",
+             "description" => description
+           })}
+        end)
+
+      assert {:ok, release} = Plugins.import_files(files)
+      assert release.manifest["description"] == description
+      assert {:ok, archived} = Archive.unpack(release.artifact)
+      assert Map.take(archived, Map.keys(files)) == files
+    end
+  end
+
+  test "the selected native manifest supplies component declarations" do
+    codex = %{
+      "name" => "component-priority",
+      "skills" => "./library/selected",
+      "mcpServers" => %{
+        "selected" => %{"url" => "https://selected.example/mcp"}
+      }
+    }
+
+    lower_priority = %{
+      "name" => "ignored",
+      "skills" => "./missing",
+      "mcpServers" => "./missing.json"
+    }
+
+    files = %{
+      ".codex-plugin/plugin.json" => Formata.JSON.encode!(codex),
+      ".cursor-plugin/plugin.json" => Formata.JSON.encode!(lower_priority),
+      ".claude-plugin/plugin.json" => Formata.JSON.encode!(lower_priority),
+      "library/selected/SKILL.md" =>
+        "---\nname: selected\ndescription: Selected skill\n---\nSelected."
+    }
+
+    assert {:ok, release} = Plugins.import_files(files)
+    assert {:ok, archived} = Archive.unpack(release.artifact)
+    assert {:ok, package} = PluginProtocol.load(archived)
+    assert [%{name: "selected"}] = package.skills
+    assert Map.keys(package.mcp_servers) == ["selected"]
+    assert package.mcp_servers["selected"]["url"] == "https://selected.example/mcp"
+    assert package.diagnostics == []
   end
 
   test "native skill-only package and existing portable packages keep original files" do

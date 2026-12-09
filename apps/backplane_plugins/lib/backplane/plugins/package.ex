@@ -3,8 +3,11 @@ defmodule Backplane.Plugins.Package do
 
   alias Backplane.PluginProtocol.{Manifest, Path}
 
-  @native_manifests [".codex-plugin/plugin.json", ".cursor-plugin/plugin.json"]
-  @claude_manifest ".claude-plugin/plugin.json"
+  @native_manifests [
+    ".codex-plugin/plugin.json",
+    ".cursor-plugin/plugin.json",
+    ".claude-plugin/plugin.json"
+  ]
   @default_skill_dirs ["skills", "./skills", "skills/", "./skills/"]
   @portable_fields ~w(name version description author homepage repository license keywords)
   @mcp_schema "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
@@ -19,18 +22,12 @@ defmodule Backplane.Plugins.Package do
       if Map.has_key?(files, "plugin.json") do
         {:ok, files, modes}
       else
-        case Enum.filter(@native_manifests, &Map.has_key?(files, &1)) do
-          [path] ->
-            normalize_native(files, modes, path)
-
-          [] when is_map_key(files, @claude_manifest) ->
-            normalize_native(files, modes, @claude_manifest)
-
-          [] ->
+        case Enum.find(@native_manifests, &Map.has_key?(files, &1)) do
+          nil ->
             {:ok, files, modes}
 
-          _ ->
-            {:error, :ambiguous_native_manifest}
+          path ->
+            normalize_native(files, modes, path)
         end
       end
     end
