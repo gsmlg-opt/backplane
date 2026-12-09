@@ -24,8 +24,12 @@ defmodule Backplane.Admin.DashboardClientUsageLiveTest do
     assert has_element?(view, ~s(#client-usage-tab-llm.tab-active[aria-selected="true"]), "LLM")
     assert has_element?(view, ~s(#client-usage-tab-mcp[aria-selected="false"]), "MCP")
 
-    assert %{"id" => first_mount, "rows" => [row], "columns" => columns} =
-             grid(view, "#client-llm-usage-table")
+    assert %{
+             "id" => first_mount,
+             "rows" => [row],
+             "columns" => columns,
+             "defaultView" => %{"density" => "compact", "fontSize" => 13}
+           } = grid(view, "#client-llm-usage-table")
 
     assert has_element?(
              view,

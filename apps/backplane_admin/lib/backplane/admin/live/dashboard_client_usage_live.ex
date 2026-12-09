@@ -164,6 +164,7 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
         columns={usage_columns(@kind)}
         rows={@rows}
         density="compact"
+        font_size={13}
         show_total
         selectable={false}
         row_actions={false}

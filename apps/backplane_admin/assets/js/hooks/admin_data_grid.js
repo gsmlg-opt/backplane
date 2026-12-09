@@ -209,7 +209,8 @@ export function mountAdminDataGrid(element, updateFilters) {
         columns,
         rows,
         getRowId: row => row.id,
-        defaultView: this.view || {density: table.classList.contains("table-compact") ? "compact" : "default"},
+        // TODO(upstream): duskmoon-dev/duskmoon-web#10 Adopt the redesigned toolbar and grid states when published.
+        defaultView: this.view || {density: element.dataset.density, fontSize: 13},
         onViewChange: view => { this.view = view },
         ...(serverSearch && {
           serverRules,

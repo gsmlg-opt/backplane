@@ -127,7 +127,13 @@ defmodule Backplane.Admin.LogsLiveTest do
     refute has_element?(view, "#llm-logs-table a[href='#{path}/#{other.id}']")
 
     render_hook(view, "grid_filter_logs", %{"model" => "grid-filter-no-matches"})
-    assert has_element?(view, "#llm-logs-table-grid[phx-hook='AdminDataGrid']")
+
+    assert has_element?(
+             view,
+             "#llm-logs-table-grid[phx-hook='AdminDataGrid'][data-density='compact']"
+           )
+
+    assert has_element?(view, "#llm-logs-table.table-compact.table-font-13")
     refute has_element?(view, "#llm-logs-table tbody tr")
 
     render_hook(view, "grid_filter_logs", %{})
