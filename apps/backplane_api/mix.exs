@@ -49,7 +49,7 @@ defmodule BackplaneApi.MixProject do
       {:phoenix_html, "~> 4.2"},
       {:phoenix_ecto, "~> 4.6"},
       {:phoenix_live_view, "~> 1.0"},
-      {:duskmoon_phoenix, "2.5.3"},
+      {:duskmoon_phoenix, "2.6.0"},
       {:gaoxy_http, "~> 0.15"},
       {:gettext, "~> 1.0"},
       {:formata, "~> 0.4"},
