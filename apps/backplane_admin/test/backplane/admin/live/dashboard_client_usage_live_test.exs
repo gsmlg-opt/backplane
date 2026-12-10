@@ -45,6 +45,7 @@ defmodule Backplane.Admin.DashboardClientUsageLiveTest do
            } = row
 
     refute Map.has_key?(row, "client")
+    assert [%{"field" => "client_name", "pin" => "left", "width" => 128} | _] = columns
     refute Enum.any?(columns, &(&1["field"] == "cached_tokens"))
     assert Enum.any?(columns, &(&1["field"] == "input_tokens" and &1["valueType"] == "number"))
 
@@ -128,6 +129,7 @@ defmodule Backplane.Admin.DashboardClientUsageLiveTest do
       })
 
       assert Enum.map(props.rows, & &1.model) == ["fresh-model", "original-model"]
+      assert props.loading == false
       refute Map.has_key?(props, :query)
       refute Map.has_key?(props, :view)
       assert %{"id" => ^id} = grid(view, "#client-llm-usage-table")

@@ -52,6 +52,15 @@ defmodule Backplane.Admin.EndpointsLiveTest do
     assert has_element?(view, "#endpoints-table", "chatgpt")
     assert has_element?(view, "#endpoints-table", "Enabled")
     assert has_element?(view, "#endpoints-table", "All clients")
+
+    [columns] =
+      Floki.attribute(
+        Floki.parse_fragment!(render(view)),
+        "#endpoints-table-grid",
+        "data-columns"
+      )
+
+    assert [%{"id" => "name", "pin" => "left", "width" => 128} | _] = JSON.decode!(columns)
     assert audit(endpoint.id) == ["endpoint.create"]
   end
 

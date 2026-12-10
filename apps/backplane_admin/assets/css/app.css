@@ -341,6 +341,11 @@
   justify-self: start;
 }
 
+/* Loading adds a second DuskMoon refresh control after the page links. */
+.data-grid-pagination:has(.admin-pagination-refresh-slot) [data-grid-refresh]:disabled {
+  display: none;
+}
+
 .admin-pagination-refresh {
   padding-inline: 0;
   width: 2rem;

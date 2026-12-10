@@ -5,13 +5,14 @@ import {gridPaginationProps} from "./grid_pagination.js"
 
 const numberFormat = new Intl.NumberFormat("en")
 
-export const ClientUsageGrid = createDuskmoonDataGrid({
+const usageGrid = createDuskmoonDataGrid({
   mountRoot(mount) {
     const root = createRoot(mount)
     return {
       render(grid) {
-        const pagination = gridPaginationProps(mount.parentElement, grid.props.onRetry)
-        root.render(cloneElement(grid, pagination))
+        const pagination = gridPaginationProps(mount.parentElement, grid.props.onRetry, grid.props.loading)
+        // Paging and filtering are local. Only a data request may supersede the refresh snapshot.
+        root.render(cloneElement(grid, {...pagination, onQueryChange: undefined}))
       },
       unmount: () => root.unmount()
     }
@@ -35,3 +36,16 @@ export const ClientUsageGrid = createDuskmoonDataGrid({
     duration: (_value, row) => row.avg_duration_label
   }
 })
+
+export const ClientUsageGrid = {
+  ...usageGrid,
+
+  sendGrid(type, value) {
+    if (type === "retry") {
+      if (!this.gridRoot || !this.connected || this.restoring || this.grid.loading) return
+      // In client mode the matching LiveView snapshot completes the refresh.
+      this.grid = {...this.grid, loading: true, error: null}
+    }
+    return usageGrid.sendGrid.call(this, type, value)
+  }
+}

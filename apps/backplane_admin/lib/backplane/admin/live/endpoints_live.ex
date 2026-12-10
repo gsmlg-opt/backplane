@@ -285,8 +285,8 @@ defmodule Backplane.Admin.EndpointsLive do
         </p>
         <div :if={@endpoints != []} class="overflow-x-auto">
           <.admin_data_grid style="min-width: 56rem" id="endpoints-table" data={@endpoints} hover zebra>
-            <:col :let={endpoint} label={dgettext("common", "Name")}>
-              <div class="whitespace-nowrap font-medium">{endpoint.name}</div>
+            <:col :let={endpoint} id="name" label={dgettext("common", "Name")} pin="left" width={128}>
+              <div class="break-words font-medium">{endpoint.name}</div>
               <p :if={endpoint.description} class="text-xs text-on-surface-variant">{endpoint.description}</p>
             </:col>
             <:col :let={endpoint} label={dgettext("admin", "Features")}>

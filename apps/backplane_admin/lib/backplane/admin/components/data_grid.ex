@@ -39,6 +39,8 @@ defmodule Backplane.Admin.Components.DataGrid do
 
   slot :col, required: true do
     attr(:id, :string)
+    attr(:pin, :string, values: ~w(left right))
+    attr(:width, :integer)
     attr(:sort, :map)
     attr(:label, :string)
     attr(:header, :any)
@@ -77,6 +79,8 @@ defmodule Backplane.Admin.Components.DataGrid do
         assigns.col,
         &Map.take(&1, [
           :id,
+          :pin,
+          :width,
           :sort,
           :filter_field,
           :filter_options,

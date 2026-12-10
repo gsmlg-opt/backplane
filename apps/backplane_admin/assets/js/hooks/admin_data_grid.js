@@ -108,6 +108,20 @@ function ServerSearchGrid({rows, pagination, serverRules, serverKeyword, serverS
   })
 }
 
+function RefreshableGrid({component, element, refresh, ...props}) {
+  const [loading, setLoading] = useState(false)
+  async function refreshRows() {
+    setLoading(true)
+    try {
+      await refresh()
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return createElement(component, {...props, loading, ...gridPaginationProps(element, refreshRows, loading)})
+}
+
 export function mountAdminDataGrid(element, updateFilters, refresh) {
   const source = element.querySelector("[data-grid-source]")
   const display = element.querySelector("[data-grid-display]")
@@ -151,14 +165,14 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
       const columns = headers.map((header, index) => {
         const {id: columnId, filter_field: filterField, filter_options: filterOptions,
           filter_operators: operators, value_type: valueType = filterOptions ? "enum" : "text",
-          filter_label: filterLabel, hidden, label: columnLabel, sort} = metadata[index] || {}
+          filter_label: filterLabel, hidden, label: columnLabel, pin, width: columnWidth, sort} = metadata[index] || {}
         const id = columnId || filterField || String(index)
         const label = columnLabel || searchText(header) ||
           header.querySelector("[aria-label]")?.getAttribute("aria-label") || id
         const buttons = sourceRows.reduce((count, row) =>
           Math.max(count, row.cells[index].querySelectorAll("button.btn, a.btn").length), 0)
         const narrow = header.classList.contains("w-px") || sourceRows[0]?.cells[index].classList.contains("w-px")
-        const width = buttons > 0 ? Math.max(96, buttons * 42 + 28) : narrow ? 64 : undefined
+        const width = columnWidth ?? (buttons > 0 ? Math.max(96, buttons * 42 + 28) : narrow ? 64 : undefined)
 
         const localFilter = !serverPage && buttons === 0 && !header.querySelector("input, select") &&
           !sourceRows.some(row => row.cells[index].querySelector('input[type="checkbox"]'))
@@ -171,7 +185,7 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
         return {
           id, field: id, label: filterLabel || label, valueType, searchable: true,
           filter, sort, serverFilter: Boolean(filterField),
-          width, wrap: true, hidden, hideable: buttons === 0 && !header.querySelector("input, button, select"),
+          pin, width, wrap: true, hidden, hideable: buttons === 0 && !header.querySelector("input, button, select"),
           renderHeader: () => createElement(NativeCell, {cell: header, grid: this}),
           renderCell: (_value, row) =>
             createElement(NativeCell, {cell: row.cells[index], grid: this})
@@ -204,7 +218,10 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
       display.hidden = false
       const active = document.activeElement
       const focus = source.contains(active) ? active : this.focus
-      flushSync(() => root.render(createElement(serverSearch ? ServerSearchGrid : DataGrid, {
+      flushSync(() => root.render(createElement(RefreshableGrid, {
+        component: serverSearch ? ServerSearchGrid : DataGrid,
+        element,
+        refresh,
         gridId: element.id,
         columns,
         rows,
@@ -233,7 +250,6 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
         }),
         search: {label: element.dataset.searchLabel},
         pagination: element.dataset.pagination === "true",
-        ...gridPaginationProps(element, refresh),
         selectable: false,
         "aria-label": table.getAttribute("aria-label") || undefined,
         "aria-labelledby": table.getAttribute("aria-labelledby") || undefined

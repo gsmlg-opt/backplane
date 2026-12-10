@@ -73,6 +73,7 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
   defp push_rows(socket, key, token) do
     PhoenixGrid.push_snapshot(socket, token, 0, %{
       rows: Map.fetch!(socket.assigns, key),
+      loading: false,
       error: nil
     })
   end
@@ -227,7 +228,11 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
   end
 
   defp usage_columns(kind) do
-    [text_column("client_name", dgettext("admin", "Client"), "client") | metric_columns(kind)]
+    client =
+      text_column("client_name", dgettext("admin", "Client"), "client")
+      |> Map.merge(%{pin: "left", width: 128})
+
+    [client | metric_columns(kind)]
   end
 
   defp metric_columns(:models) do
