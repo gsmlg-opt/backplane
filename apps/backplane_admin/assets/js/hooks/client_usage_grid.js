@@ -1,18 +1,22 @@
 import {cloneElement, createElement} from "react"
 import {createRoot} from "react-dom/client"
 import {createDuskmoonDataGrid} from "duskmoon_phoenix/react-data-grid"
-import {gridPaginationProps} from "./grid_pagination.js"
+import {useGridPagination} from "./grid_pagination.js"
 
 const numberFormat = new Intl.NumberFormat("en")
+
+function ClientUsageRows({grid, element}) {
+  const pagination = useGridPagination(element, grid.props.onRetry, grid.props.loading)
+  // Paging and filtering are local. Only a data request may supersede the refresh snapshot.
+  return cloneElement(grid, {...pagination, onQueryChange: undefined})
+}
 
 const usageGrid = createDuskmoonDataGrid({
   mountRoot(mount) {
     const root = createRoot(mount)
     return {
       render(grid) {
-        const pagination = gridPaginationProps(mount.parentElement, grid.props.onRetry, grid.props.loading)
-        // Paging and filtering are local. Only a data request may supersede the refresh snapshot.
-        root.render(cloneElement(grid, {...pagination, onQueryChange: undefined}))
+        root.render(createElement(ClientUsageRows, {grid, element: mount.parentElement}))
       },
       unmount: () => root.unmount()
     }

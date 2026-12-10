@@ -9,7 +9,6 @@ defmodule Backplane.Admin.Components.DataGrid do
   def pagination_attrs(selected_count \\ 0) do
     %{
       "data-page-sizes" => JSON.encode!(Pagination.page_sizes()),
-      "data-refresh-label" => dgettext("common", "Refresh"),
       "data-refresh-error" => dgettext("errors", "Refresh unavailable"),
       "data-selected-label" => dgettext("admin", "%{count} selected", count: selected_count)
     }
@@ -135,6 +134,7 @@ defmodule Backplane.Admin.Components.DataGrid do
       phx-hook="AdminDataGrid"
       phx-target={@filter_target}
       data-density={if @compact, do: "compact", else: "default"}
+      data-actions-label={dgettext("common", "Actions")}
       data-search-label={if @keyword_field, do: dgettext("common", "Search"), else: dgettext("admin", "Search loaded rows")}
       data-server-page={to_string(@server_page)}
       data-pagination={to_string(@pagination and not @server_page)}

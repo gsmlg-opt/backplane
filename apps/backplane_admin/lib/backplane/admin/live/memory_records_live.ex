@@ -145,7 +145,7 @@ defmodule Backplane.Admin.MemoryRecordsLive do
             {if @include_inactive, do: dgettext("common", "Yes"), else: dgettext("common", "No")}
           </:col>
           <:col :let={r} label={dgettext("admin", "Kind")} filter_field="kind" sort={%{}} filter_options={for kind <- @kinds, do: %{value: kind, label: kind}}>{r.kind}</:col>
-          <:col :let={r} label={dgettext("admin", "Record")}>
+          <:col :let={r} id="record" pin="left" label={dgettext("admin", "Record")}>
             <button type="button" id={"record-#{r.id}"} data-grid-row-id={r.id} phx-click="select" phx-value-id={r.id} class="text-left text-primary underline">
               {excerpt(r)}
             </button>

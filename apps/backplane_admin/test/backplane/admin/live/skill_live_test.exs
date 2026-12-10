@@ -803,6 +803,48 @@ defmodule Backplane.Admin.SkillLiveTest do
       assert html =~ "Upstream Sources"
     end
 
+    test "keeps upstream identity and actions pinned while repository details scroll", %{
+      conn: conn
+    } do
+      {source, _skill} =
+        create_upstream_with_skill("pinned-source", %{
+          last_sync_status: "partial",
+          last_sync_error: "File missing"
+        })
+
+      {:ok, view, html} = live(conn, "/skills/upstream")
+
+      [columns_json] =
+        html
+        |> Floki.parse_document!()
+        |> Floki.attribute("#skill-upstream-table-grid", "data-columns")
+
+      columns = JSON.decode!(columns_json)
+
+      assert for(%{"id" => id, "pin" => pin} <- columns, do: {id, pin}) ==
+               [{"selection", "left"}, {"name", "left"}, {"actions", "right"}]
+
+      assert for(%{"id" => id, "sort" => %{}} <- columns, do: id) ==
+               ["name", "category", "last_synced_at", "status"]
+
+      assert Enum.any?(
+               columns,
+               &match?(
+                 %{
+                   "id" => "last_synced_at",
+                   "value_type" => "timestamp",
+                   "filter_operators" => ["range", "isNull", "isNotNull"]
+                 },
+                 &1
+               )
+             )
+
+      assert has_element?(view, ~s(#select-source-#{source.id}[data-grid-row-id="#{source.id}"]))
+      assert has_element?(view, ~s(#skill-upstream-table a[href="#{source.url}"]), source.url)
+      assert has_element?(view, ~s(#skill-upstream-table [data-grid-value="partial"]), "partial")
+      assert has_element?(view, "#skill-upstream-table details", "File missing")
+    end
+
     test "sync all repairs tags and attempts every source even after leaving the page", %{
       conn: conn
     } do

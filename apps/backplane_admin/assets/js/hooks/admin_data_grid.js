@@ -3,7 +3,7 @@ import {flushSync} from "react-dom"
 import {createRoot} from "react-dom/client"
 import {DataGrid} from "@duskmoon-dev/components/data-grid"
 import {compareValues, matchesFilter, normalizeText} from "@duskmoon-dev/data-grid-core"
-import {gridPaginationProps} from "./grid_pagination.js"
+import {useGridPagination} from "./grid_pagination.js"
 
 export {ClientUsageGrid} from "./client_usage_grid.js"
 
@@ -18,7 +18,7 @@ function moveChildren(from, to) {
   }
 }
 
-function NativeCell({cell, grid}) {
+function NativeCell({cell, grid, actions = false}) {
   const target = useRef(null)
 
   useLayoutEffect(() => {
@@ -32,7 +32,8 @@ function NativeCell({cell, grid}) {
     }
   }, [cell, grid])
 
-  return createElement("div", {ref: target, className: "min-w-0 [overflow-wrap:anywhere]"})
+  const className = actions ? "admin-grid-row-actions min-w-0" : "min-w-0 [overflow-wrap:anywhere]"
+  return createElement("div", {ref: target, className})
 }
 
 function searchText(cell) {
@@ -42,10 +43,29 @@ function searchText(cell) {
 }
 
 function cellValue(cell, type) {
-  const value = cell.querySelector("[data-grid-value]")?.dataset.gridValue ??
-    (type === "timestamp" ? cell.querySelector("time[datetime]")?.dateTime : searchText(cell))
+  const explicit = cell.querySelector("[data-grid-value]")?.dataset.gridValue
+  if (type === "timestamp") {
+    const value = explicit ?? cell.querySelector("time[datetime], local-time[datetime]")?.getAttribute("datetime")
+    // Ecto may supply microseconds. The grid compares zoned timestamps to millisecond precision.
+    return value ? value.replace(/(\.\d{3})\d+(?=Z$|[+-]\d{2}:\d{2}$)/, "$1") : null
+  }
+  const value = explicit ?? searchText(cell)
   if (type === "number") return value && Number.isFinite(Number(value)) ? Number(value) : null
   return value ?? null
+}
+
+function columnRole(header, index, meta, rows, actionsLabel) {
+  if (meta?.id === "actions" || (meta?.label || searchText(header)) === actionsLabel) return "actions"
+  if (meta?.id === "selection") return "selection"
+  if (index !== 0) return "data"
+
+  // The plugin catalog puts both the checkbox and the plugin name in the first cell.
+  const checkbox = 'input[type="checkbox"]'
+  if (rows.length === 0) {
+    return header.querySelector(checkbox) && !searchText(header) ? "selection" : "data"
+  }
+  return rows.some(row => row.cells[index].querySelector(checkbox)) &&
+    rows.every(row => !searchText(row.cells[index])) ? "selection" : "data"
 }
 
 function ServerSearchGrid({rows, pagination, serverRules, serverKeyword, serverSorting, serverPage, onQueryChange, ...props}) {
@@ -109,17 +129,8 @@ function ServerSearchGrid({rows, pagination, serverRules, serverKeyword, serverS
 }
 
 function RefreshableGrid({component, element, refresh, ...props}) {
-  const [loading, setLoading] = useState(false)
-  async function refreshRows() {
-    setLoading(true)
-    try {
-      await refresh()
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  return createElement(component, {...props, loading, ...gridPaginationProps(element, refreshRows, loading)})
+  const pagination = useGridPagination(element, refresh)
+  return createElement(component, {...props, ...pagination})
 }
 
 export function mountAdminDataGrid(element, updateFilters, refresh) {
@@ -162,39 +173,60 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
         return
       }
 
+      const roles = headers.map((header, index) =>
+        columnRole(header, index, metadata[index], sourceRows, element.dataset.actionsLabel))
+      const firstVisibleData = headers.findIndex((_header, index) =>
+        roles[index] === "data" && !metadata[index]?.hidden)
+      const pinnedIdentity = metadata.findIndex((meta, index) =>
+        meta.pin === "left" && !meta.hidden && roles[index] === "data")
+      const identityIndex = pinnedIdentity >= 0 ? pinnedIdentity : firstVisibleData
+
       const columns = headers.map((header, index) => {
         const {id: columnId, filter_field: filterField, filter_options: filterOptions,
           filter_operators: operators, value_type: valueType = filterOptions ? "enum" : "text",
           filter_label: filterLabel, hidden, label: columnLabel, pin, width: columnWidth, sort} = metadata[index] || {}
+        const selection = roles[index] === "selection"
+        const actions = roles[index] === "actions"
+        const identity = index === identityIndex
         const id = columnId || filterField || String(index)
         const label = columnLabel || searchText(header) ||
           header.querySelector("[aria-label]")?.getAttribute("aria-label") || id
         const buttons = sourceRows.reduce((count, row) =>
           Math.max(count, row.cells[index].querySelectorAll("button.btn, a.btn").length), 0)
         const narrow = header.classList.contains("w-px") || sourceRows[0]?.cells[index].classList.contains("w-px")
-        const width = columnWidth ?? (buttons > 0 ? Math.max(96, buttons * 42 + 28) : narrow ? 64 : undefined)
+        let width = columnWidth
+        if (width == null) {
+          if (selection) width = 44
+          else if (identity) width = 128
+          else if (actions) width = Math.min(roles.includes("selection") ? 88 : 128, Math.max(72, 24 + buttons * 32))
+          else if (buttons > 0) width = Math.max(96, buttons * 42 + 28)
+          else if (narrow) width = 64
+        }
 
-        const localFilter = !serverPage && buttons === 0 && !header.querySelector("input, select") &&
+        const localFilter = !serverPage && !actions && !selection && buttons === 0 && !header.querySelector("input, select") &&
           !sourceRows.some(row => row.cells[index].querySelector('input[type="checkbox"]'))
         const filter = operators ? {control: valueType, operators,
           ...(valueType === "timestamp" && {presentation: "date-time-picker"})}
           : filterOptions ? {control: "enum", operators: ["eq"], options: filterOptions}
-          : filterField ? {control: "text", operators: ["eq"]}
-          : localFilter ? {control: "text", operators: ["contains", "eq"]} : undefined
+          : filterField ? {control: valueType, operators: ["eq"]}
+          : localFilter ? {control: valueType, ...(valueType === "text" && {operators: ["contains", "eq"]})} : undefined
+        const localIdentitySort = identity && localFilter && valueType === "text" && element.dataset.pagination === "true"
 
         return {
           id, field: id, label: filterLabel || label, valueType, searchable: true,
-          filter, sort, serverFilter: Boolean(filterField),
-          pin, width, wrap: true, hidden, hideable: buttons === 0 && !header.querySelector("input, button, select"),
-          renderHeader: () => createElement(NativeCell, {cell: header, grid: this}),
+          filter, sort: sort ?? (localIdentitySort ? {} : undefined), serverFilter: Boolean(filterField),
+          pin: pin ?? (actions ? "right" : selection || identity ? "left" : undefined),
+          width, wrap: true, hidden, hideable: !actions && !selection && buttons === 0 && !header.querySelector("input, button, select"),
+          renderHeader: header.childElementCount || (filterLabel && filterLabel !== label) ?
+            () => createElement(NativeCell, {cell: header, grid: this}) : undefined,
           renderCell: (_value, row) =>
-            createElement(NativeCell, {cell: row.cells[index], grid: this})
+            createElement(NativeCell, {cell: row.cells[index], grid: this, actions})
         }
       })
       const rows = sourceRows.map(row => {
         if (!rowIds.has(row)) rowIds.set(row, String(++nextRowId))
-        const id = row.dataset.gridRowId || row.querySelector("[data-grid-row-id]")?.dataset.gridRowId
-        const record = {id: id ?? rowIds.get(row), cells: Array.from(row.cells)}
+        const id = row.dataset.gridRowId || row.querySelector("[data-grid-row-id]")?.dataset.gridRowId || row.id
+        const record = {id: id || rowIds.get(row), cells: Array.from(row.cells)}
         record.cells.forEach((cell, index) => {
           const {id, valueType} = columns[index]
           record[id] = cellValue(cell, valueType)

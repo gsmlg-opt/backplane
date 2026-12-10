@@ -307,6 +307,10 @@
   }
 }
 
+.admin-grid-row-actions > :is(.flex, .inline-flex, .join) {
+  flex-wrap: wrap;
+}
+
 #admin-main[data-admin-pagination-active] {
   padding-block-end: var(--admin-pagination-height);
 }
@@ -320,30 +324,35 @@
 
 #admin-main :is(.admin-pagination, .data-grid-pagination) {
   display: grid;
-  grid-template-columns: minmax(min-content, 1fr) auto minmax(0, max-content);
-  grid-template-areas: "summary refresh controls";
   align-items: center;
   gap: 0.25rem 0.5rem;
 }
 
+#admin-main .admin-pagination {
+  grid-template-columns: minmax(min-content, 1fr) auto minmax(0, max-content);
+  grid-template-areas: "summary refresh controls";
+}
+
+#admin-main .data-grid-pagination {
+  grid-template-columns: minmax(min-content, 1fr) minmax(0, max-content);
+  grid-template-areas: "summary controls";
+}
+
 .data-grid-pagination > .data-grid-pagination-summary {
-  display: contents;
+  grid-area: summary;
 }
 
-/* DuskMoon sets the range wrapper's display inline on the element. */
-.data-grid-pagination-summary > [data-grid-page-range] {
-  display: contents !important;
-}
-
-.admin-pagination-refresh-slot,
 .admin-pagination > .admin-pagination-refresh {
   grid-area: refresh;
   justify-self: start;
 }
 
-/* Loading adds a second DuskMoon refresh control after the page links. */
-.data-grid-pagination:has(.admin-pagination-refresh-slot) [data-grid-refresh]:disabled {
-  display: none;
+.data-grid-pagination > .pagination {
+  reading-flow: flex-visual;
+}
+
+.data-grid-pagination .pagination > [data-grid-refresh] {
+  order: -1;
 }
 
 .admin-pagination-refresh {

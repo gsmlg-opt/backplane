@@ -78,7 +78,7 @@ defmodule Backplane.Admin.MemorySessionsLive do
             </span>
           </:col>
           <:col :let={s} label={dgettext("admin", "Records")}>{s.distillation && s.distillation.records_written}</:col>
-          <:col :let={s} label="">
+          <:col :let={s} id="actions" label={dgettext("common", "Actions")}>
             <.dm_btn
               :if={retryable?(s)}
               id={"distill-retry-#{s.session.subject_id}"}

@@ -712,9 +712,10 @@ defmodule Backplane.Admin.SkillUpstreamLive do
       tabindex="0"
     >
       <.admin_data_grid id="skill-upstream-table" data={@sources} selected_count={MapSet.size(@selected)} style="min-width: 55rem" compact hover zebra>
-        <:col :let={source} label={dgettext("admin", "Select")} header={select_sources_header(assigns)} class="w-px">
+        <:col :let={source} id="selection" label={dgettext("admin", "Select")} header={select_sources_header(assigns)} pin="left" width={44} class="w-px">
           <input
             id={"select-source-#{source.id}"}
+            data-grid-row-id={source.id}
             type="checkbox"
             class="checkbox checkbox-sm"
             checked={MapSet.member?(@selected, source.id)}
@@ -723,41 +724,41 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             phx-value-id={source.id}
           />
         </:col>
-        <:col :let={source} label={dgettext("admin", "Source")}>
-          <div class="flex flex-wrap items-center gap-2 break-all">
-            <span class="font-medium">{source.name}</span>
-            <.dm_badge variant="ghost" size="sm">{source.source_type}</.dm_badge>
-          </div>
+        <:col :let={source} id="name" label={dgettext("admin", "Source")} pin="left" width={128} sort={%{}}>
+          <span class="font-medium wrap-anywhere">{source.name}</span>
+        </:col>
+        <:col :let={source} id="repository" label={dgettext("admin", "Repository URL")}>
           <a href={source.url} target="_blank" rel="noopener noreferrer" class="break-all text-sm text-primary hover:underline">
             {source.url}
           </a>
+          <.dm_badge variant="ghost" size="sm">{source.source_type}</.dm_badge>
         </:col>
-        <:col :let={source} label={dgettext("admin", "Branch / path")}>
+        <:col :let={source} id="branch_path" label={dgettext("admin", "Branch / path")} width={128}>
           <div class="break-all font-mono text-sm">{source.branch}</div>
           <div :if={source.path_prefix not in [nil, ""]} class="break-all font-mono text-xs text-on-surface-variant">
             {source.path_prefix}
           </div>
         </:col>
-        <:col :let={source} label={dgettext("admin", "Sync Tags")} class="break-words">
+        <:col :let={source} id="sync_tags" label={dgettext("admin", "Sync Tags")} width={128} class="break-words">
           {if source.sync_tags in [nil, []], do: "—", else: tags_to_string(source.sync_tags)}
         </:col>
-        <:col :let={source} label={dgettext("admin", "Category")} class="wrap-anywhere">
+        <:col :let={source} id="category" label={dgettext("admin", "Category")} width={136} sort={%{}} class="wrap-anywhere">
           {source.category || "—"}
         </:col>
-        <:col :let={source} label={dgettext("admin", "Last synced")} class="whitespace-nowrap">
+        <:col :let={source} id="last_synced_at" label={dgettext("admin", "Last synced")} width={184} value_type="timestamp" filter_operators={~w(range isNull isNotNull)} sort={%{}} class="whitespace-nowrap">
           {format_dt(source.last_synced_at)}
         </:col>
-        <:col :let={source} label={dgettext("common", "Status")}>
-          <.dm_badge :if={source.last_sync_status} variant={status_variant(source.last_sync_status)} size="sm">
+        <:col :let={source} id="status" label={dgettext("common", "Status")} width={160} sort={%{}}>
+          <.dm_badge :if={source.last_sync_status} data-grid-value={source.last_sync_status} variant={status_variant(source.last_sync_status)} size="sm">
             {source.last_sync_status}
           </.dm_badge>
-          <span :if={!source.last_sync_status}>—</span>
+          <span :if={!source.last_sync_status} data-grid-value="">—</span>
           <details :if={source.last_sync_error} class="mt-1 max-w-xs text-xs text-error">
             <summary class="cursor-pointer">{dgettext("admin", "Sync error")}</summary>
             <p class="mt-1 break-all">{source.last_sync_error}</p>
           </details>
         </:col>
-        <:col :let={source} label={dgettext("common", "Actions")}>
+        <:col :let={source} id="actions" label={dgettext("common", "Actions")} pin="right" width={88}>
           <div class="flex items-center gap-1">
             <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Edit")} position="bottom">
               <.dm_btn {tooltip_attrs}
