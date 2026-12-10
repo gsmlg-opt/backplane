@@ -53,20 +53,70 @@ defmodule Backplane.Api.PluginController do
   @doc false
   def artifact_response(conn, digest, {:ok, bytes}) do
     etag = ~s("#{digest}")
-    conn = put_resp_header(conn, "etag", etag)
+
+    conn =
+      conn
+      |> put_resp_header("etag", etag)
+      |> put_resp_header("accept-ranges", "bytes")
 
     if etag in get_req_header(conn, "if-none-match") do
       send_resp(conn, 304, "")
     else
-      conn
-      |> put_resp_content_type("application/gzip")
-      |> put_resp_header("content-length", to_string(byte_size(bytes)))
-      |> send_resp(200, bytes)
+      size = byte_size(bytes)
+
+      case requested_range(conn, etag, size) do
+        {first, last} ->
+          conn
+          |> put_resp_header("content-range", "bytes #{first}-#{last}/#{size}")
+          |> send_archive(206, binary_part(bytes, first, last - first + 1))
+
+        :unsatisfiable ->
+          conn |> put_resp_header("content-range", "bytes */#{size}") |> send_resp(416, "")
+
+        :full ->
+          send_archive(conn, 200, bytes)
+      end
     end
   end
 
   def artifact_response(conn, _digest, {:error, :not_found}), do: error(conn, 404, "not_found")
   def artifact_response(conn, _digest, {:error, _}), do: error(conn, 409, "integrity_mismatch")
+
+  defp send_archive(conn, status, bytes) do
+    conn
+    |> put_resp_content_type("application/gzip")
+    |> put_resp_header("content-length", to_string(byte_size(bytes)))
+    |> send_resp(status, bytes)
+  end
+
+  defp requested_range(conn, etag, size) do
+    with [range] <- get_req_header(conn, "range"),
+         true <- get_req_header(conn, "if-range") in [[], [etag]],
+         [first, last] <-
+           Regex.run(~r/\Abytes=([0-9]*)-([0-9]*)\z/i, range, capture: :all_but_first) do
+      byte_range(first, last, size)
+    else
+      _ -> :full
+    end
+  end
+
+  defp byte_range("", "", _size), do: :full
+
+  defp byte_range("", suffix, size) do
+    length = min(String.to_integer(suffix), size)
+    if length > 0, do: {size - length, size - 1}, else: :unsatisfiable
+  end
+
+  defp byte_range(first, last, size) do
+    first = String.to_integer(first)
+    last = if last != "", do: String.to_integer(last)
+
+    cond do
+      is_integer(last) and last < first -> :full
+      first >= size -> :unsatisfiable
+      true -> {first, min(last || size - 1, size - 1)}
+    end
+  end
 
   def import(conn, %{"archive_base64" => encoded} = params) when is_binary(encoded) do
     with true <- byte_size(encoded) <= 90_000_000,

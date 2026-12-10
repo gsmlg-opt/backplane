@@ -61,6 +61,123 @@ defmodule Backplane.Api.MarketplaceTest do
     end
   end
 
+  describe "built-in marketplace artifact downloads" do
+    setup %{conn: conn} do
+      release = candidate("tools", "resumable archive")
+      {:ok, market} = Marketplaces.update(Marketplaces.backplane!(), %{release_ids: [release.id]})
+      {:ok, _, token} = Clients.issue_client(%{name: "reader", scopes: ["plugin::read"]})
+
+      %{
+        reader: put_req_header(conn, "authorization", "Bearer " <> token),
+        url: "/marketplaces/backplane/plugin-protocol/v1/artifacts/" <> release.artifact_digest,
+        etag: ~s("#{release.artifact_digest}"),
+        bytes: release.artifact,
+        market: market
+      }
+    end
+
+    test "full downloads advertise ranges and a matching If-None-Match takes precedence", %{
+      reader: reader,
+      url: url,
+      bytes: bytes,
+      etag: etag
+    } do
+      full = get(reader, url)
+      assert response(full, 200) == bytes
+      assert get_resp_header(full, "accept-ranges") == ["bytes"]
+      assert get_resp_header(full, "content-length") == [to_string(byte_size(bytes))]
+      assert get_resp_header(full, "etag") == [etag]
+
+      cached =
+        reader
+        |> put_req_header("if-none-match", etag)
+        |> put_req_header("range", "bytes=0-0")
+        |> get(url)
+
+      assert response(cached, 304) == ""
+      assert get_resp_header(cached, "etag") == [etag]
+    end
+
+    test "single byte ranges return exact intervals with the original digest", %{
+      reader: reader,
+      url: url,
+      bytes: bytes,
+      etag: etag
+    } do
+      size = byte_size(bytes)
+      last = size - 1
+
+      for {range, first, last_byte} <- [
+            {"bytes=0-0", 0, 0},
+            {"bytes=1-3", 1, 3},
+            {"bytes=4-", 4, last},
+            {"bytes=-3", size - 3, last},
+            {"bytes=#{last}-#{size}", last, last}
+          ] do
+        partial = reader |> put_req_header("range", range) |> get(url)
+        length = last_byte - first + 1
+        assert response(partial, 206) == binary_part(bytes, first, length)
+
+        assert get_resp_header(partial, "content-range") == [
+                 "bytes #{first}-#{last_byte}/#{size}"
+               ]
+
+        assert get_resp_header(partial, "content-length") == [to_string(length)]
+        assert get_resp_header(partial, "etag") == [etag]
+      end
+
+      invalid_offset = reader |> put_req_header("range", "bytes=#{size}-") |> get(url)
+      assert invalid_offset.status == 416
+      assert get_resp_header(invalid_offset, "content-range") == ["bytes */#{size}"]
+    end
+
+    test "malformed and unsupported ranges return the full representation", %{
+      reader: reader,
+      url: url,
+      bytes: bytes
+    } do
+      for range <- ["bytes=invalid", "bytes=4-1", "bytes=0-0,2-3", "items=0-1"] do
+        full = reader |> put_req_header("range", range) |> get(url)
+        assert response(full, 200) == bytes
+        assert get_resp_header(full, "content-range") == []
+      end
+    end
+
+    test "If-Range requires the current strong ETag to resume", %{
+      reader: reader,
+      url: url,
+      bytes: bytes,
+      etag: etag
+    } do
+      resumed = put_req_header(reader, "range", "bytes=1-")
+      matched = resumed |> put_req_header("if-range", etag) |> get(url)
+      assert response(matched, 206) == binary_part(bytes, 1, byte_size(bytes) - 1)
+
+      for validator <- [~s("stale"), "W/" <> etag] do
+        full = resumed |> put_req_header("if-range", validator) |> get(url)
+        assert response(full, 200) == bytes
+        assert get_resp_header(full, "content-range") == []
+        assert get_resp_header(full, "content-length") == [to_string(byte_size(bytes))]
+        assert get_resp_header(full, "etag") == [etag]
+      end
+    end
+
+    test "range requests require read access and a digest selected for the marketplace", %{
+      conn: conn,
+      reader: reader,
+      url: url,
+      market: market
+    } do
+      assert conn |> put_req_header("range", "bytes=0-0") |> get(url) |> response(401)
+
+      {:ok, _} = Marketplaces.update(market, %{release_ids: []})
+      denied = reader |> put_req_header("range", "bytes=0-0") |> get(url)
+      assert %{"error" => %{"code" => "not_found"}} = json_response(denied, 404)
+      assert get_resp_header(denied, "content-range") == []
+      assert get_resp_header(denied, "etag") == []
+    end
+  end
+
   test "marketplace pins immediately distribute candidates while global stable stays independent",
        %{
          conn: conn
