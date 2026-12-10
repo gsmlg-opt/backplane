@@ -88,6 +88,22 @@ defmodule Backplane.DockerfileTest do
     end)
   end
 
+  test "declares writable image and skill archive volumes for the runtime user" do
+    runtime = File.read!(Path.expand("../Dockerfile", __DIR__)) |> stage("runtime")
+    [_, as_backplane] = String.split(runtime, "\nUSER backplane\n", parts: 2)
+
+    volumes =
+      for [_, paths] <- Regex.scan(~r/^VOLUME (.+)$/m, runtime),
+          path <- :json.decode(paths),
+          do: path
+
+    for directory <- ~w(images skills_blobs) do
+      path = "/app/.local/share/backplane/#{directory}"
+      assert path in volumes
+      assert as_backplane =~ "test -w #{path}"
+    end
+  end
+
   test "builds both web profiles through the guarded umbrella asset task" do
     dockerfile = File.read!(Path.expand("../Dockerfile", __DIR__))
 

@@ -189,7 +189,9 @@ RUN apt-get update \
   && groupadd --system --gid 10001 backplane \
   && useradd --system --uid 10001 --gid backplane --home-dir /app --shell /usr/sbin/nologin backplane
 
-RUN install -d -o backplane -g backplane -m 0700 /app/.local/share/backplane/images
+RUN install -d -o backplane -g backplane -m 0700 \
+  /app/.local/share/backplane/images \
+  /app/.local/share/backplane/skills_blobs
 
 WORKDIR /app
 
@@ -209,8 +211,9 @@ ENV BACKPLANE_BUILD_DATE="${BUILD_DATE}" \
 USER backplane
 
 RUN python3 -I -B lib/backplane_llama-*/priv/images/preview.py --self-test \
-  && test -w /app/.local/share/backplane/images
-VOLUME ["/app/.local/share/backplane/images"]
+  && test -w /app/.local/share/backplane/images \
+  && test -w /app/.local/share/backplane/skills_blobs
+VOLUME ["/app/.local/share/backplane/images", "/app/.local/share/backplane/skills_blobs"]
 
 EXPOSE 4100 4101
 

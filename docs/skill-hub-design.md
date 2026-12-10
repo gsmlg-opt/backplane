@@ -130,17 +130,11 @@ The generated `search_vector` (tsvector over name/description/content) and GIN i
 
 ### 6.3 Blob storage
 
-Behaviour `Backplane.Skills.Blob`, one impl in v1:
+`Backplane.Skills.Blob.LocalFS` stores skill archives under `sha256/<digest>.tar.gz`. GitHub sync downloads files into a temporary directory, packs each skill, and copies its archive into this store. Published revisions in PostgreSQL reference these files.
 
-```elixir
-@callback put(hash :: String.t(), Enumerable.t()) :: :ok | {:error, term()}
-@callback get(hash :: String.t()) :: {:ok, Enumerable.t()} | {:error, term()}
-@callback exists?(hash :: String.t()) :: boolean()
-@callback delete(hash :: String.t()) :: :ok | {:error, term()}
-```
+The default store is `skills_blobs` under Backplane’s platform user-data directory. In the gateway container, mount a persistent host directory or a named volume at `/app/.local/share/backplane/skills_blobs`. A host directory must be writable by container UID and GID `10001:10001`. Reuse the same mount when replacing the container, and back it up together with PostgreSQL.
 
-- `Blob.LocalFS` — root configurable via `system_settings`, default `priv/skills_blobs/`. Archive keyed by SHA-256, stored as uploaded. Streaming both directions so large skills never sit in memory.
-- `Blob.S3` — deferred to v2.
+Set `skills.blob.local_root` to an absolute path to use a different local directory. When moving an existing store, copy its full contents while the gateway is stopped and mount the new directory at the configured path before restarting.
 
 ### 6.4 Ingest
 
