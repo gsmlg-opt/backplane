@@ -153,13 +153,17 @@ Git 来源先把 ref 解析为 commit。同步市场时，从该 commit 读取�
 | API | 所需 scope | 行为 |
 | --- | --- | --- |
 | `GET /catalog`、`GET /resolve?plugin_id=...` | `plugin::read` | 仅返回已启用的插件。channel 默认 `stable`，resolve 可指定已发布的 `release_id` |
-| `GET /artifacts/:digest` | `plugin::read` | 已启用插件的已发布制品，支持 gzip、ETag/304 和 digest 校验 |
+| `GET /artifacts/:digest` | `plugin::read` | 已启用插件的已发布制品，支持 gzip、digest 校验、ETag/304 和单段 HTTP 字节范围请求 |
 | `GET /installations` | `plugin::read` | 已认证消费端只能读 `client:<client_id>` 的目标记录 |
 | `POST /installations/:id/report` | `plugin::install` | 同一目标限制；实际上报与 desired 分开 |
 | `GET /plugins`、`GET /plugins/:id/releases` | `plugin::manage` | 管理目录和候选/历史版本 |
 | `POST /releases`、`POST /compose`、`POST /releases/:id/publish` | `plugin::manage` | 上传、组合与发布 |
 | `GET/POST /sources`、`PATCH/DELETE /sources/:id`、`POST /sources/:id/sync` | `plugin::manage` | 来源管理与全量同步，sync 返回导入的 release 和诊断 |
 | `POST /installations` | `plugin::manage` | 设置 target、plugin_id、release_id 和 enabled |
+
+市场和全局制品下载均返回强 ETag 和 `Accept-Ranges: bytes`。续传时可发送
+`Range: bytes=N-`，并将原 ETag 作为 `If-Range`。匹配时返回 206 和实际字节范围；
+ETag 已变化时返回完整制品（200），起点超出制品时返回 416 和 `Content-Range: bytes */总长度`。
 
 上传字段为 `archive_base64`，可选 `publisher`、`identity`。
 组合字段为 `manifest`、`skills`（每项具有 `skill_id`、不可变 `revision`、`name`），
