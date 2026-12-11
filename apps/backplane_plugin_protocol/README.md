@@ -31,6 +31,13 @@ digest = Backplane.PluginProtocol.Archive.digest(artifact)
   message: string}`. Component errors can appear in a successful package.
 - `files`: the complete original relative-path-to-binary snapshot.
 
+When a skill's declared name differs from its immediate directory, its diagnostic
+has `code: :invalid_skill`, `component: "skill"`, `field: "name"`, the package-relative
+`path`, and `reason: :name_directory_mismatch`. Its `message` includes both names.
+Consumers can read the exact values from `context.declared_name` and
+`context.expected_name`. Downloading an existing artifact runs the same check on
+its original bytes. Other valid skills remain available.
+
 Manifest errors reject the package, except unknown top-level fields and non-object
 `extensions`. Unimplemented extension values are not validated. Invalid individual
 skills or MCP servers are skipped. Invalid `mcp.json` disables only MCP. Schemas

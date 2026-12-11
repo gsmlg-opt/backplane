@@ -366,11 +366,20 @@ defmodule Backplane.SkillProtocol.Bundle do
     end
   end
 
-  defp validate_directory_name(%Document{name: name}, root, opts) do
-    if Keyword.get(opts, :validate_directory_name, true) == false or name == root do
+  defp validate_directory_name(%Document{name: name} = document, root, opts) do
+    if Keyword.get(opts, :validate_directory_name, true) == false do
       :ok
     else
-      error(:invalid_bundle, "document name does not match bundle root", %{name: name, root: root})
+      case Validator.validate_path(document, root <> "/SKILL.md") do
+        :ok ->
+          :ok
+
+        {:error, _diagnostic} ->
+          error(:invalid_bundle, "document name does not match bundle root", %{
+            name: name,
+            root: root
+          })
+      end
     end
   end
 

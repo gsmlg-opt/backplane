@@ -1,5 +1,11 @@
 defmodule Backplane.SkillProtocol.Validator do
-  @moduledoc "Separate strict and legacy validation profiles."
+  @moduledoc """
+  Separate document validation profiles and package-relative name validation.
+
+  `validate/2` checks document metadata. `validate_path/2` independently checks
+  whether the declared name matches the document's immediate parent directory.
+  Hosts opt into the path check; legacy discovery keeps its existing behavior.
+  """
 
   alias Backplane.SkillProtocol.{Diagnostic, Document, Error}
 
@@ -19,6 +25,71 @@ defmodule Backplane.SkillProtocol.Validator do
          context: %{diagnostics: diagnostics}
        )}
     end
+  end
+
+  @doc """
+  Checks a document or declared name against its package-relative document path.
+
+  The path must contain a parent directory and use safe, nonempty `/`-separated
+  segments. Absolute paths, traversal, drive prefixes, backslashes, invalid UTF-8,
+  and NUL return an `:invalid_path` diagnostic. Percent sequences and other valid
+  filename bytes are compared literally, without URL decoding. This check does
+  not access the filesystem or validate metadata, the name's format, or the
+  document's filename; use `validate/2` separately.
+
+  A mismatch returns a `:name_directory_mismatch` diagnostic with `:field`,
+  `:path`, `:declared_name`, and `:expected_name` in its context. The document
+  and source bytes are never rewritten.
+
+      iex> Backplane.SkillProtocol.Validator.validate_path("example", "skills/example/SKILL.md")
+      :ok
+  """
+  @spec validate_path(Document.t() | String.t(), String.t()) ::
+          :ok | {:error, Diagnostic.t()}
+  def validate_path(%Document{name: name}, path), do: validate_path(name, path)
+
+  def validate_path(name, path) do
+    with {:ok, expected} <- parent_name(path) do
+      if name == expected do
+        :ok
+      else
+        {:error,
+         diag(
+           :name_directory_mismatch,
+           "declared name #{inspect(name)} does not match parent directory #{inspect(expected)}",
+           :error,
+           %{field: "name", path: path, declared_name: name, expected_name: expected}
+         )}
+      end
+    end
+  end
+
+  defp parent_name(path) when is_binary(path) do
+    with true <- String.valid?(path),
+         :relative <- Path.type(path),
+         false <- String.contains?(path, ["\\", <<0>>]),
+         segments when length(segments) > 1 <- String.split(path, "/", trim: false),
+         true <- Enum.all?(segments, &safe_path_segment?/1) do
+      {:ok, Enum.at(segments, -2)}
+    else
+      _ -> invalid_path(path)
+    end
+  end
+
+  defp parent_name(path), do: invalid_path(path)
+
+  defp safe_path_segment?(segment) do
+    segment not in ["", ".", ".."] and not Regex.match?(~r/^[A-Za-z]:/, segment)
+  end
+
+  defp invalid_path(path) do
+    {:error,
+     diag(
+       :invalid_path,
+       "skill path must be a safe package-relative path with a parent directory",
+       :error,
+       %{field: "path", path: path}
+     )}
   end
 
   defp diagnostics(document, profile, opts) do

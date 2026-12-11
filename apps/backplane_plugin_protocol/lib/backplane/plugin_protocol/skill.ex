@@ -1,6 +1,7 @@
 defmodule Backplane.PluginProtocol.Skill do
   @moduledoc false
   alias Backplane.PluginProtocol.Manifest
+  alias Backplane.SkillProtocol.{Diagnostic, Validator}
 
   @name ~r/\A[\p{Ll}\p{N}]+(?:-[\p{Ll}\p{N}]+)*\z/u
 
@@ -25,6 +26,11 @@ defmodule Backplane.PluginProtocol.Skill do
          files: resources
        }}
     else
+      {:error, %Diagnostic{code: reason, message: message, context: context}} ->
+        {:error,
+         diagnostic(:invalid_skill, path, context.field, message)
+         |> Map.merge(%{reason: reason, context: context})}
+
       {:error, field, message} ->
         {:error, diagnostic(:invalid_skill, path, field, message)}
     end
@@ -108,12 +114,7 @@ defmodule Backplane.PluginProtocol.Skill do
              "name",
              "name must be lowercase kebab-case with at most 64 characters"
            ),
-         :ok <-
-           check(
-             name == Path.basename(Path.dirname(path)),
-             "name",
-             "name must match the immediate skill directory"
-           ),
+         :ok <- Validator.validate_path(name, path),
          :ok <-
            check(
              text?(data["description"], 1024),

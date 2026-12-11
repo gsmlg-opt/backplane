@@ -12,6 +12,19 @@ defmodule Backplane.SkillProtocol.DiscoveryTest do
     File.write!(path, "---\nname: #{name}\ndescription: #{name}\n---\nBody")
   end
 
+  test "default legacy discovery retains published names that differ from their directories", %{
+    tmp_dir: tmp_dir
+  } do
+    root = Path.join(tmp_dir, "published")
+    write_skill(root, "old-directory", "Published Skill")
+
+    assert {:ok, [descriptor], []} =
+             Local.discover_with_diagnostics([%{source_id: "legacy", path: root}])
+
+    assert descriptor.name == "Published Skill"
+    assert descriptor.ref.skill_id == "old-directory"
+  end
+
   test "discovery order and precedence are deterministic and equal ranks conflict", %{
     tmp_dir: tmp_dir
   } do

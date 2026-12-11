@@ -41,7 +41,10 @@ defmodule Backplane.PluginProtocol.ClientTest do
           "$schema" => "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
           "name" => "example"
         }),
-      "assets/file" => "full resource"
+      "assets/file" => "full resource",
+      "skills/taste-skill/SKILL.md" =>
+        "---\nname: design-taste-frontend\ndescription: Design guidance.\n---\nBody\n",
+      "skills/healthy/SKILL.md" => "---\nname: healthy\ndescription: Healthy skill.\n---\nBody\n"
     }
 
     assert {:ok, archive} = Archive.pack(files)
@@ -63,9 +66,25 @@ defmodule Backplane.PluginProtocol.ClientTest do
               files: ^files,
               artifact: ^archive,
               artifact_digest: ^digest,
-              package: %{manifest: %{"name" => "example"}}
+              package: %{
+                manifest: %{"name" => "example"},
+                skills: [%{name: "healthy"}],
+                diagnostics: [
+                  %{
+                    code: :invalid_skill,
+                    reason: :name_directory_mismatch,
+                    component: "skill",
+                    field: "name",
+                    path: "skills/taste-skill/SKILL.md",
+                    context: %{declared_name: "design-taste-frontend", expected_name: "taste-skill"},
+                    message: message
+                  }
+                ]
+              }
             }} = Client.download(client, digest)
 
+    assert message =~ "design-taste-frontend"
+    assert message =~ "taste-skill"
     assert_received %{url: url}
     assert String.ends_with?(url, "/artifacts/" <> digest)
     assert {:error, :digest_mismatch} = Client.download(client, String.duplicate("0", 64))

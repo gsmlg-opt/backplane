@@ -10,6 +10,7 @@ defmodule BackplanePluginProtocol.MixProject do
       elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
       deps: [
+        skill_protocol_dependency(),
         {:formata, "~> 0.4"},
         {:ex_doc, ">= 0.0.0", only: [:dev, :test], runtime: false}
       ],
@@ -25,10 +26,20 @@ defmodule BackplanePluginProtocol.MixProject do
 
   def application, do: [extra_applications: [:crypto]]
 
-  defp umbrella_paths do
-    root = Path.expand("../..", __DIR__)
+  defp umbrella? do
+    Path.basename(Path.dirname(__DIR__)) == "apps" and
+      File.regular?(Path.expand("../../mix.exs", __DIR__)) and
+      File.regular?(Path.expand("../backplane_skill_protocol/mix.exs", __DIR__))
+  end
 
-    if File.regular?(Path.join(root, "mix.exs")) and File.dir?(Path.join(root, "apps")) do
+  defp skill_protocol_dependency do
+    if umbrella?(),
+      do: {:backplane_skill_protocol, in_umbrella: true},
+      else: {:backplane_skill_protocol, "~> 1.10.133"}
+  end
+
+  defp umbrella_paths do
+    if umbrella?() do
       [
         build_path: "../../_build",
         config_path: "../../config/config.exs",

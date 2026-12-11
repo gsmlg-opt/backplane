@@ -7,6 +7,25 @@ defmodule Backplane.SkillProtocol.BundleTest do
 
   @moduletag :tmp_dir
 
+  test "directory validation retains the bundle error contract and explicit compatibility override",
+       %{
+         tmp_dir: tmp_dir
+       } do
+    archive = archive!(tmp_dir, [{"expected-skill/SKILL.md", skill_md("declared-skill")}])
+
+    assert {:error,
+            %Error{
+              code: :invalid_bundle,
+              phase: :bundle,
+              message: "document name does not match bundle root",
+              context: %{name: "declared-skill", root: "expected-skill"}
+            }} = Bundle.inspect(archive)
+
+    assert {:ok, bundle} = Bundle.inspect(archive, validate_directory_name: false)
+    assert bundle.document.name == "declared-skill"
+    assert bundle.manifest.root == "expected-skill"
+  end
+
   test "complete bundle inventories and prepares every resource without executing scripts", %{
     tmp_dir: tmp_dir
   } do

@@ -8,6 +8,47 @@ The library starts no directory or network work when its OTP application
 starts. Hosts can use the one-shot APIs or explicitly supervise a shared
 directory. The library supplies no Skill execution or tool authority.
 
+## Document and package-path validation
+
+`Backplane.SkillProtocol.Validator.validate/2` validates document metadata with
+the `:standard` or `:legacy` profile. Call `validate_path/2` separately when a
+package requires the declared name to match the immediate directory containing
+the document. It accepts a parsed `Document` or its declared name and a
+package-relative path; it performs no filesystem reads and preserves source bytes.
+
+```elixir
+alias Backplane.SkillProtocol.{Parser, Validator}
+
+{:ok, document} = Parser.parse(markdown)
+{:ok, document} = Validator.validate(document)
+:ok = Validator.validate_path(document, "skills/example-skill/SKILL.md")
+
+{:error, diagnostic} =
+  Validator.validate_path("declared-skill", "skills/expected-skill/SKILL.md")
+
+diagnostic.code
+# => :name_directory_mismatch
+diagnostic.context
+# => %{field: "name", path: "skills/expected-skill/SKILL.md",
+#      declared_name: "declared-skill", expected_name: "expected-skill"}
+```
+
+The mismatch message includes both names. Invalid UTF-8, absolute paths,
+traversal, empty or dot segments, drive prefixes, backslashes, NUL, and paths
+without a parent directory return an `:invalid_path`
+diagnostic with `%{field: "path", path: supplied_path}`. Paths use `/` separators;
+for example, `"SKILL.md"` alone has no parent and cannot establish a name match.
+This API checks only the path/name relationship; it does not enforce name syntax,
+document metadata, or a particular filename. It does not URL-decode paths:
+`"skills/%2e-literal/SKILL.md"` has the literal parent name `"%2e-literal"`.
+Other valid filename bytes, including non-NUL control characters, are also compared
+literally.
+
+Default legacy discovery remains permissive about directory/name differences.
+Existing published documents are not rewritten or subjected to a new discovery
+rule. Bundle inspection uses the same path/name check while retaining its existing
+`:invalid_bundle` error contract and `validate_directory_name: false` override.
+
 ## Supervised directory for Sigma
 
 Add the directory to the application supervision tree and register each
