@@ -50,6 +50,7 @@ A minimal `host_agent.toml` looks like this.
 host_id = "<host id from the hub>"
 machine_name = "my-workstation"
 hub_url = "https://backplane.example.com"
+wire_format = "etf_v1"
 token = "<host auth token>"
 interval_ms = 60000
 work_dir = "~/.local/share/backplane/host_agent"
@@ -67,6 +68,12 @@ runtime = "agent-skills"
 path = "~/.agents/skills"
 enabled = true
 ```
+
+New configs select `etf_v1` for a dual-format gateway. Files that omit
+`agent.wire_format` use `json_v2`. When connecting to a JSON-only gateway,
+set it explicitly to `json_v2` and restart the agent. A handshake rejection
+leaves existing durable queues available for the next connection.
+See the [wire contract, compatibility matrix and verification](../host-agent-etf.md).
 
 Set `memory.bound_scope` to exactly the host's registered `memory_scope` in
 Backplane Admin. A mismatch is rejected as `memory_scope_mismatch`. After
