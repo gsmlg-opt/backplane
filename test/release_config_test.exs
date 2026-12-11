@@ -1015,13 +1015,13 @@ defmodule Backplane.ReleaseConfigTest do
 
     for package <- [
           "backplane_agent_runtime",
-          "backplane_ai_protocol",
-          "backplane_skill_protocol"
+          "backplane_ai_protocol"
         ] do
       assert release_workflow =~ "name: #{package}"
       assert release_workflow =~ "Publish ${{ matrix.package.name }} to Hex"
     end
 
+    assert release_workflow =~ "name: Publish backplane_skill_protocol to Hex"
     assert release_workflow =~ "name: Publish backplane_mcp_protocol to Hex"
 
     assert release_workflow =~ "Install package publishing dependencies"

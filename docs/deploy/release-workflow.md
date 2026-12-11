@@ -32,14 +32,19 @@ Test suite may also cover domain unit tests; publication does not rerun that sui
 3. Build shared static assets once, build the two Backplane OTP targets, prepare
    the Docker image, and build the Hex packages and their documentation.
    A full release publishes `day_ex` to Hex.pm and HexDocs at the Backplane version.
-   Runtime and MCP tarballs are prepared outside the umbrella so their published
-   dependencies are Hex requirements. These jobs do not run test suites.
+   Skill, Plugin, Runtime and MCP tarballs are prepared outside the umbrella so
+   their published dependencies are Hex requirements. Documentation preflight uses
+   the current umbrella sources, including SDK changes not yet on Hex. These jobs
+   do not run test suites.
 4. Validate archive versions/checksums and stage the twelve core assets in a
    **draft** GitHub Release. A matching `core-release-manifest` Actions artifact
    binds the source, version and original workflow run. Host Agent archives and
    test reports are not core assets.
-5. Publish Hex dependencies before their consumers. Each package must match its
-   preflight artifact. A pre-existing matching version is reused; different
+5. Publish Skill Protocol first, then Plugin Protocol, then MCP Protocol, followed
+   by the remaining SDKs in parallel. Plugin Protocol requires Skill Protocol
+   `~> 1.10.133`; publishing and generating its documentation use an independent
+   package directory so resolution exercises the published Skill SDK. Each package
+   must match its preflight artifact. A pre-existing matching version is reused; different
    content fails without overwriting. Package and documentation availability are
    checked before proceeding. Registry API checksums cover the outer archive;
    the package's internal `CHECKSUM` identifies its qualified contents.
@@ -93,7 +98,12 @@ The qualified Hex recovery verifier accepts the new manifest layout without
 requiring Host Agent builds or Memory reports. It retains the original complete
 asset/report checks for older releases. The standalone historical Hex recovery
 workflow remains a separate operator tool; the main workflow's failed-job retry
-is the normal recovery path for new releases.
+is the normal recovery path for new releases. Qualified recovery also publishes
+Skill Protocol before Plugin Protocol. It keeps the qualified manifests unchanged:
+older plugin packages without a Skill SDK dependency retain their original app
+publishing directory; plugin manifests declaring that dependency are exported from
+the qualified commit into an independent directory. Missing historical packages
+and runtime-only recovery do not acquire new SDK requirements.
 
 Host Agent publication can be retried independently with the original version
 and SHA. Available platforms are attached to the existing release and its marked
