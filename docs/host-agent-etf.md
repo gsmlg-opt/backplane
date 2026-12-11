@@ -4,6 +4,8 @@
 
 ## 建连与协商
 
+**JSON 兼容已弃用。** 下表描述 1.10.x 的双格式实现。自 Backplane 1.11.0 起，Host Agent 私有 WebSocket 将只使用 `etf_v1`，移除 `json_v2`（`vsn=2.0.0`）。请在升级网关前将现有 agent 切换到 ETF 并验证重连。[Host Agent 部署说明](deploy/host_agent.md)
+
 独立 agent 通过原地址 `/host-agent/socket/websocket` 和原 host token 建连。握手中的 `vsn` 决定 Phoenix serializer。建连后，join 才能协商 Host API 和 bundle 的业务表示。
 
 | Agent 配置 | 握手 vsn | 帧和业务版本 |

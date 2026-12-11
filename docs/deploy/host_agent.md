@@ -69,7 +69,13 @@ path = "~/.agents/skills"
 enabled = true
 ```
 
-New configs select `etf_v1` for a dual-format gateway. Files that omit
+**Deprecated in 1.10.x.** Backplane 1.11.0 will remove `json_v2` from the
+private Host Agent WebSocket and accept only `etf_v1`. Before upgrading the
+gateway to 1.11.0, upgrade JSON-only agents, set `agent.wire_format` to
+`etf_v1` on each host, and confirm it reconnects to the dual-format gateway
+after restarting the agent.
+
+New configs select `etf_v1` for a dual-format gateway. In 1.10.x, files that omit
 `agent.wire_format` use `json_v2`. When connecting to a JSON-only gateway,
 set it explicitly to `json_v2` and restart the agent. A handshake rejection
 leaves existing durable queues available for the next connection.
