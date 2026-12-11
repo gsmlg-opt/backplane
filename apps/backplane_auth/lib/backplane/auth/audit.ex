@@ -62,6 +62,9 @@ defmodule Backplane.Auth.Audit do
 
   defp maybe_filter(query, field, filters) do
     case Map.get(filters, field) do
+      [_ | _] = values when field == :severity ->
+        where(query, [event], event.severity in ^values)
+
       value when is_binary(value) and value != "" ->
         where(query, [event], field(event, ^field) == ^value)
 

@@ -294,7 +294,9 @@ defmodule Backplane.MCP.LogQuery do
   defp maybe_filter_until(query, until), do: where(query, [r], r.inserted_at <= ^until)
 
   defp maybe_filter_outcome(query, nil), do: query
-  defp maybe_filter_outcome(query, outcome), do: where(query, [r], r.outcome == ^outcome)
+
+  defp maybe_filter_outcome(query, outcome),
+    do: where(query, [r], r.outcome in ^List.wrap(outcome))
 
   defp maybe_filter_trace(query, nil), do: query
   defp maybe_filter_trace(query, trace_id), do: where(query, [r], r.trace_id == ^trace_id)
@@ -306,7 +308,7 @@ defmodule Backplane.MCP.LogQuery do
   defp maybe_filter_era(query, era), do: where(query, [r], r.era == ^era)
 
   defp maybe_filter_auth_kind(query, nil), do: query
-  defp maybe_filter_auth_kind(query, kind), do: where(query, [r], r.auth_kind == ^kind)
+  defp maybe_filter_auth_kind(query, kind), do: where(query, [r], r.auth_kind in ^List.wrap(kind))
 
   defp maybe_filter_tool_labels(query, nil, nil), do: query
 
@@ -347,6 +349,7 @@ defmodule Backplane.MCP.LogQuery do
     ToolCall
     |> where(^linked)
     |> maybe_filter_tool_name(filters[:tool_name])
+    |> maybe_filter_tool_outcome(filters[:outcome])
   end
 
   defp list_tool_call_rows(query, opts) do
@@ -394,7 +397,9 @@ defmodule Backplane.MCP.LogQuery do
   defp maybe_filter_tool_until(query, until), do: where(query, [t], t.inserted_at <= ^until)
 
   defp maybe_filter_tool_outcome(query, nil), do: query
-  defp maybe_filter_tool_outcome(query, outcome), do: where(query, [t], t.outcome == ^outcome)
+
+  defp maybe_filter_tool_outcome(query, outcome),
+    do: where(query, [t], t.outcome in ^List.wrap(outcome))
 
   defp round_or_zero(nil), do: 0
 

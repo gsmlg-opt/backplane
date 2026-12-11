@@ -96,6 +96,8 @@ defmodule Backplane.Memory.Records.Search do
     |> filter_equal(:host_id, filters["host_id"])
     |> filter_equal(:agent_id, filters["agent_id"])
     |> filter_equal(:kind, filters["kind"])
+    |> filter_equal(:status, filters["status"])
+    |> filter_equal(:writer, filters["writer"])
     |> filter_subject(filters["subject"])
     |> filter_time(:since, filters["since"])
     |> filter_time(:until, filters["until"])
@@ -223,6 +225,10 @@ defmodule Backplane.Memory.Records.Search do
 
   @doc false
   def filter_equal(q, _field, nil), do: q
+
+  def filter_equal(q, field, values) when is_list(values) and field in [:kind, :status, :writer],
+    do: where(q, [r], field(r, ^field) in ^values)
+
   def filter_equal(q, field, value), do: where(q, [r], field(r, ^field) == ^value)
 
   @doc false

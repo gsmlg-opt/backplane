@@ -391,7 +391,9 @@ defmodule Backplane.LLM.LogQuery do
   defp maybe_filter_until(query, until), do: where(query, [l], l.inserted_at <= ^until)
 
   defp maybe_filter_outcome(query, nil), do: query
-  defp maybe_filter_outcome(query, outcome), do: where(query, [l], l.outcome == ^outcome)
+
+  defp maybe_filter_outcome(query, outcome),
+    do: where(query, [l], l.outcome in ^List.wrap(outcome))
 
   defp maybe_filter_trace(query, nil), do: query
   defp maybe_filter_trace(query, trace_id), do: where(query, [l], l.trace_id == ^trace_id)

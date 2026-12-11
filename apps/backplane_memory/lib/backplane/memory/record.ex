@@ -50,6 +50,10 @@ defmodule Backplane.Memory.Record do
   @castable ~w(kind title content subjects subject_keys property tags confidence writer host_id agent_id integration
                session_id client_id source_event_ids request_key observed_at)a
 
+  def kinds, do: @kinds
+  def statuses, do: @statuses
+  def writers, do: @writers
+
   def changeset(record, attrs) do
     record
     |> cast(attrs, @castable)

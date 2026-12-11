@@ -309,6 +309,7 @@ defmodule Backplane.Skills do
     base =
       Skill
       |> maybe_enabled_filter(include_disabled?)
+      |> maybe_status_filter(Keyword.get(opts, :statuses, []))
       |> maybe_source_kind_filter(source_kind)
       |> maybe_upstream_filter(upstream_id)
       |> maybe_category_filter(category)
@@ -566,8 +567,32 @@ defmodule Backplane.Skills do
   defp locally_managed(query),
     do: where(query, [s], fragment("? IS DISTINCT FROM 'github'", s.source_kind))
 
-  defp maybe_source_kind_filter(query, nil), do: query
-  defp maybe_source_kind_filter(query, ""), do: query
+  defp maybe_status_filter(query, []), do: query
+
+  defp maybe_status_filter(query, statuses) do
+    include_disabled = "disabled" in statuses
+
+    where(
+      query,
+      [s],
+      (s.enabled and s.publication_status in ^statuses) or (not s.enabled and ^include_disabled)
+    )
+  end
+
+  defp maybe_source_kind_filter(query, value) when value in [nil, "", []], do: query
+
+  defp maybe_source_kind_filter(query, sources) when is_list(sources) do
+    kinds = for kind when is_binary(kind) <- sources, do: kind
+    upstream_ids = for {:upstream, id} <- sources, do: id
+
+    where(
+      query,
+      [s],
+      s.source_kind in ^kinds or
+        (s.source_kind == "github" and fragment("?->>'github_source_id'", s.meta) in ^upstream_ids)
+    )
+  end
+
   defp maybe_source_kind_filter(query, kind), do: where(query, [s], s.source_kind == ^kind)
 
   defp maybe_upstream_filter(query, nil), do: query
@@ -580,13 +605,20 @@ defmodule Backplane.Skills do
     )
   end
 
-  defp maybe_category_filter(query, nil), do: query
-  defp maybe_category_filter(query, ""), do: query
-  defp maybe_category_filter(query, cat), do: where(query, [s], s.category == ^cat)
+  defp maybe_category_filter(query, value) when value in [nil, "", []], do: query
 
-  defp maybe_tag_filter(query, nil), do: query
-  defp maybe_tag_filter(query, ""), do: query
-  defp maybe_tag_filter(query, tag), do: where(query, [s], ^tag in s.tags)
+  defp maybe_category_filter(query, categories),
+    do: where(query, [s], s.category in ^List.wrap(categories))
+
+  defp maybe_tag_filter(query, value) when value in [nil, "", []], do: query
+
+  defp maybe_tag_filter(query, tags) do
+    where(
+      query,
+      [s],
+      fragment("? && ?::text[]", s.tags, type(^List.wrap(tags), {:array, :string}))
+    )
+  end
 
   defp maybe_text_filter(query, nil), do: query
   defp maybe_text_filter(query, ""), do: query

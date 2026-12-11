@@ -42,6 +42,9 @@ defmodule Backplane.Skills.Skill do
   @required_fields ~w(id slug name content)a
   @optional_fields ~w(description tags category content_hash enabled version license homepage author meta archive_ref size_bytes file_count source_kind source_uri source_rev)a
   @archive_ref_pattern ~r/^sha256\/[a-f0-9]{64}\.tar\.gz$/
+  @publication_statuses ~w(ready invalid pending withdrawn)
+
+  def publication_statuses, do: @publication_statuses
 
   @spec changeset(t() | Ecto.Changeset.t(), map()) :: Ecto.Changeset.t()
   def changeset(skill, attrs) do
@@ -66,7 +69,7 @@ defmodule Backplane.Skills.Skill do
   def publication_changeset(skill, attrs) do
     skill
     |> cast(attrs, ~w(current_revision publication_status publication_diagnostic)a)
-    |> validate_inclusion(:publication_status, ~w(ready invalid pending withdrawn))
+    |> validate_inclusion(:publication_status, @publication_statuses)
   end
 
   defp enable_github_skill(changeset) do

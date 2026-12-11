@@ -718,6 +718,10 @@ defmodule Backplane.Diagnostics.Issues do
   end
 
   defp filter(query, _key, nil), do: query
+
+  defp filter(query, key, values) when is_list(values),
+    do: where(query, [row], field(row, ^key) in ^values)
+
   defp filter(query, key, value), do: where(query, [row], field(row, ^key) == ^value)
 
   defp before(query, {datetime, id}),

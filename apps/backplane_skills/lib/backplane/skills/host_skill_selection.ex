@@ -118,8 +118,8 @@ defmodule Backplane.Skills.HostSkillSelection do
     end)
   end
 
-  def catalog(%Host{} = host, query, page, per_page) do
-    base = available(host)
+  def catalog(%Host{} = host, query, page, per_page, inventory_filter \\ nil) do
+    base = filter_inventory(available(host), inventory_filter)
 
     base =
       if query == "" do
@@ -143,6 +143,16 @@ defmodule Backplane.Skills.HostSkillSelection do
       |> Repo.all()
 
     %{skills: skills, total: total}
+  end
+
+  defp filter_inventory(query, nil), do: query
+
+  defp filter_inventory(query, %{slugs: slugs, present?: present?, unreported?: unreported?}) do
+    where(
+      query,
+      [skill: s],
+      (^present? and s.slug in ^slugs) or (^unreported? and s.slug not in ^slugs)
+    )
   end
 
   def deployments(%Host{} = host) do

@@ -35,10 +35,10 @@ defmodule Backplane.Diagnostics.Queries do
 
   defp issue_filters(params) do
     for field <- @filter_fields,
-        value = params[Atom.to_string(field)],
-        is_binary(value),
-        byte_size(value) <= 64,
-        do: {field, value}
+        values = List.wrap(params[Atom.to_string(field)]),
+        values != [],
+        Enum.all?(values, &(is_binary(&1) and byte_size(&1) <= 64)),
+        do: {field, values}
   end
 
   def get_issue(value) do
