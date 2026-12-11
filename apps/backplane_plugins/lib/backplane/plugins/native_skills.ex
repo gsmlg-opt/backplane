@@ -1,7 +1,7 @@
 defmodule Backplane.Plugins.NativeSkills do
   @moduledoc "Projects selected Codex skills while preserving their native documents and resources."
 
-  alias Backplane.PluginProtocol.{Path, Skill}
+  alias Backplane.PluginProtocol.{Archive, Path, Skill}
   alias Backplane.PluginProtocol.Skill.Projection
 
   def extension, do: Projection.extension()
@@ -54,7 +54,10 @@ defmodule Backplane.Plugins.NativeSkills do
             reject(plan, state, "backup_collision")
 
           plan.changed? ->
-            project(plan, state)
+            case archive_error(plan, files) do
+              nil -> project(plan, state)
+              error -> reject(plan, state, error)
+            end
 
           true ->
             state
@@ -178,6 +181,24 @@ defmodule Backplane.Plugins.NativeSkills do
 
     not Path.safe?(path) or Map.has_key?(files, path) or MapSet.member?(directories, path) or
       ancestor_file?(path, files)
+  end
+
+  defp archive_error(plan, files) do
+    cond do
+      not Map.has_key?(files, plan.target) and not Archive.path_supported?(plan.target) ->
+        "name_path_limit"
+
+      plan.backup? and not Archive.path_supported?(Projection.backup_path(plan.source)) ->
+        "backup_path_limit"
+
+      Enum.any?(plan.copies, fn {destination, _resource} ->
+        not Map.has_key?(files, destination) and not Archive.path_supported?(destination)
+      end) ->
+        "resource_path_limit"
+
+      true ->
+        nil
+    end
   end
 
   defp ancestor_file?(path, files) do

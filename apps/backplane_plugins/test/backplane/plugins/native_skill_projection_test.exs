@@ -204,6 +204,44 @@ defmodule Backplane.Plugins.NativeSkillProjectionTest do
              PluginProtocol.load(files)
   end
 
+  test "new identity, backup and resource paths respect USTAR while preserving siblings" do
+    long_greek = String.duplicate("ἀ", 64)
+    backup_greek = String.duplicate("ἀ", 49)
+    long_ascii = String.duplicate("a", 64)
+
+    cases = [
+      {"skills/source/SKILL.md", document(long_greek), %{}, "name"},
+      {"skills/" <> backup_greek <> "/SKILL.md",
+       document(backup_greek, "metadata:\n  tags: [demo]\n"), %{}, "content"},
+      {"skills/source/SKILL.md", document(long_ascii),
+       %{("skills/source/" <> String.duplicate("r", 100) <> "/guide.txt") => "Guide."},
+       "resources"}
+    ]
+
+    for {path, original, resources, field} <- cases do
+      files =
+        native(
+          Map.merge(resources, %{
+            path => original,
+            "skills/healthy/SKILL.md" => document("healthy")
+          })
+        )
+
+      assert {:ok, _original_artifact} = PluginProtocol.Archive.pack(files)
+      assert {:ok, normalized} = Package.normalize(files)
+      assert Map.take(normalized, Map.keys(files)) == files
+      assert {:ok, _artifact} = PluginProtocol.Archive.pack(normalized)
+      assert {:ok, package} = PluginProtocol.load(normalized)
+      assert [%{name: "healthy"}] = package.skills
+      assert [%{code: :native_skill_archive_path_limit, field: ^field}] = package.diagnostics
+    end
+
+    assert PluginProtocol.Skill.valid_name?(long_greek)
+    refute PluginProtocol.Archive.path_supported?("skills/" <> long_greek <> "/SKILL.md")
+    refute PluginProtocol.Archive.path_supported?("../outside")
+    assert PluginProtocol.Archive.path_supported?("skills/healthy/SKILL.md")
+  end
+
   test "an unrepresentable native document obtains a new artifact digest with one precise diagnostic" do
     original = document("Zotero", "disable-model-invocation: true\n")
     assert {:ok, normalized} = Package.normalize(native(%{"skills/zotero/SKILL.md" => original}))

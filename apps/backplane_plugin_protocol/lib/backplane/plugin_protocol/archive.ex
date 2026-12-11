@@ -11,6 +11,20 @@ defmodule Backplane.PluginProtocol.Archive do
   alias Backplane.PluginProtocol.Path, as: PackagePath
   @block 512
 
+  @doc "Whether a safe package path fits the USTAR name and prefix fields."
+  def path_supported?(path) when is_binary(path) do
+    if PackagePath.safe?(path) do
+      split_name(path)
+      true
+    else
+      false
+    end
+  rescue
+    ArgumentError -> false
+  end
+
+  def path_supported?(_path), do: false
+
   def pack(files, opts \\ []) do
     modes = Keyword.get(opts, :modes, %{})
 

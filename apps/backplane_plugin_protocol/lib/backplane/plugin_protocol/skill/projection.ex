@@ -15,7 +15,16 @@ defmodule Backplane.PluginProtocol.Skill.Projection do
        "portable skill resources collide with existing files"},
     "backup_collision" =>
       {:native_skill_backup_collision, "content",
-       "native skill preservation path is already occupied"}
+       "native skill preservation path is already occupied"},
+    "name_path_limit" =>
+      {:native_skill_archive_path_limit, "name",
+       "native skill identity cannot be represented by portable archive paths"},
+    "backup_path_limit" =>
+      {:native_skill_archive_path_limit, "content",
+       "native skill preservation path exceeds portable archive limits"},
+    "resource_path_limit" =>
+      {:native_skill_archive_path_limit, "resources",
+       "projected native skill resources exceed portable archive path limits"}
   }
 
   def extension, do: @extension
