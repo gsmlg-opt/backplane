@@ -12,7 +12,7 @@ defmodule Backplane.PluginProtocol do
     with :ok <- Backplane.PluginProtocol.Path.validate_files(files, opts),
          {:ok, manifest} <- decode_manifest(files),
          {:ok, diagnostics} <- Manifest.validate(manifest) do
-      {skills, skill_diagnostics} = discover_skills(files)
+      {skills, skill_diagnostics} = discover_skills(files, manifest)
       {servers, mcp_diagnostics} = discover_mcp(files, opts)
 
       {:ok,
@@ -90,14 +90,17 @@ defmodule Backplane.PluginProtocol do
     end
   end
 
-  defp discover_skills(files) do
+  defp discover_skills(files, manifest) do
     if Map.has_key?(files, "skills") do
       {[],
        [Manifest.diag(:error, :invalid_skills_location, "skills", "skills must be a directory")]}
     else
+      {native_paths, diagnostics} = Skill.native_projection(manifest, files)
+
       files
+      |> Map.drop(MapSet.to_list(native_paths))
       |> Enum.sort()
-      |> Enum.reduce({[], []}, fn {path, bytes}, {skills, diagnostics} ->
+      |> Enum.reduce({[], diagnostics}, fn {path, bytes}, {skills, diagnostics} ->
         case String.split(path, "/") do
           ["skills", _, "SKILL.md"] ->
             case Skill.parse(path, bytes, files) do

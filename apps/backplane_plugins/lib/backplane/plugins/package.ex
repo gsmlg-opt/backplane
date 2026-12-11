@@ -2,7 +2,7 @@ defmodule Backplane.Plugins.Package do
   @moduledoc "Preserve native plugin files while adding portable discovery metadata."
 
   alias Backplane.PluginProtocol.{Manifest, Path}
-  alias Backplane.Plugins.NativeMCP
+  alias Backplane.Plugins.{NativeMCP, NativeSkills}
 
   @native_manifests [
     ".codex-plugin/plugin.json",
@@ -39,13 +39,15 @@ defmodule Backplane.Plugins.Package do
 
   defp normalize_native(files, modes, path) do
     with {:ok, manifest} when is_map(manifest) <- Formata.JSON.decode(files[path]),
-         {:ok, files, modes} <- native_skills(files, modes, path, manifest["skills"]),
+         {:ok, files, modes, skill_index} <-
+           native_skills(files, modes, path, manifest["skills"]),
          {:ok, files, extensions} <- native_mcp(files, manifest) do
       portable =
         manifest
         |> Map.take(@portable_fields)
         |> Map.put("$schema", Manifest.schema())
         |> Map.merge(extensions)
+        |> put_skill_index(skill_index)
 
       files = Map.put(files, "plugin.json", Formata.JSON.encode!(portable))
       with :ok <- Path.validate_files(files), do: {:ok, files, modes}
@@ -55,18 +57,41 @@ defmodule Backplane.Plugins.Package do
     end
   end
 
-  defp native_skills(files, modes, _, nil), do: {:ok, files, modes}
+  defp put_skill_index(manifest, nil), do: manifest
 
-  defp native_skills(files, modes, _, dir) when dir in @default_skill_dirs,
-    do: {:ok, files, modes}
+  defp put_skill_index(manifest, index) do
+    namespace = NativeSkills.extension()
+    Map.update(manifest, "extensions", %{namespace => index}, &Map.put(&1, namespace, index))
+  end
 
-  defp native_skills(files, modes, _, [dir]) when dir in @default_skill_dirs,
-    do: {:ok, files, modes}
+  defp native_skills(files, modes, path, declaration) do
+    with {:ok, mirrored, modes, aliases} <- mirror_declared(files, modes, path, declaration) do
+      if path == ".codex-plugin/plugin.json" do
+        defaults =
+          for doc <- Map.keys(files),
+              match?(["skills", _, "SKILL.md"], String.split(doc, "/")),
+              into: %{},
+              do: {doc, doc}
 
-  defp native_skills(_, _, ".cursor-plugin/plugin.json", _),
+        NativeSkills.normalize(mirrored, modes, Map.merge(defaults, aliases))
+      else
+        {:ok, mirrored, modes, nil}
+      end
+    end
+  end
+
+  defp mirror_declared(files, modes, _, nil), do: {:ok, files, modes, %{}}
+
+  defp mirror_declared(files, modes, _, dir) when dir in @default_skill_dirs,
+    do: {:ok, files, modes, %{}}
+
+  defp mirror_declared(files, modes, _, [dir]) when dir in @default_skill_dirs,
+    do: {:ok, files, modes, %{}}
+
+  defp mirror_declared(_, _, ".cursor-plugin/plugin.json", _),
     do: {:error, :unsupported_native_skill_paths}
 
-  defp native_skills(files, modes, _, declaration) do
+  defp mirror_declared(files, modes, _, declaration) do
     skill_dirs =
       for path <- Map.keys(files),
           String.ends_with?(path, "/SKILL.md"),
@@ -130,7 +155,11 @@ defmodule Backplane.Plugins.Package do
 
       skills = Map.new(aliases, fn {src, dest} -> {dest, Map.fetch!(files, src)} end)
       skill_modes = Map.new(aliases, fn {src, dest} -> {dest, Map.get(modes, src, 0o644)} end)
-      {:ok, Map.merge(files, skills), Map.merge(modes, skill_modes)}
+
+      documents =
+        Map.new(mirrors, fn {dir, name} -> {dir <> "/SKILL.md", "skills/#{name}/SKILL.md"} end)
+
+      {:ok, Map.merge(files, skills), Map.merge(modes, skill_modes), documents}
     end
   end
 

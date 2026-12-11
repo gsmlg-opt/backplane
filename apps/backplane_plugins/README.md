@@ -22,6 +22,18 @@ manifest records requirements by server name in
 server. The provider verifies the token and its grants. Unsupported runtime or
 authentication fields produce component diagnostics.
 
+Native Codex skills are projected into `skills/<declared-name>/SKILL.md`.
+The importer copies a relocated skill's resources and modes with the skill.
+It preserves the body and invocation controls, converts structured metadata
+values to JSON strings, and joins list-valued tool restrictions only when
+each item is one unambiguous token. An overwritten native document is kept
+under `.backplane/native/` at its original relative path.
+`extensions["org.backplane.native-skills"]` records the source and portable
+paths, digests, and converted metadata keys. The protocol loader verifies
+these records before hiding an original alias. Unsupported fields and
+identity collisions produce skill-specific diagnostics. Reimporting the same
+upstream commit can produce a new immutable artifact with its own digest.
+
 `compose/4` accepts a manifest, exact `%{skill_id: ..., revision: ..., name: ...}`
 selections, additional files, and import attributes. It copies every file from the
 selected immutable skill archives. It never follows a moving skill revision.
