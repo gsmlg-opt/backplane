@@ -8,6 +8,10 @@ defmodule Backplane.AiProtocol.Codec.OpenAIResponses do
   Status `:error` is incompatible: Responses has no semantic `is_error` field,
   and a function item's lifecycle status cannot represent a tool error.
 
+  Ordinary functions with optional object properties use `strict: false`, including
+  nested schema objects. Explicit function strictness takes precedence. Custom
+  declarations retain their raw input format.
+
   Canonical `namespace::name` identities use native namespace declarations and call fields.
   Unsupported content and unresolved state fail before transport. This codec does not execute
   tools or grant authority. Hosts own dispatch and capability selection.
@@ -279,13 +283,12 @@ defmodule Backplane.AiProtocol.Codec.OpenAIResponses do
 
       key = if tool.input_kind == :custom, do: "format", else: "parameters"
 
-      declaration =
-        if tool.input_kind == :function and
-             CodexTools.archive?(tool.name, opts[:codex_tool_projection]),
-           do: Map.put(declaration, "strict", false),
-           else: declaration
-
       with {:ok, value} <- portable(value) do
+        strict = function_strict(tool, value, opts)
+
+        declaration =
+          if is_boolean(strict), do: Map.put(declaration, "strict", strict), else: declaration
+
         declaration = if value, do: Map.put(declaration, key, value), else: declaration
         {:ok, {identity["namespace"], declaration}}
       end
@@ -313,6 +316,45 @@ defmodule Backplane.AiProtocol.Codec.OpenAIResponses do
         error
     end
   end
+
+  defp function_strict(%{input_kind: :custom}, _schema, _opts), do: nil
+
+  defp function_strict(%{strict: strict}, _schema, _opts) when is_boolean(strict), do: strict
+
+  defp function_strict(tool, schema, opts) do
+    if CodexTools.archive?(tool.name, opts[:codex_tool_projection]) or
+         optional_properties?(schema),
+       do: false
+  end
+
+  @schema_maps ~w(properties patternProperties $defs definitions dependentSchemas dependencies)
+  @subschemas ~w(items prefixItems additionalItems contains unevaluatedItems additionalProperties
+                 unevaluatedProperties propertyNames allOf anyOf oneOf not if then else contentSchema)
+
+  defp optional_properties?(schema) when is_map(schema) do
+    optional_object_properties?(schema["properties"], Map.get(schema, "required", [])) or
+      Enum.any?(schema, fn
+        {key, definitions} when key in @schema_maps and is_map(definitions) ->
+          Enum.any?(definitions, fn {_name, definition} -> optional_properties?(definition) end)
+
+        {key, subschema} when key in @subschemas ->
+          optional_properties?(subschema)
+
+        _ ->
+          false
+      end)
+  end
+
+  defp optional_properties?(schemas) when is_list(schemas),
+    do: Enum.any?(schemas, &optional_properties?/1)
+
+  defp optional_properties?(_value), do: false
+
+  defp optional_object_properties?(properties, required)
+       when is_map(properties) and is_list(required),
+       do: Enum.any?(Map.keys(properties), &(&1 not in required))
+
+  defp optional_object_properties?(_properties, _required), do: false
 
   defp encode_namespace(namespace, tools, opts) do
     declaration = %{"type" => "namespace", "name" => namespace, "tools" => tools}

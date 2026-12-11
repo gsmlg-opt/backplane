@@ -3,12 +3,23 @@ defmodule Backplane.AiProtocol.ToolDefinition do
   Provider-neutral tool declaration.
 
   A definition only describes and validates a tool. It never grants authorization to execute it.
+
+  Function declarations can supply `strict: true` or `strict: false` for Responses.
+  A nil value lets that codec preserve optional arguments from the input schema.
   """
 
   alias Backplane.AiProtocol.Error
 
   @enforce_keys [:name]
-  defstruct [:name, :description, :input_schema, :format, input_kind: :function, extensions: %{}]
+  defstruct [
+    :name,
+    :description,
+    :input_schema,
+    :format,
+    :strict,
+    input_kind: :function,
+    extensions: %{}
+  ]
 
   @type t :: %__MODULE__{
           name: String.t(),
@@ -16,10 +27,11 @@ defmodule Backplane.AiProtocol.ToolDefinition do
           input_schema: map() | nil,
           input_kind: :function | :custom,
           format: map() | nil,
+          strict: boolean() | nil,
           extensions: map()
         }
 
-  @keys [:name, :description, :input_schema, :input_kind, :format, :extensions]
+  @keys [:name, :description, :input_schema, :input_kind, :format, :strict, :extensions]
 
   @spec new(map(), keyword()) :: {:ok, t()} | {:error, Error.t()}
   def new(attrs, opts \\ [])
@@ -32,6 +44,7 @@ defmodule Backplane.AiProtocol.ToolDefinition do
          {:ok, name} <- tool_name(Map.get(attrs, :name)),
          :ok <- optional_string(attrs, :description, limits),
          :ok <- input_kind(attrs, limits),
+         {:ok, strict} <- strict_mode(attrs),
          :ok <- schema(attrs[:input_schema], limits),
          :ok <- extensions(attrs[:extensions], limits) do
       {:ok,
@@ -41,6 +54,7 @@ defmodule Backplane.AiProtocol.ToolDefinition do
          input_schema: attrs[:input_schema],
          input_kind: attrs[:input_kind] || :function,
          format: attrs[:format],
+         strict: strict,
          extensions: attrs[:extensions] || %{}
        }}
     end
@@ -83,6 +97,25 @@ defmodule Backplane.AiProtocol.ToolDefinition do
          Error.invalid!(
            "Custom tools require raw input and optional format; functions require a JSON schema"
          )}
+    end
+  end
+
+  defp strict_mode(attrs) do
+    strict = Map.get(attrs, :strict, Map.get(attrs, "strict"))
+
+    cond do
+      Map.has_key?(attrs, :strict) and Map.has_key?(attrs, "strict") and
+          attrs[:strict] != attrs["strict"] ->
+        {:error, Error.invalid!("Conflicting strict declarations")}
+
+      is_nil(strict) ->
+        {:ok, nil}
+
+      (attrs[:input_kind] || :function) == :function and is_boolean(strict) ->
+        {:ok, strict}
+
+      true ->
+        {:error, Error.invalid!("Tool strict must be a boolean for function declarations")}
     end
   end
 
