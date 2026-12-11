@@ -27,9 +27,6 @@ defmodule Backplane.PluginProtocol.Skill do
     else
       {:error, field, message} ->
         {:error, diagnostic(:invalid_skill, path, field, message)}
-
-      _ ->
-        {:error, diagnostic(:invalid_skill, path, "frontmatter", "skill frontmatter is invalid")}
     end
   end
 
