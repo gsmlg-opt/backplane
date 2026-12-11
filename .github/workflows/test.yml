@@ -38,6 +38,7 @@ jobs:
           - backplane_diagnostics
           - backplane_diagnostics_client
           - backplane_host_agent
+          - backplane_host_protocol
           - backplane_llama
           - backplane_mcp
           - backplane_mcp_protocol
