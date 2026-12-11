@@ -82,6 +82,52 @@ defmodule Backplane.HostAgent.TraceSyncerTest do
              TraceSyncer.drain_once(dir: tmp_dir, channel_provider: __MODULE__.NoChannel)
   end
 
+  test "ETF wire selection retains JSONL bytes and advances only the sent prefix", %{tmp_dir: dir} do
+    first = Map.put(trace_item(1, "one"), "values", List.duplicate("abcd", 36_500))
+    second = Map.put(trace_item(2, "two"), "values", List.duplicate("abcd", 36_500))
+    write_trace_file(dir, [first, second])
+    path = Path.join(dir, "traces-2026-07-06.jsonl")
+    original = File.read!(path)
+
+    assert {:ok, %{"drained" => 1}} =
+             TraceSyncer.drain_once(
+               dir: dir,
+               channel: self(),
+               channel_module: FakeChannel,
+               wire_context: {"etf_v1", "host:a"}
+             )
+
+    assert_receive {:trace_push, "trace_sync", %{"items" => [^first]}}
+    assert %{"seq" => 1} = read_cursor(dir)
+    assert File.read!(path) == original
+  end
+
+  test "blocked item retains its cursor and resumes after explicit JSON rollback", %{tmp_dir: dir} do
+    item = Map.put(trace_item(1, "one"), "values", List.duplicate("abcd", 73_000))
+    write_trace_file(dir, [item])
+
+    assert {:error, {:wire_blocked, 1, :message_too_large}} =
+             TraceSyncer.drain_once(
+               dir: dir,
+               channel: self(),
+               channel_module: FakeChannel,
+               wire_context: {"etf_v1", "host:a"}
+             )
+
+    refute_receive {:trace_push, _, _}
+    refute File.exists?(Path.join(dir, "cursor.json"))
+
+    assert {:ok, %{"drained" => 1}} =
+             TraceSyncer.drain_once(
+               dir: dir,
+               channel: self(),
+               channel_module: FakeChannel,
+               wire_context: {"json_v2", "host:a"}
+             )
+
+    assert %{"seq" => 1} = read_cursor(dir)
+  end
+
   defmodule NoChannel do
     def channel, do: nil
   end

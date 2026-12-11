@@ -159,9 +159,10 @@ defmodule Backplane.HostAgent.SkillActionsTest do
              AgentChannel.handle_message("skill_action_request", request, channel)
 
     assert_receive {:"$gen_cast",
-                    {:push, "skill_action_result", %{"call_id" => @call_id} = response}},
+                    {:push, "skill_action_result", %{"call_id" => @call_id} = response, owner}},
                    3_000
 
+    assert is_pid(owner)
     response
   end
 end

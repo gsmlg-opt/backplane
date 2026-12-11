@@ -1238,6 +1238,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert_patch(view, "/system/host-agents/#{host.id}/config?section=setup")
     assert html =~ "Setup Example"
     assert html =~ "host_id: #{host.id}"
+    assert html =~ "wire_format: etf_v1"
     assert html =~ "token: REPLACE_WITH_AUTH_TOKEN"
     assert html =~ "http_bind: 127.0.0.1"
     assert html =~ "memory:"

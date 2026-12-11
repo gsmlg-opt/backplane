@@ -25,7 +25,11 @@ defmodule Backplane.HostAgent.ApiForwarderTest do
           {:ok, conn} = chunk(conn, "data: first\n\n")
 
           receive do
-            :continue -> chunk(conn, "data: second\n\ndata: [DONE]\n\n") |> elem(1)
+            :continue ->
+              case chunk(conn, "data: second\n\ndata: [DONE]\n\n") do
+                {:ok, conn} -> conn
+                {:error, :closed} -> conn
+              end
           after
             5_000 -> conn
           end
@@ -85,39 +89,107 @@ defmodule Backplane.HostAgent.ApiForwarderTest do
     assert List.last(frames) == %{"request_id" => "request-1", "type" => "done"}
   end
 
-  test "streams before completion and waits for downstream acknowledgement", ctx do
+  test "v2 forwards arbitrary raw bytes, preserves Base64-looking bodies and rejects mixed versions",
+       ctx do
     owner = self()
 
     push = fn frame ->
       send(owner, {:api_frame, self(), frame})
-
-      if frame["type"] == "chunk" do
-        receive do
-          :ack -> {:ok, %{}}
-        after
-          2_000 -> {:error, :timeout}
-        end
-      else
-        {:ok, %{}}
-      end
+      :ok
     end
 
     forwarder =
-      start_supervised!({ApiForwarder, channel: ctx.channel, push: push}, id: :stream_forwarder)
+      start_supervised!({ApiForwarder, channel: ctx.channel, protocol: "host_api.v2", push: push},
+        id: :v2
+      )
 
-    configure(%{ctx | forwarder: forwarder}, "/stream", "openai_chat_completions")
-    assert :ok = ApiForwarder.request(forwarder, payload(api: "openai_chat_completions"))
-    assert_receive {:upstream_request, upstream, "/stream", _, _}, 2_000
-    assert_receive {:api_frame, worker, %{"type" => "headers", "status" => 200}}, 2_000
-    assert_receive {:api_frame, ^worker, %{"type" => "chunk", "sequence" => 0} = first}, 2_000
-    assert Base.decode64!(first["data"]) == "data: first\n\n"
-    send(upstream, :continue)
-    refute_receive {:api_frame, ^worker, %{"type" => "chunk"}}, 100
-    send(worker, :ack)
-    assert_receive {:api_frame, ^worker, %{"type" => "chunk", "sequence" => 1} = second}, 2_000
-    assert Base.decode64!(second["data"]) == "data: second\n\ndata: [DONE]\n\n"
-    send(worker, :ack)
-    assert_receive {:api_frame, ^worker, %{"type" => "done"}}, 2_000
+    ctx = %{ctx | forwarder: forwarder}
+    assert {:error, :invalid_services} = configure(ctx, "/echo", "openai_embeddings")
+    assert :ok = configure(ctx, "/echo", "openai_embeddings", "host_api.v2")
+    assert {:error, :invalid_request} = ApiForwarder.request(forwarder, payload())
+    refute_received {:upstream_request, _, _, _, _}
+    base = payload() |> Map.delete("body_base64") |> Map.put("protocol", "host_api.v2")
+
+    assert {:error, :invalid_request} =
+             ApiForwarder.request(
+               forwarder,
+               Map.put(base, "body", :binary.copy("x", 384 * 1024 + 1))
+             )
+
+    for {bytes, i} <-
+          Enum.with_index(["ZGF0YQ==", "", :binary.copy(<<255, 0, 131, 80>>, 12_288) <> <<255>>]) do
+      id = "raw-#{i}"
+
+      assert :ok =
+               ApiForwarder.request(
+                 forwarder,
+                 Map.merge(base, %{"request_id" => id, "body" => bytes})
+               )
+
+      assert_receive {:upstream_request, _, "/echo", ^bytes, _}, 2_000
+      frames = collect_frames()
+      assert Enum.all?(frames, &(&1["protocol"] == "host_api.v2"))
+      chunks = Enum.filter(frames, &(&1["type"] == "chunk"))
+      assert Enum.all?(chunks, &(byte_size(&1["data"]) <= 48 * 1024))
+      assert IO.iodata_to_binary(Enum.map(chunks, & &1["data"])) == bytes
+
+      assert List.last(frames) == %{
+               "request_id" => id,
+               "type" => "done",
+               "protocol" => "host_api.v2"
+             }
+    end
+  end
+
+  for protocol <- ["host_api.v1", "host_api.v2"] do
+    @protocol protocol
+    test "#{@protocol} streams before completion and waits for downstream acknowledgement", ctx do
+      owner = self()
+
+      push = fn frame ->
+        send(owner, {:api_frame, self(), frame})
+
+        if frame["type"] == "chunk" do
+          receive do
+            :ack -> {:ok, %{}}
+          after
+            2_000 -> {:error, :timeout}
+          end
+        else
+          {:ok, %{}}
+        end
+      end
+
+      forwarder =
+        start_supervised!({ApiForwarder, channel: ctx.channel, protocol: @protocol, push: push},
+          id: :stream_forwarder
+        )
+
+      configure(%{ctx | forwarder: forwarder}, "/stream", "openai_chat_completions", @protocol)
+      request = payload(api: "openai_chat_completions")
+
+      request =
+        if @protocol == "host_api.v2" do
+          request
+          |> Map.delete("body_base64")
+          |> Map.merge(%{"protocol" => @protocol, "body" => "{}"})
+        else
+          request
+        end
+
+      assert :ok = ApiForwarder.request(forwarder, request)
+      assert_receive {:upstream_request, upstream, "/stream", _, _}, 2_000
+      assert_receive {:api_frame, worker, %{"type" => "headers", "status" => 200}}, 2_000
+      assert_receive {:api_frame, ^worker, %{"type" => "chunk", "sequence" => 0} = first}, 2_000
+      assert chunk_bytes(@protocol, first) == "data: first\n\n"
+      send(upstream, :continue)
+      refute_receive {:api_frame, ^worker, %{"type" => "chunk"}}, 100
+      send(worker, :ack)
+      assert_receive {:api_frame, ^worker, %{"type" => "chunk", "sequence" => 1} = second}, 2_000
+      assert chunk_bytes(@protocol, second) == "data: second\n\ndata: [DONE]\n\n"
+      send(worker, :ack)
+      assert_receive {:api_frame, ^worker, %{"type" => "done"}}, 2_000
+    end
   end
 
   test "bounds chunk frames for a response larger than a channel frame", ctx do
@@ -296,9 +368,9 @@ defmodule Backplane.HostAgent.ApiForwarderTest do
     send(upstream, :continue)
   end
 
-  defp configure(ctx, path, api) do
+  defp configure(ctx, path, api, protocol \\ "host_api.v1") do
     ApiForwarder.configure(ctx.forwarder, %{
-      "protocol" => "host_api.v1",
+      "protocol" => protocol,
       "services" => [
         %{
           "id" => "service-1",
@@ -339,6 +411,9 @@ defmodule Backplane.HostAgent.ApiForwarderTest do
       3_000 -> flunk("host API request did not complete")
     end
   end
+
+  defp chunk_bytes("host_api.v1", frame), do: Base.decode64!(frame["data"])
+  defp chunk_bytes("host_api.v2", frame), do: frame["data"]
 
   defp body_from_frames(frames) do
     frames

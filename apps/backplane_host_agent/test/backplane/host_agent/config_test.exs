@@ -21,6 +21,31 @@ defmodule Backplane.HostAgent.ConfigTest do
     end)
   end
 
+  test "missing wire format uses JSON, generated configs select ETF and explicit vsn must agree" do
+    raw = %{
+      "agent" => %{"hub_url" => "https://hub.example/base/?extra=x&vsn=2.0.0", "host_id" => "a&b"}
+    }
+
+    assert {:ok, %{wire_format: "json_v2", socket_url: url}} =
+             Config.from_document(raw, "agent.yaml")
+
+    assert url == "wss://hub.example/base/host-agent/socket/websocket?extra=x&host_id=a%26b"
+
+    assert {:error, :conflicting_transport_version} =
+             Config.from_document(put_in(raw, ["agent", "wire_format"], "etf_v1"), "agent.yaml")
+
+    assert {:error, :invalid_wire_format} =
+             Config.from_document(put_in(raw, ["agent", "wire_format"], "ETF"), "agent.toml")
+
+    for format <- ~w(json_v2 etf_v1) do
+      assert Config.sample_yaml(wire_format: format) =~ "wire_format: #{format}"
+      assert Config.sample_toml(wire_format: format) =~ format
+    end
+
+    assert {:ok, %{"agent" => %{"wire_format" => "etf_v1"}}} =
+             Formata.decode(Config.sample_yaml(), :yaml)
+  end
+
   test "inspection excludes the bearer token even in exception arguments" do
     token = "config-inspection-fixture-token"
     config = %Config{host_id: "inspect-host", token: token}

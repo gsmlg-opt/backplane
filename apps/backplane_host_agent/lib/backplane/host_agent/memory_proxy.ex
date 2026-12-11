@@ -17,7 +17,11 @@ defmodule Backplane.HostAgent.MemoryProxy do
   end
 
   def set_channel(pid) when is_pid(pid) do
-    :persistent_term.put(__MODULE__, Map.put(state_map(), :channel, pid))
+    :persistent_term.put(
+      __MODULE__,
+      state_map() |> Map.drop([:wire_format, :topic]) |> Map.put(:channel, pid)
+    )
+
     :ok
   end
 
@@ -78,11 +82,26 @@ defmodule Backplane.HostAgent.MemoryProxy do
     next =
       previous
       |> Map.take([:connection_owner])
-      |> Map.merge(%{channel: channel, socket: socket})
+      |> Map.merge(%{
+        channel: channel,
+        socket: socket,
+        wire_format: Map.get(connection, :wire_format, "json_v2"),
+        topic: "host_agent:#{Map.get(connection, :host_id)}"
+      })
 
     :persistent_term.put(__MODULE__, next)
     :ok
   end
+
+  @doc false
+  def wire_context(channel) when is_pid(channel) do
+    case state() do
+      %{channel: ^channel, wire_format: format, topic: topic} -> {format, topic}
+      _ -> {"json_v2", nil}
+    end
+  end
+
+  def wire_context(_channel), do: {"json_v2", nil}
 
   @doc "Get the current channel pid, or nil."
   @spec channel() :: pid() | nil

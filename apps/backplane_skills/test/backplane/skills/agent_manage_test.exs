@@ -602,6 +602,38 @@ defmodule Backplane.Skills.AgentManageTest do
 
     assert decoded == File.read!(archive_path)
     assert {:error, :chunk_not_found} = AgentManage.skill_bundle_chunk(host.id, skill.id, 999, 16)
+
+    for size <- [49_151, 49_152] do
+      assert {:ok, %{"protocol" => "skill_bundle.v2", "encoding" => "binary", "data" => ^decoded}} =
+               AgentManage.skill_bundle_chunk(
+                 host.id,
+                 skill.id,
+                 0,
+                 size,
+                 skill.content_hash,
+                 "skill_bundle.v2"
+               )
+    end
+
+    assert {:error, :invalid_bundle_chunk} =
+             AgentManage.skill_bundle_chunk(
+               host.id,
+               skill.id,
+               0,
+               49_153,
+               skill.content_hash,
+               "skill_bundle.v2"
+             )
+
+    assert {:error, :bundle_changed} =
+             AgentManage.skill_bundle_chunk(
+               host.id,
+               skill.id,
+               0,
+               49_152,
+               "previous",
+               "skill_bundle.v2"
+             )
   end
 
   defp eventually(fun, attempts \\ 20)

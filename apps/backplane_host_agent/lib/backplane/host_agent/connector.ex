@@ -7,6 +7,8 @@ defmodule Backplane.HostAgent.Connector do
   can be started with a ready-to-use channel.
   """
 
+  require Logger
+  alias Backplane.HostProtocol.Capabilities
   alias Backplane.HostAgent.Channel
 
   @type result :: %{
@@ -25,13 +27,15 @@ defmodule Backplane.HostAgent.Connector do
     with {:ok, host_id} <- host_id(config),
          {:ok, socket} <- Channel.start_socket(config) do
       case connect_socket(socket, host_id, config) do
-        {:ok, channel, memory} ->
+        {:ok, channel, memory, capabilities} ->
           {:ok,
            %{
              host_id: host_id,
              host_name: Map.get(config, :machine_name),
              socket: socket,
              channel: channel,
+             capabilities: capabilities,
+             wire_format: Map.get(config, :wire_format, "json_v2"),
              memory: memory
            }}
 
@@ -43,7 +47,13 @@ defmodule Backplane.HostAgent.Connector do
   end
 
   defp connect_socket(socket, host_id, config) do
-    with :ok <- wait_for_socket(socket), do: join_channel(socket, host_id, config)
+    format = Map.get(config, :wire_format, "json_v2")
+
+    with :ok <- wait_for_socket(socket, format),
+         {:ok, channel, reply} <- join_channel(socket, host_id, config),
+         {:ok, capabilities} <- Capabilities.accept(format, reply) do
+      {:ok, channel, reply, capabilities}
+    end
   catch
     :exit, _reason -> {:error, :not_connected}
   end
@@ -66,11 +76,23 @@ defmodule Backplane.HostAgent.Connector do
     end
   end
 
-  defp wait_for_socket(socket) do
+  defp wait_for_socket(socket, format) do
     client =
       Application.get_env(:backplane_host_agent, :socket_client_module, Phoenix.SocketClient)
 
-    wait_for_socket(client, socket, System.monotonic_time(:millisecond) + 5_000)
+    case wait_for_socket(client, socket, System.monotonic_time(:millisecond) + 5_000) do
+      {:error, {:unexpected_status, status}} when is_integer(status) ->
+        Logger.warning(
+          "Host agent WebSocket handshake rejected wire_format=#{format} status=#{status}"
+        )
+
+        if format == "json_v2" and status in [401, 403],
+          do: {:error, :unauthorized},
+          else: {:error, {:handshake_rejected, status}}
+
+      result ->
+        result
+    end
   end
 
   defp wait_for_socket(client, socket, deadline) do
@@ -108,9 +130,6 @@ defmodule Backplane.HostAgent.Connector do
   end
 
   defp connection_result(:connected, nil), do: :ok
-
-  defp connection_result(_status, {:unexpected_status, status}) when status in [401, 403],
-    do: {:error, :unauthorized}
 
   defp connection_result(_status, :cancelled), do: {:error, :not_connected}
   defp connection_result(_status, reason), do: {:error, reason}

@@ -217,6 +217,66 @@ defmodule Backplane.HostAgent.Diagnostics.UploaderTest do
     assert {:ok, %{"remote_confirmed_epochs" => 1}} = Spool.storage_health(spool)
   end
 
+  test "pre-upgrade frozen bytes survive restart, ETF delivery and durable receipt validation", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "frozen.db")
+    {:ok, previous} = Spool.start_link(path: path)
+
+    assert %{"receipts" => [%{"status" => "stored"}]} =
+             Spool.ingest(previous, @source, "batch", [entry(1)])
+
+    assert {:ok, [frozen]} = Spool.ready(previous, 100)
+    GenServer.stop(previous)
+    {:ok, spool} = Spool.start_link(path: path)
+    assert {:ok, [^frozen]} = Spool.ready(spool, 100)
+
+    Process.put(__MODULE__, fn batch ->
+      envelope = %{
+        join_ref: "j",
+        ref: "r",
+        topic: "host:a",
+        event: "diagnostics_sync",
+        payload: batch
+      }
+
+      assert {:ok, bytes} = Backplane.HostProtocol.encode(envelope)
+      assert {:ok, decoded} = Backplane.HostProtocol.decode(:binary, bytes)
+      [sent] = decoded.payload["events"]
+      assert sent["digest"] == frozen["forward_digest"]
+      assert {:ok, _event, canonical, _digest} = Receipt.validate_entry(sent)
+      assert canonical == frozen["body"]
+      {:ok, Receipt.response(:remote, batch["batch_id"], [Receipt.result(sent, "stored")])}
+    end)
+
+    assert {:ok, :connected} =
+             Uploader.drain_once(spool, __MODULE__, self(), {100, 524_288}, {"etf_v1", "host:a"})
+
+    assert {:ok, [%{"state" => "confirmed", "bytes" => 0}]} = Spool.health(spool)
+  end
+
+  test "final encoding failures retain a recoverable frozen dead letter", %{tmp_dir: dir} do
+    {:ok, spool} = Spool.start_link(path: Path.join(dir, "encode-error.db"))
+
+    assert %{"receipts" => [%{"status" => "stored"}]} =
+             Spool.ingest(spool, @source, "batch", [entry(1)])
+
+    assert {:ok, [frozen]} = Spool.ready(spool, 100)
+    Process.put(__MODULE__, fn _batch -> {:error, :message_too_large} end)
+
+    assert {:ok, :connected} =
+             Uploader.drain_once(spool, __MODULE__, self(), {100, 524_288}, {"etf_v1", "host:a"})
+
+    assert {:ok, [%{"reason" => "wire_message_too_large"}]} =
+             Spool.dead_letters(spool, @source.id)
+
+    assert {:ok, :connected} = Uploader.drain_once(spool, __MODULE__, self(), {100, 524_288})
+    assert {:ok, :ok} = Spool.requeue(spool, @source.id, "event-1")
+    assert {:ok, [retried]} = Spool.ready(spool, 100)
+    assert retried["body"] == frozen["body"]
+    assert retried["forward_digest"] == frozen["forward_digest"]
+  end
+
   defp settled_epoch(spool, source, epoch) do
     item = entry(1, source, epoch)
 

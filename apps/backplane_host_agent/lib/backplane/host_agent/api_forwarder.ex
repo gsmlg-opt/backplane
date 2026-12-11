@@ -12,8 +12,8 @@ defmodule Backplane.HostAgent.ApiForwarder do
     %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}, restart: :temporary}
   end
 
-  def start(channel) when is_pid(channel) do
-    DynamicSupervisor.start_child(@supervisor, {__MODULE__, channel: channel})
+  def start(channel, protocol \\ "host_api.v1") when is_pid(channel) do
+    DynamicSupervisor.start_child(@supervisor, {__MODULE__, channel: channel, protocol: protocol})
   end
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
@@ -38,6 +38,7 @@ defmodule Backplane.HostAgent.ApiForwarder do
     {:ok,
      %{
        channel: channel,
+       protocol: Keyword.get(opts, :protocol, "host_api.v1"),
        channel_monitor: Process.monitor(channel),
        task_supervisor: task_supervisor,
        push: Keyword.get(opts, :push, default_push(channel)),
@@ -49,7 +50,7 @@ defmodule Backplane.HostAgent.ApiForwarder do
 
   @impl true
   def handle_call({:configure, payload}, _from, state) do
-    case normalize_services(payload) do
+    case normalize_services(payload, state.protocol) do
       {:ok, services} ->
         state = cancel_changed(state, services)
         {:reply, :ok, %{state | services: services}}
@@ -61,7 +62,7 @@ defmodule Backplane.HostAgent.ApiForwarder do
   end
 
   def handle_call({:request, payload}, _from, state) do
-    with {:ok, request} <- ApiRequest.prepare(payload, state.services),
+    with {:ok, request} <- ApiRequest.prepare(payload, state.services, state.protocol),
          :ok <- admission(state, request.request_id) do
       task =
         Task.Supervisor.async_nolink(state.task_supervisor, fn ->
@@ -125,7 +126,7 @@ defmodule Backplane.HostAgent.ApiForwarder do
     end
   end
 
-  defp normalize_services(%{"protocol" => "host_api.v1", "services" => services})
+  defp normalize_services(%{"protocol" => protocol, "services" => services}, protocol)
        when is_list(services) and length(services) <= 64 do
     Enum.reduce_while(services, {:ok, %{}}, fn service, {:ok, acc} ->
       case normalize_service(service) do
@@ -143,7 +144,7 @@ defmodule Backplane.HostAgent.ApiForwarder do
     end)
   end
 
-  defp normalize_services(_payload), do: {:error, :invalid_services}
+  defp normalize_services(_payload, _protocol), do: {:error, :invalid_services}
 
   defp normalize_service(%{"enabled" => false}), do: :disabled
 

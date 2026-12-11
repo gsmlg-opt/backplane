@@ -21,8 +21,14 @@ defmodule Backplane.HostAgent.ChannelTest do
     def start_link(opts) do
       owner = :persistent_term.get({__MODULE__, :owner})
       send(owner, {:start_link, opts})
+
+      unless Process.get(:existing_socket_identity),
+        do: Process.put(:existing_socket_identity, opts[:host_connection_identity])
+
       {:error, {:already_started, owner}}
     end
+
+    def get_state(_pid, :host_connection_identity), do: Process.get(:existing_socket_identity)
 
     def connected?(pid) do
       owner = :persistent_term.get({__MODULE__, :owner})
@@ -115,6 +121,18 @@ defmodule Backplane.HostAgent.ChannelTest do
 
     assert_receive {:connect, ^socket}
     refute_receive {:connect, ^socket}
+  end
+
+  test "a differently configured live socket cannot be reused" do
+    Application.put_env(:backplane_host_agent, :socket_client_module, AlreadyStartedSocketClient)
+    opts = %{socket_url: "ws://localhost/socket", token: "fixture"}
+    assert {:ok, _} = Channel.start_socket(opts)
+
+    assert {:error, :socket_configuration_mismatch} =
+             Channel.start_socket(Map.put(opts, :wire_format, "etf_v1"))
+
+    assert {:error, :socket_configuration_mismatch} =
+             Channel.start_socket(%{opts | token: "different"})
   end
 
   test "uses configured host-agent channel callback module for socket channels" do

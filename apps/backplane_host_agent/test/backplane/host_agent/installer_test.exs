@@ -46,6 +46,75 @@ defmodule Backplane.HostAgent.InstallerTest do
   end
 
   @tag :tmp_dir
+  test "v2 validates every raw archive chunk before replacing a skill", %{tmp_dir: tmp_dir} do
+    bytes = <<0, 255, 131, 80>> <> :crypto.strong_rand_bytes(70_000)
+
+    archive =
+      skill_archive_from_entries(tmp_dir, "raw", [
+        {"repo-review/SKILL.md", "# Raw"},
+        {"repo-review/asset", bytes}
+      ])
+
+    archive_bytes = File.read!(archive)
+    target = Path.join(tmp_dir, "target")
+    skill = archive_skill(archive)
+    chunks = chunk_binary(archive_bytes, 49_152)
+    assert [first, _last] = chunks
+    assert byte_size(first) == 49_152
+
+    config =
+      Map.merge(archive_config(tmp_dir, target, archive), %{
+        skill_bundle_protocol: "skill_bundle.v2"
+      })
+
+    download = fn _skill, _bundle, index, size ->
+      {:ok,
+       %{
+         "chunk_index" => index,
+         "chunk_count" => length(chunks),
+         "chunk_size" => size,
+         "checksum" => skill["checksum"],
+         "protocol" => "skill_bundle.v2",
+         "encoding" => "binary",
+         "data" => Enum.fetch!(chunks, index)
+       }}
+    end
+
+    assert {:ok, ["agents"]} = Installer.install(skill, %{config | bundle_fun: download})
+    installed = Path.join([target, "repo-review", "asset"])
+    assert File.read!(installed) == bytes
+    File.write!(installed, "already installed")
+
+    for {change, reason} <- [
+          {%{"protocol" => "skill_bundle.v1"}, :invalid_bundle_chunk},
+          {%{"encoding" => "base64"}, :invalid_bundle_chunk},
+          {%{"chunk_index" => 0}, :invalid_bundle_chunk},
+          {%{"chunk_count" => 7}, :invalid_bundle_chunk},
+          {%{"chunk_size" => 49_153}, :invalid_bundle_chunk},
+          {%{"checksum" => "another revision"}, :invalid_bundle_chunk},
+          {%{"data" => ""}, :invalid_bundle_chunk},
+          {%{"data" => :binary.copy("x", 49_153)}, :invalid_bundle_chunk},
+          {%{"data" => <<0, 255>>}, :checksum_mismatch}
+        ] do
+      bad = fn skill, bundle, index, size ->
+        {:ok, chunk} = download.(skill, bundle, index, size)
+        {:ok, if(index == 1, do: Map.merge(chunk, change), else: chunk)}
+      end
+
+      assert {:error, ^reason} = Installer.install(skill, %{config | bundle_fun: bad})
+      assert File.read!(installed) == "already installed"
+    end
+
+    config = Map.put(config, :bundle_chunk_size, 49_153)
+
+    assert {:error, :invalid_bundle_chunk} =
+             Installer.install(skill, %{
+               config
+               | bundle_fun: fn _, _, _, _ -> flunk("read oversized chunk") end
+             })
+  end
+
+  @tag :tmp_dir
   test "creates the deployment root and preserves a manual skill at the same path", %{
     tmp_dir: tmp_dir
   } do

@@ -308,40 +308,54 @@ defmodule Backplane.HostAgent.Installer do
   end
 
   defp fetch_bundle_archive(skill, bundle, config, archive_path) do
-    with {:ok, first_chunk} <- request_bundle_chunk(skill, bundle, config, 0),
-         {:ok, chunk_count} <- chunk_count(first_chunk),
-         {:ok, chunks} <- bundle_chunks(skill, bundle, config, first_chunk, chunk_count),
-         :ok <- File.write(archive_path, chunks, [:binary]) do
-      :ok
+    protocol = field(config, :skill_bundle_protocol, "skill_bundle.v1")
+    size = field(config, :bundle_chunk_size, @bundle_chunk_size)
+
+    with :ok <- validate_bundle_request(protocol, size),
+         {:ok, first} <- request_bundle_chunk(skill, bundle, config, 0, size),
+         {:ok, count} <- chunk_count(first) do
+      transfer = %{
+        protocol: protocol,
+        count: count,
+        size: size,
+        checksum: field(skill, :checksum)
+      }
+
+      download = fn index -> request_bundle_chunk(skill, bundle, config, index, size) end
+
+      case File.open(
+             archive_path,
+             [:binary, :write],
+             &write_chunks(&1, first, transfer, download)
+           ) do
+        {:ok, result} -> result
+        {:error, _reason} = error -> error
+      end
     end
   end
 
-  defp bundle_chunks(skill, bundle, config, first_chunk, chunk_count) do
-    0..(chunk_count - 1)
-    |> Enum.reduce_while({:ok, []}, fn
-      0, {:ok, chunks} ->
-        case decode_chunk(first_chunk, 0) do
-          {:ok, chunk} -> {:cont, {:ok, [chunk | chunks]}}
-          {:error, reason} -> {:halt, {:error, reason}}
-        end
+  defp write_chunks(file, first, transfer, download) do
+    Enum.reduce_while(0..(transfer.count - 1), :ok, fn index, :ok ->
+      next = if index == 0, do: {:ok, first}, else: download.(index)
 
-      chunk_index, {:ok, chunks} ->
-        with {:ok, chunk} <- request_bundle_chunk(skill, bundle, config, chunk_index),
-             {:ok, decoded} <- decode_chunk(chunk, chunk_index) do
-          {:cont, {:ok, [decoded | chunks]}}
-        else
-          {:error, reason} -> {:halt, {:error, reason}}
-        end
+      with {:ok, chunk} <- next,
+           {:ok, data} <- decode_chunk(chunk, index, transfer),
+           :ok <- IO.binwrite(file, data) do
+        {:cont, :ok}
+      else
+        {:error, _reason} = error -> {:halt, error}
+      end
     end)
-    |> case do
-      {:ok, chunks} -> {:ok, chunks |> Enum.reverse() |> IO.iodata_to_binary()}
-      {:error, reason} -> {:error, reason}
-    end
   end
 
-  defp request_bundle_chunk(skill, bundle, config, chunk_index) do
-    chunk_size = field(config, :bundle_chunk_size, @bundle_chunk_size)
+  defp validate_bundle_request("skill_bundle.v1", _size), do: :ok
 
+  defp validate_bundle_request("skill_bundle.v2", size) when size in 1..@bundle_chunk_size,
+    do: :ok
+
+  defp validate_bundle_request(_, _), do: {:error, :invalid_bundle_chunk}
+
+  defp request_bundle_chunk(skill, bundle, config, chunk_index, chunk_size) do
     case field(config, :bundle_fun) do
       fun when is_function(fun, 4) ->
         fun.(skill, bundle, chunk_index, chunk_size) |> normalize_bundle_reply()
@@ -376,13 +390,17 @@ defmodule Backplane.HostAgent.Installer do
     :exit, reason -> {:error, {:channel_exit, reason}}
   end
 
-  defp normalize_bundle_reply({:ok, %{"ok" => true, "result" => chunk}}), do: {:ok, chunk}
-  defp normalize_bundle_reply({:ok, %{ok: true, result: chunk}}), do: {:ok, chunk}
+  defp normalize_bundle_reply({:ok, %{"ok" => true, "result" => chunk}}) when is_map(chunk),
+    do: {:ok, chunk}
+
+  defp normalize_bundle_reply({:ok, %{ok: true, result: chunk}}) when is_map(chunk),
+    do: {:ok, chunk}
+
   defp normalize_bundle_reply({:ok, %{"ok" => false, "error" => reason}}), do: {:error, reason}
   defp normalize_bundle_reply({:ok, %{ok: false, error: reason}}), do: {:error, reason}
   defp normalize_bundle_reply({:ok, chunk}) when is_map(chunk), do: {:ok, chunk}
   defp normalize_bundle_reply({:error, reason}), do: {:error, reason}
-  defp normalize_bundle_reply(other), do: {:error, {:bundle_failed, other}}
+  defp normalize_bundle_reply(_other), do: {:error, :invalid_bundle_chunk}
 
   defp chunk_count(chunk) do
     case field(chunk, :chunk_count) do
@@ -391,7 +409,27 @@ defmodule Backplane.HostAgent.Installer do
     end
   end
 
-  defp decode_chunk(chunk, expected_index) do
+  defp decode_chunk(chunk, index, %{
+         protocol: "skill_bundle.v2",
+         count: count,
+         size: size,
+         checksum: checksum
+       }) do
+    with "skill_bundle.v2" <- field(chunk, :protocol),
+         "binary" <- field(chunk, :encoding),
+         ^index <- field(chunk, :chunk_index),
+         ^count <- field(chunk, :chunk_count),
+         ^size <- field(chunk, :chunk_size),
+         ^checksum when is_binary(checksum) <- field(chunk, :checksum),
+         data when is_binary(data) <- field(chunk, :data),
+         true <- valid_chunk_size?(byte_size(data), index, count, size) do
+      {:ok, data}
+    else
+      _ -> {:error, :invalid_bundle_chunk}
+    end
+  end
+
+  defp decode_chunk(chunk, expected_index, %{protocol: "skill_bundle.v1"}) do
     with ^expected_index <- field(chunk, :chunk_index),
          "base64" <- field(chunk, :encoding),
          data when is_binary(data) <- field(chunk, :data),
@@ -401,6 +439,12 @@ defmodule Backplane.HostAgent.Installer do
       :error -> {:error, :invalid_bundle_chunk}
       _value -> {:error, :invalid_bundle_chunk}
     end
+  end
+
+  defp valid_chunk_size?(bytes, index, count, size) do
+    if index == count - 1,
+      do: bytes <= size and (bytes > 0 or count == 1),
+      else: bytes == size
   end
 
   defp download_url(skill, config) do

@@ -595,6 +595,99 @@ defmodule Backplane.HostAgent.Memory.CaptureUploaderTest do
              }}} = drain_with_boundary_spool()
   end
 
+  test "ETF prefix selection preserves frozen identity and leaves the unsent suffix pending", %{
+    tmp_dir: dir
+  } do
+    spool = start_spool!(Path.join(dir, "etf-prefix.db"))
+
+    for id <- ["one", "two"] do
+      payload = %{"values" => List.duplicate("abcd", 36_500)}
+
+      attributes =
+        attrs(id)
+        |> Map.put(:payload, payload)
+        |> Map.put(:payload_hash, EventEnvelope.payload_hash(payload))
+
+      assert {:ok, _event} = Spool.append(spool, attributes)
+    end
+
+    [first, second] = Spool.next_batch(spool, 100, 512 * 1024)
+
+    Process.put({FakeChannel, :reply}, fn payload ->
+      assert [^first] = payload["events"]
+      assert :ok = Backplane.HostProtocol.budget("host:host", "memory_events", payload)
+
+      {:ok,
+       %{
+         "batch_id" => payload["batch_id"],
+         "results" => [%{"event_id" => "one", "status" => "accepted"}]
+       }}
+    end)
+
+    assert {:ok, %{"acknowledged" => 1, "selected" => 1}} =
+             drain(spool, wire_context: {"etf_v1", "host:host"})
+
+    assert [^second] = Spool.next_batch(spool, 100, 512 * 1024)
+
+    assert EventEnvelope.encode!(second) ==
+             EventEnvelope.encode!(hd(Spool.next_batch(spool, 100, 512 * 1024)))
+  end
+
+  test "a single unframeable frozen event is visible and can be requeued on JSON", %{tmp_dir: dir} do
+    spool = start_spool!(Path.join(dir, "etf-blocked.db"))
+    payload = %{"values" => List.duplicate("abcd", 73_000)}
+
+    attributes =
+      attrs("blocked")
+      |> Map.put(:payload, payload)
+      |> Map.put(:payload_hash, EventEnvelope.payload_hash(payload))
+
+    assert {:ok, _event} = Spool.append(spool, attributes)
+    [original] = Spool.next_batch(spool, 100, 512 * 1024)
+
+    assert {:ok, %{"dead_lettered" => 1}} = drain(spool, wire_context: {"etf_v1", "host:host"})
+
+    assert {:ok, %{state: :dead_letter, reason: "wire_message_too_large"}} =
+             Spool.event_status(spool, "blocked")
+
+    refute_receive {:memory_events, _payload}
+    assert {:ok, %{"selected" => 0}} = drain(spool, wire_context: {"etf_v1", "host:host"})
+    assert :ok = Spool.requeue(spool, "blocked")
+    assert [^original] = Spool.next_batch(spool, 100, 512 * 1024)
+    assert {:error, :not_dead_letter} = Spool.requeue(spool, "blocked")
+    assert {:error, :not_found} = Spool.requeue(spool, "missing")
+
+    Process.put({FakeChannel, :reply}, fn payload ->
+      assert [^original] = payload["events"]
+
+      {:ok,
+       %{
+         "batch_id" => payload["batch_id"],
+         "results" => [%{"event_id" => "blocked", "status" => "accepted"}]
+       }}
+    end)
+
+    assert {:ok, %{"acknowledged" => 1}} = drain(spool, wire_context: {"json_v2", "host:host"})
+  end
+
+  test "final encoding failures shrink an unsent batch and quarantine one unframeable event", %{
+    tmp_dir: dir
+  } do
+    spool = start_spool!(Path.join(dir, "encode-rejection.db"))
+    append!(spool, "one")
+    append!(spool, "two")
+
+    Process.put({FakeChannel, :reply}, fn _payload -> {:error, :message_too_large} end)
+    assert {:ok, %{"dead_lettered" => 1}} = drain(spool)
+    assert_receive {:memory_events, %{"events" => [_, _]}}
+    assert_receive {:memory_events, %{"events" => [%{"event_id" => "one"}]}}
+
+    assert {:ok, %{state: :dead_letter, reason: "wire_message_too_large"}} =
+             Spool.event_status(spool, "one")
+
+    assert [%{"event_id" => "two"}] = Spool.next_batch(spool, 100, 512 * 1024)
+  end
+
   defp drain(spool, overrides \\ []) do
     CaptureUploader.drain_once(
       Keyword.merge(

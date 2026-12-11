@@ -4,6 +4,7 @@ defmodule Backplane.Api.HostAgentChannel do
   require Logger
   import Ecto.Query
 
+  alias Backplane.HostProtocol.{Capabilities, DTO}
   alias Backplane.AgentTraces
   alias Backplane.Clients
   alias Backplane.Diagnostics.Events, as: DiagnosticEvents
@@ -39,8 +40,18 @@ defmodule Backplane.Api.HostAgentChannel do
            ) do
       PubSubBroadcaster.subscribe(PubSubBroadcaster.mcp_notifications_topic())
 
-      socket = Backplane.Api.HostApiChannel.join(socket, payload)
-      {:ok, %{}, socket}
+      format =
+        if socket.serializer == Backplane.Api.HostETFSerializer, do: "etf_v1", else: "json_v2"
+
+      selected = Capabilities.select(format, payload)
+
+      socket =
+        socket
+        |> assign(:host_api_protocol, selected.host_api)
+        |> assign(:skill_bundle_protocol, selected.skill_bundle)
+        |> Backplane.Api.HostApiChannel.join(payload)
+
+      {:ok, Capabilities.reply(format, selected), socket}
     else
       false -> {:error, %{reason: "unauthorized"}}
       {:error, :not_started} -> {:error, %{reason: "registry_unavailable"}}
@@ -103,8 +114,11 @@ defmodule Backplane.Api.HostAgentChannel do
       {:ok, desired_state} = DesiredState.for_host(host)
 
       case deployment_directories(desired_state, host, payload) do
-        {:ok, desired} -> {:reply, {:ok, json_shape(desired)}, socket}
-        :unsupported -> {:reply, {:error, %{"reason" => "skill_directories_unsupported"}}, socket}
+        {:ok, desired} ->
+          dto_reply(desired, socket)
+
+        :unsupported ->
+          {:reply, {:error, %{"reason" => "skill_directories_unsupported"}}, socket}
       end
     else
       _ -> {:reply, {:error, %{"reason" => "unauthorized"}}, socket}
@@ -120,6 +134,9 @@ defmodule Backplane.Api.HostAgentChannel do
       not active_token?(socket) ->
         {:reply, {:error, %{"reason" => "unauthorized"}}, socket}
 
+      is_nil(socket.assigns.skill_bundle_protocol) ->
+        {:reply, {:error, %{"reason" => "unsupported_protocol"}}, socket}
+
       is_binary(slug_or_id) and is_integer(chunk_index) and chunk_index >= 0 and
           chunk_size in 1..65_536 ->
         case AgentManage.skill_bundle_chunk(
@@ -127,7 +144,8 @@ defmodule Backplane.Api.HostAgentChannel do
                slug_or_id,
                chunk_index,
                chunk_size,
-               payload["checksum"]
+               payload["checksum"],
+               socket.assigns.skill_bundle_protocol
              ) do
           {:ok, chunk} ->
             {:reply, {:ok, %{"ok" => true, "result" => chunk}}, socket}
@@ -306,7 +324,7 @@ defmodule Backplane.Api.HostAgentChannel do
       end)
       |> Enum.map(&tool_to_json/1)
 
-    {:reply, {:ok, %{"ok" => true, "result" => %{"tools" => tools}}}, socket}
+    dto_reply(%{"ok" => true, "result" => %{"tools" => tools}}, socket)
   end
 
   defp handle_memory_in("mcp_tools_list", _payload, socket) do
@@ -340,7 +358,7 @@ defmodule Backplane.Api.HostAgentChannel do
           last -> %{"updated_at" => DateTime.to_iso8601(last.updated_at), "id" => last.id}
         end
 
-      {:reply, {:ok, %{"records" => Enum.map(records, &pull_record/1), "cursor" => next}}, socket}
+      dto_reply(%{"records" => Enum.map(records, &pull_record/1), "cursor" => next}, socket)
     else
       false -> {:reply, {:error, %{"code" => "unauthorized", "retryable" => false}}, socket}
       :error -> {:reply, {:error, %{"code" => "invalid_cursor", "retryable" => false}}, socket}
@@ -375,7 +393,7 @@ defmodule Backplane.Api.HostAgentChannel do
   defp reply_memory_tool(result, socket) do
     case result do
       {:ok, result} ->
-        {:reply, {:ok, %{"ok" => true, "result" => result}}, socket}
+        dto_reply(%{"ok" => true, "result" => result}, socket)
 
       {:error, reason} ->
         {:reply, {:ok, %{"ok" => false, "error" => format_memory_error(reason)}}, socket}
@@ -391,13 +409,20 @@ defmodule Backplane.Api.HostAgentChannel do
 
       case Dispatch.execute("tools/call", %{"name" => name, "arguments" => args}, context) do
         {:ok, result} ->
-          {:reply, {:ok, %{"ok" => true, "mcp_result" => true, "result" => result}}, socket}
+          dto_reply(%{"ok" => true, "mcp_result" => true, "result" => result}, socket)
 
         {:error, _code, message} ->
           {:reply, {:ok, %{"ok" => false, "error" => message}}, socket}
       end
     else
       {:reply, {:ok, %{"ok" => false, "error" => "unauthorized"}}, socket}
+    end
+  end
+
+  defp dto_reply(payload, socket) do
+    case DTO.project(payload) do
+      {:ok, dto} -> {:reply, {:ok, dto}, socket}
+      {:error, reason} -> {:reply, {:error, %{"reason" => Atom.to_string(reason)}}, socket}
     end
   end
 
@@ -424,7 +449,13 @@ defmodule Backplane.Api.HostAgentChannel do
   end
 
   def handle_info({:mcp_notification, notification}, socket) do
-    if active_token?(socket), do: push(socket, "mcp_notification", notification)
+    if active_token?(socket) do
+      case DTO.project(notification) do
+        {:ok, dto} -> push(socket, "mcp_notification", dto)
+        {:error, reason} -> Logger.warning("Host MCP notification rejected: #{reason}")
+      end
+    end
+
     {:noreply, socket}
   end
 
@@ -722,11 +753,5 @@ defmodule Backplane.Api.HostAgentChannel do
 
   defp invalid_payload(socket) do
     {:reply, {:error, %{"reason" => "invalid_payload"}}, socket}
-  end
-
-  defp json_shape(payload) do
-    payload
-    |> Formata.JSON.encode!()
-    |> Formata.JSON.decode!()
   end
 end

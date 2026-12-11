@@ -63,6 +63,7 @@ defmodule Backplane.HostAgent.ConfigFileTest do
 
     for edited <- [
           content <> "bad: [",
+          String.replace(content, "  machine_name:", "  wire_format: unknown\n  machine_name:"),
           content <> "cdp: {port: 99999}",
           String.replace(content, "machine_name: first-name", "machine_name: []"),
           String.replace(content, "manifest_path: /tmp/host-manifest.json", "manifest_path: 42"),
@@ -109,6 +110,20 @@ defmodule Backplane.HostAgent.ConfigFileTest do
       assert ConfigFile.read(source) == {:ok, saved}
       assert File.read!(source.path) == String.replace(bytes, "first-name", "other")
     end
+  end
+
+  test "remote edits preserve explicit wire format and allow an explicit rollback", %{
+    tmp_dir: dir
+  } do
+    bytes = String.replace(@yaml, "  machine_name:", "  wire_format: etf_v1\n  machine_name:")
+    source = fixture(dir, "yaml", bytes)
+    {:ok, snapshot} = ConfigFile.read(source)
+    missing = String.replace(snapshot["content"], "  wire_format: etf_v1\n", "")
+    assert {:error, :invalid_config} = ConfigFile.write(source, snapshot["revision"], missing)
+    assert File.read!(source.path) == bytes
+    rollback = String.replace(snapshot["content"], "wire_format: etf_v1", "wire_format: json_v2")
+    assert {:ok, _} = ConfigFile.write(source, snapshot["revision"], rollback)
+    assert {:ok, %{wire_format: "json_v2"}} = Config.load(source.path)
   end
 
   test "protects identity, destination and token, including aliases and indirect copies", %{

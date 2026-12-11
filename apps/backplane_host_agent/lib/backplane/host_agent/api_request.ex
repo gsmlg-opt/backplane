@@ -4,7 +4,16 @@ defmodule Backplane.HostAgent.ApiRequest do
   alias Backplane.HostAgent.HTTPBody
 
   @derive {Inspect, only: [:request_id, :api]}
-  defstruct [:request_id, :service_id, :api, :endpoint_url, :headers, :body, :timeout_ms]
+  defstruct [
+    :protocol,
+    :request_id,
+    :service_id,
+    :api,
+    :endpoint_url,
+    :headers,
+    :body,
+    :timeout_ms
+  ]
 
   @apis ~w(openai_embeddings openai_chat_completions openai_responses anthropic_messages)
   @max_request_bytes 384 * 1024
@@ -32,24 +41,27 @@ defmodule Backplane.HostAgent.ApiRequest do
 
   def valid_url?(_url), do: false
 
-  def prepare(payload, services) when is_map(payload) and is_map(services) do
+  def prepare(payload, services, protocol \\ "host_api.v1")
+
+  def prepare(payload, services, protocol)
+      when is_map(payload) and is_map(services) and protocol in ["host_api.v1", "host_api.v2"] do
     with %{
-           "protocol" => "host_api.v1",
+           "protocol" => ^protocol,
            "request_id" => id,
            "service_id" => service_id,
            "api" => api,
-           "service_revision" => revision,
-           "body_base64" => encoded
+           "service_revision" => revision
          } <- payload,
          true <- valid_id?(id) and valid_id?(service_id) and api in @apis,
          %{endpoints: endpoints, revision: ^revision} <- Map.get(services, service_id),
          {:ok, endpoint} <- endpoint(endpoints, api),
-         {:ok, body} <- decode_body(encoded),
+         {:ok, body} <- decode_body(protocol, payload),
          {:ok, headers} <- request_headers(Map.get(payload, "headers", [])),
          timeout when is_integer(timeout) and timeout in 1..300_000 <-
            Map.get(payload, "timeout_ms", 120_000) do
       {:ok,
        %__MODULE__{
+         protocol: protocol,
          request_id: id,
          service_id: service_id,
          api: api,
@@ -66,18 +78,29 @@ defmodule Backplane.HostAgent.ApiRequest do
     end
   end
 
-  def prepare(_payload, _services), do: {:error, :invalid_request}
+  def prepare(_payload, _services, _protocol), do: {:error, :invalid_request}
 
   def valid_id?(id), do: is_binary(id) and byte_size(id) in 1..128
 
   @doc "The push callback must acknowledge each frame before the next is read."
   def run(%__MODULE__{} = request, push) when is_function(push, 1) do
-    do_run(request, push)
-  rescue
-    _error -> emit_error(push, request.request_id, :upstream_error)
-  catch
-    _kind, _reason -> emit_error(push, request.request_id, :upstream_error)
+    push = fn frame -> push.(wire_response(request.protocol, frame)) end
+
+    try do
+      do_run(request, push)
+    rescue
+      _error -> emit_error(push, request.request_id, :upstream_error)
+    catch
+      _kind, _reason -> emit_error(push, request.request_id, :upstream_error)
+    end
   end
+
+  def wire_response("host_api.v2", frame), do: Map.put(frame, "protocol", "host_api.v2")
+
+  def wire_response("host_api.v1", %{"type" => "chunk"} = frame),
+    do: Map.update!(frame, "data", &Base.encode64/1)
+
+  def wire_response("host_api.v1", frame), do: frame
 
   defp do_run(request, push) do
     transfer = %{headers?: false, sequence: 0, bytes: 0, error: nil}
@@ -181,7 +204,7 @@ defmodule Backplane.HostAgent.ApiRequest do
            "request_id" => id,
            "type" => "chunk",
            "sequence" => transfer.sequence,
-           "data" => Base.encode64(chunk)
+           "data" => chunk
          }) do
       {:ok, _reply} ->
         transfer = %{transfer | sequence: transfer.sequence + 1, bytes: transfer.bytes + size}
@@ -196,7 +219,13 @@ defmodule Backplane.HostAgent.ApiRequest do
     end
   end
 
-  defp decode_body(encoded) when is_binary(encoded) do
+  defp decode_body("host_api.v2", %{"body" => body} = payload)
+       when not is_map_key(payload, "body_base64") and is_binary(body) and
+              byte_size(body) <= @max_request_bytes,
+       do: {:ok, body}
+
+  defp decode_body("host_api.v1", %{"body_base64" => encoded} = payload)
+       when not is_map_key(payload, "body") and is_binary(encoded) do
     if byte_size(encoded) <= div(@max_request_bytes + 2, 3) * 4 do
       case Base.decode64(encoded) do
         {:ok, body} when byte_size(body) <= @max_request_bytes -> {:ok, body}
@@ -207,7 +236,7 @@ defmodule Backplane.HostAgent.ApiRequest do
     end
   end
 
-  defp decode_body(_encoded), do: {:error, :invalid_request}
+  defp decode_body(_protocol, _payload), do: {:error, :invalid_request}
 
   defp request_headers(headers) when is_list(headers) and length(headers) <= 32 do
     Enum.reduce_while(headers, {:ok, [{"accept-encoding", "identity"}]}, fn

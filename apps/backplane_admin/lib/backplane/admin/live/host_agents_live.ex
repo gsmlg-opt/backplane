@@ -1400,6 +1400,7 @@ defmodule Backplane.Admin.HostAgentsLive do
       host_id: #{entry.host.id}
       machine_name: #{entry.host.name}
       hub_url: #{hub_url_hint()}
+      wire_format: etf_v1
       token: REPLACE_WITH_AUTH_TOKEN
       interval_ms: 60000
       manifest_path: ~/.local/share/backplane/host_agent/manifest.json

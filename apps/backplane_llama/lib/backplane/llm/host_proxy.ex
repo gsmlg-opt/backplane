@@ -20,7 +20,7 @@ defmodule Backplane.LLM.HostProxy do
            payload = %{
              "api" => to_string(api),
              "headers" => request_headers(conn, auth_headers),
-             "body_base64" => Base.encode64(body)
+             "body" => body
            },
            {:ok, id} <- Transport.open(service.host_id, service.id, service.revision, payload) do
         monitor = Process.monitor(Transport)
@@ -122,7 +122,9 @@ defmodule Backplane.LLM.HostProxy do
 
   defp consume(conn, data, opts, true, chunks, mapper_state) do
     observe(opts[:on_response_chunk], data)
-    {mapped, mapper_state} = feed_host_stream_mapper(mapper_state, data, opts[:map_response_chunk])
+
+    {mapped, mapper_state} =
+      feed_host_stream_mapper(mapper_state, data, opts[:map_response_chunk])
 
     Enum.reduce_while(mapped, {:ok, conn, chunks, mapper_state}, fn bytes,
                                                                     {:ok, conn, chunks, state} ->

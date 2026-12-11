@@ -27,6 +27,7 @@ defmodule Backplane.HostAgent.Config do
     :telemetry,
     :diagnostics,
     :skill_directory_override,
+    wire_format: "json_v2",
     interval_ms: 60_000,
     targets: [],
     http_bind: "127.0.0.1",
@@ -53,6 +54,7 @@ defmodule Backplane.HostAgent.Config do
         "host_id" => Keyword.get(opts, :host_id, "REPLACE_WITH_AGENT_ID"),
         "machine_name" => Keyword.get(opts, :machine_name, hostname()),
         "hub_url" => Keyword.get(opts, :hub_url, "http://localhost:4220"),
+        "wire_format" => Keyword.get(opts, :wire_format, "etf_v1"),
         "token" => "REPLACE_WITH_AUTH_TOKEN",
         "work_dir" => work_dir,
         "manifest_path" =>
@@ -100,6 +102,7 @@ defmodule Backplane.HostAgent.Config do
       host_id: #{host_id}
       machine_name: #{machine_name}
       hub_url: #{hub_url}
+      wire_format: #{Keyword.get(opts, :wire_format, "etf_v1")}
       token: REPLACE_WITH_AUTH_TOKEN
       interval_ms: 60000
       manifest_path: #{manifest_path}
@@ -184,8 +187,17 @@ defmodule Backplane.HostAgent.Config do
   @doc false
   def from_document(raw, path) when is_map(raw) do
     with {:ok, cdp} <- parse_cdp(Map.fetch(raw, "cdp"), path),
-         {:ok, config} <- parse_config(raw, format(path)) do
-      {:ok, %{config | cdp: cdp, source_path: Path.expand(path)}}
+         {:ok, config} <- parse_config(raw, format(path)),
+         wire_format = Map.get(raw["agent"] || %{}, "wire_format", "json_v2"),
+         {:ok, url, _vsn} <- socket_version(config.socket_url, wire_format) do
+      {:ok,
+       %{
+         config
+         | cdp: cdp,
+           socket_url: url,
+           wire_format: wire_format,
+           source_path: Path.expand(path)
+       }}
     end
   end
 
@@ -507,15 +519,55 @@ defmodule Backplane.HostAgent.Config do
   defp trim_trailing_slash(nil), do: nil
   defp trim_trailing_slash(url), do: String.trim_trailing(url, "/")
 
-  defp socket_url("http://" <> rest, host_id), do: "ws://" <> rest <> socket_path(host_id)
-  defp socket_url("https://" <> rest, host_id), do: "wss://" <> rest <> socket_path(host_id)
-  defp socket_url(_hub_url, _host_id), do: nil
+  defp socket_url(url, host_id) when is_binary(url) do
+    uri = URI.parse(url)
 
-  defp socket_path(host_id) when is_binary(host_id) and host_id != "" do
-    @socket_path <> "?host_id=" <> URI.encode_www_form(host_id)
+    if uri.scheme in ["http", "https"] and is_binary(uri.host) do
+      params =
+        URI.query_decoder(uri.query || "") |> Enum.reject(fn {key, _} -> key == "host_id" end)
+
+      params =
+        if is_binary(host_id) and host_id != "",
+          do: params ++ [{"host_id", host_id}],
+          else: params
+
+      path = String.trim_trailing(uri.path || "", "/") <> @socket_path
+
+      %{
+        uri
+        | scheme: if(uri.scheme == "https", do: "wss", else: "ws"),
+          path: path,
+          query: query(params),
+          fragment: nil
+      }
+      |> URI.to_string()
+    end
   end
 
-  defp socket_path(_host_id), do: @socket_path
+  defp socket_url(_url, _host_id), do: nil
+
+  @doc false
+  def socket_version(url, format) when format in ["json_v2", "etf_v1"] do
+    vsn = if format == "json_v2", do: "2.0.0", else: "3.0.0"
+
+    if is_binary(url) do
+      uri = URI.parse(url)
+
+      {versions, params} =
+        URI.query_decoder(uri.query || "") |> Enum.split_with(fn {key, _} -> key == "vsn" end)
+
+      if Enum.all?(versions, fn {_, requested} -> requested == vsn end),
+        do: {:ok, URI.to_string(%{uri | query: query(params)}), vsn},
+        else: {:error, :conflicting_transport_version}
+    else
+      {:ok, nil, vsn}
+    end
+  end
+
+  def socket_version(_url, _format), do: {:error, :invalid_wire_format}
+
+  defp query([]), do: nil
+  defp query(params), do: URI.encode_query(params)
 
   defp config_home do
     case System.get_env("XDG_CONFIG_HOME") do

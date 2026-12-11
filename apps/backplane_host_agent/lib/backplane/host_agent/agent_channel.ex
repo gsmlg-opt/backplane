@@ -5,7 +5,16 @@ defmodule Backplane.HostAgent.AgentChannel do
 
   use Phoenix.SocketClient.Channel
 
-  alias Backplane.HostAgent.{ApiForwarder, ConfigFile, PluginInstaller, Services, SkillActions}
+  alias Backplane.HostAgent.{
+    ApiForwarder,
+    ApiRequest,
+    ConfigFile,
+    PluginInstaller,
+    Services,
+    SkillActions
+  }
+
+  alias Backplane.HostProtocol.Capabilities
   alias Phoenix.SocketClient.Channel.Helpers
 
   # Rejoining belongs to Worker, which also refreshes the capture channel
@@ -15,12 +24,28 @@ defmodule Backplane.HostAgent.AgentChannel do
   end
 
   @impl true
+  def handle_join_reply(:ok, reply, state) do
+    format =
+      if match?(%{"host_api" => %{"versions" => _}}, state.params), do: "etf_v1", else: "json_v2"
+
+    capabilities =
+      case Capabilities.accept(format, reply) do
+        {:ok, selection} -> selection
+        {:error, _reason} -> %{host_api: nil, skill_bundle: nil}
+      end
+
+    {:noreply, put_in(state.hooks[:capabilities], capabilities)}
+  end
+
+  def handle_join_reply(_status, _reply, state), do: {:noreply, state}
+
+  @impl true
   def handle_message(event, _payload, state) when event in ["phx_error", "phx_close"],
     do: {:stop, :normal, state}
 
   def handle_message("plugin_call", payload, state) when is_map(payload) do
     Helpers.handle_push_cast(
-      {"plugin_call_result", plugin_call_result(payload, %{channel: self()})},
+      {"plugin_call_result", wire_plugin_result(payload)},
       state
     )
   end
@@ -67,19 +92,25 @@ defmodule Backplane.HostAgent.AgentChannel do
   end
 
   def handle_message("api_services", payload, state) when is_map(payload) do
-    with {:ok, forwarder, state} <- api_forwarder(state),
-         :ok <- ApiForwarder.configure(forwarder, payload) do
-      registrations =
-        payload["services"]
-        |> Enum.reject(&(&1["enabled"] == false))
-        |> Enum.map(&Map.take(&1, ["id", "revision"]))
+    with protocol when is_binary(protocol) <- host_api_protocol(state),
+         {:ok, forwarder, state} <- api_forwarder(state, protocol) do
+      case ApiForwarder.configure(forwarder, payload) do
+        :ok ->
+          registrations =
+            payload["services"]
+            |> Enum.reject(&(&1["enabled"] == false))
+            |> Enum.map(&Map.take(&1, ["id", "revision"]))
 
-      Helpers.handle_push_cast(
-        {"api_services_registered", %{"protocol" => "host_api.v1", "services" => registrations}},
-        state
-      )
+          Helpers.handle_push_cast(
+            {"api_services_registered", %{"protocol" => protocol, "services" => registrations}},
+            state
+          )
+
+        {:error, _reason} ->
+          {:noreply, state}
+      end
     else
-      {:error, _reason} -> {:noreply, state}
+      _ -> {:noreply, state}
     end
   end
 
@@ -94,15 +125,22 @@ defmodule Backplane.HostAgent.AgentChannel do
         {:noreply, state}
 
       {:error, reason} ->
-        Helpers.handle_push_cast(
-          {"api_response",
-           %{
-             "request_id" => payload["request_id"],
-             "type" => "error",
-             "code" => Atom.to_string(reason)
-           }},
-          state
-        )
+        case host_api_protocol(state) do
+          nil ->
+            {:noreply, state}
+
+          protocol ->
+            error = %{
+              "request_id" => payload["request_id"],
+              "type" => "error",
+              "code" => Atom.to_string(reason)
+            }
+
+            Helpers.handle_push_cast(
+              {"api_response", ApiRequest.wire_response(protocol, error)},
+              state
+            )
+        end
     end
   end
 
@@ -133,6 +171,13 @@ defmodule Backplane.HostAgent.AgentChannel do
     else
       {:ok, actions} = SkillActions.start(self())
       {actions, put_in(state.hooks[:skill_actions], actions)}
+    end
+  end
+
+  defp wire_plugin_result(payload) do
+    case Backplane.HostProtocol.DTO.project(plugin_call_result(payload, %{channel: self()})) do
+      {:ok, result} -> result
+      {:error, reason} -> plugin_call_error(payload["call_id"], Atom.to_string(reason))
     end
   end
 
@@ -196,13 +241,15 @@ defmodule Backplane.HostAgent.AgentChannel do
     end
   end
 
-  defp api_forwarder(state) do
+  defp host_api_protocol(state), do: get_in(state.hooks, [:capabilities, :host_api])
+
+  defp api_forwarder(state, protocol) do
     case current_api_forwarder(state) do
       {:ok, pid} ->
         {:ok, pid, state}
 
       {:error, :service_unavailable} ->
-        with {:ok, pid} <- ApiForwarder.start(self()) do
+        with {:ok, pid} <- ApiForwarder.start(self(), protocol) do
           {:ok, pid, put_in(state.hooks[:host_api_forwarder], pid)}
         end
     end

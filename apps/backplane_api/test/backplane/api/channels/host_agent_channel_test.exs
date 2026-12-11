@@ -1105,6 +1105,7 @@ defmodule Backplane.Api.HostAgentChannelTest do
           "content" => "mine",
           "writer" => "agent",
           "host_id" => host.id,
+          "observed_at" => "2026-12-11T00:00:00Z",
           "request_key" => "host-agent:pull-key"
         })
 
@@ -1122,6 +1123,8 @@ defmodule Backplane.Api.HostAgentChannelTest do
       assert rec["id"] == mine.id
       assert rec["content"] == "mine"
       assert rec["request_key"] == "host-agent:pull-key"
+      assert {:ok, observed_at, 0} = DateTime.from_iso8601(rec["observed_at"])
+      assert DateTime.compare(observed_at, ~U[2026-12-11 00:00:00Z]) == :eq
       assert is_binary(rec["updated_at"])
       assert cursor == %{"updated_at" => rec["updated_at"], "id" => mine.id}
 

@@ -95,6 +95,9 @@ defmodule Backplane.HostAgent.Memory.Spool.Turso do
   def event_status(event_id), do: event_status(__MODULE__, event_id)
   def event_status(spool, event_id), do: GenServer.call(spool, {:event_status, event_id})
 
+  @doc "Requeues a retained dead letter after the operator resolves its delivery limit."
+  def requeue(spool \\ __MODULE__, event_id), do: GenServer.call(spool, {:requeue, event_id})
+
   @impl true
   def init(opts) do
     store_opts =
@@ -302,6 +305,42 @@ defmodule Backplane.HostAgent.Memory.Spool.Turso do
 
         {:error, reason} ->
           {:error, reason}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:requeue, event_id}, _from, %{store: store} = state) do
+    result =
+      safe_transaction(store, fn conn ->
+        case Store.query(conn, "SELECT state FROM capture_event_spool WHERE event_id = ?", [
+               event_id
+             ]) do
+          {:ok, %Result{rows: [%{"state" => "dead_letter"}]}} ->
+            case Store.execute(
+                   conn,
+                   "UPDATE capture_event_spool SET state = 'pending', reason = NULL, attempts = 0, next_attempt_at = NULL WHERE event_id = ? AND state = 'dead_letter'",
+                   [event_id]
+                 ) do
+              {:ok, _result} -> :ok
+              {:error, reason} -> DBConnection.rollback(conn, reason)
+            end
+
+          {:ok, %Result{rows: []}} ->
+            {:error, :not_found}
+
+          {:ok, %Result{rows: [_row]}} ->
+            {:error, :not_dead_letter}
+
+          {:error, reason} ->
+            DBConnection.rollback(conn, reason)
+        end
+      end)
+
+    reply =
+      case result do
+        {:ok, value} -> value
+        {:error, reason} -> {:error, reason}
       end
 
     {:reply, reply, state}

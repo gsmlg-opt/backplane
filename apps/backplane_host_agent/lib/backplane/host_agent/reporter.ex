@@ -31,6 +31,7 @@ defmodule Backplane.HostAgent.Reporter do
         compact(%{
           "host_id" => field(config, :host_id),
           "machine_name" => field(config, :machine_name),
+          "wire_format" => field(config, :wire_format),
           "hub_url" => safe_hub_url(field(config, :hub_url)),
           "token" => redacted_token(field(config, :token)),
           "interval_ms" => field(config, :interval_ms),

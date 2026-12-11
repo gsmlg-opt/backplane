@@ -4,7 +4,7 @@ defmodule Backplane.HostAgent.Diagnostics.Uploader do
   use GenServer
 
   alias Backplane.DiagnosticsClient.Receipt
-  alias Backplane.HostAgent.{Channel, MemoryProxy}
+  alias Backplane.HostAgent.{Channel, MemoryProxy, WireBatch}
   alias Backplane.HostAgent.Diagnostics.Spool
 
   @protocol "host_diagnostics.v1"
@@ -102,13 +102,14 @@ defmodule Backplane.HostAgent.Diagnostics.Uploader do
   end
 
   @doc "Attempts one source batch against already negotiated limits."
-  def drain_once(spool, channel_module, channel, {max_items, max_bytes}) do
+  def drain_once(spool, channel_module, channel, {max_items, max_bytes}, wire_context \\ nil) do
     case safe_spool(fn -> Spool.ready(spool, max_items) end) do
       {:ok, []} ->
         seal_once(spool, channel_module, channel)
 
       {:ok, [%{"source_id" => source_id} | _] = rows} ->
-        result = send_batch(spool, channel_module, channel, source_id, rows, max_bytes)
+        context = WireBatch.context(channel, wire_context)
+        result = send_batch(spool, channel_module, channel, source_id, rows, max_bytes, context)
         _ = seal_once(spool, channel_module, channel)
         result
 
@@ -164,37 +165,49 @@ defmodule Backplane.HostAgent.Diagnostics.Uploader do
     end
   end
 
-  defp send_batch(spool, channel_module, channel, source_id, rows, limit) do
+  defp send_batch(spool, channel_module, channel, source_id, rows, limit, context) do
     batch_id = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
-    {:ok, empty} = Receipt.encode_batch(Receipt.batch(:remote, batch_id, []))
+    payload = &Receipt.batch(:remote, batch_id, entries(&1))
 
-    {chosen, entries} = choose_rows(rows, limit - byte_size(empty))
-
-    case {chosen, rows} do
-      {[], [oversized | _]} ->
-        disposition = disposition(oversized, {:dead_letter, "negotiated_batch_limit"})
+    case WireBatch.select(rows, "diagnostics_sync", payload, context, limit) do
+      {:blocked, oversized, reason} ->
+        disposition = disposition(oversized, {:dead_letter, WireBatch.reason(reason)})
         settle(spool, source_id, [disposition], :connected)
 
-      {_, _} ->
-        batch = Receipt.batch(:remote, batch_id, entries)
-        result = push(channel_module, channel, "diagnostics_sync", batch)
-        settle_batch(spool, source_id, batch_id, chosen, entries, result)
+      {:ok, chosen, batch} ->
+        send_chosen(spool, channel_module, channel, source_id, batch_id, chosen, batch)
     end
   end
 
-  defp choose_rows(rows, budget) do
-    rows
-    |> Enum.reduce_while({[], [], budget}, fn row, {chosen, entries, remaining} ->
-      entry = Receipt.entry(Formata.JSON.decode!(row["body"]), row["forward_digest"])
-      cost = byte_size(Formata.JSON.encode!(entry)) + if(chosen == [], do: 0, else: 1)
+  defp send_chosen(spool, channel_module, channel, source_id, batch_id, rows, batch) do
+    result = push(channel_module, channel, "diagnostics_sync", batch)
 
-      if cost <= remaining do
-        {:cont, {[row | chosen], [entry | entries], remaining - cost}}
-      else
-        {:halt, {chosen, entries, remaining}}
-      end
+    case result do
+      {:error, reason} ->
+        if WireBatch.encoding_error?(reason) do
+          case rows do
+            [row] ->
+              operation = disposition(row, {:dead_letter, WireBatch.reason(reason)})
+              settle(spool, source_id, [operation], :connected)
+
+            _ ->
+              reduced = Enum.take(rows, max(1, div(length(rows), 2)))
+              batch = Receipt.batch(:remote, batch_id, entries(reduced))
+              send_chosen(spool, channel_module, channel, source_id, batch_id, reduced, batch)
+          end
+        else
+          settle_batch(spool, source_id, batch_id, rows, batch["events"], result)
+        end
+
+      _ ->
+        settle_batch(spool, source_id, batch_id, rows, batch["events"], result)
+    end
+  end
+
+  defp entries(rows) do
+    Enum.map(rows, fn row ->
+      Receipt.entry(Formata.JSON.decode!(row["body"]), row["forward_digest"])
     end)
-    |> then(fn {chosen, entries, _remaining} -> {Enum.reverse(chosen), Enum.reverse(entries)} end)
   end
 
   defp settle_batch(spool, source_id, batch_id, rows, entries, {:ok, reply}) do

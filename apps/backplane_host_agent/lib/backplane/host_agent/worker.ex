@@ -219,6 +219,17 @@ defmodule Backplane.HostAgent.Worker do
      |> schedule_connect_retry()}
   end
 
+  defp info_worker(
+         {:socket_client_push_error, channel, _event, reason},
+         %{channel: channel} = state
+       ) do
+    category = if is_atom(reason), do: reason, else: :send_failed
+    {:noreply, Map.put(state, :last_error, {:channel_push_failed, category})}
+  end
+
+  defp info_worker({:socket_client_push_error, _old_channel, _event, _reason}, state),
+    do: {:noreply, state}
+
   defp info_worker({:memory_connection_lost, _channel}, state), do: {:noreply, state}
 
   defp info_worker(
@@ -420,6 +431,7 @@ defmodule Backplane.HostAgent.Worker do
                      %{
                        local_state
                        | channel: channel,
+                         capabilities: Map.get(connection, :capabilities, %{}),
                          socket: Map.get(connection, :socket),
                          owns_connection?: true
                      }
@@ -495,6 +507,7 @@ defmodule Backplane.HostAgent.Worker do
   defp state_from_opts(opts) do
     %{
       channel: Keyword.get(opts, :channel),
+      capabilities: %{},
       socket: Keyword.get(opts, :socket),
       channel_module: Keyword.get(opts, :channel_module, Channel),
       config: Keyword.get(opts, :config),
@@ -540,6 +553,9 @@ defmodule Backplane.HostAgent.Worker do
 
         {:noreply, maybe_schedule_initial_sync(connected_state)}
 
+      {:error, reason} when reason in [:invalid_wire_format, :conflicting_transport_version] ->
+        {:stop, reason, state}
+
       {:error, {:missing_config, _path} = reason} ->
         {:stop, reason, state}
 
@@ -579,7 +595,11 @@ defmodule Backplane.HostAgent.Worker do
 
     retire_socket(Map.get(state, :socket))
 
-    state |> Map.put(:channel, nil) |> Map.put(:socket, nil) |> Map.put(:channel_monitor_ref, nil)
+    state
+    |> Map.put(:capabilities, %{})
+    |> Map.put(:channel, nil)
+    |> Map.put(:socket, nil)
+    |> Map.put(:channel_monitor_ref, nil)
   end
 
   defp retire_connection(state), do: state
@@ -621,7 +641,16 @@ defmodule Backplane.HostAgent.Worker do
 
   defp sync_interval_ms(_config), do: 60_000
 
-  defp reconnect_interval_ms(state) do
+  defp reconnect_interval_ms(%{last_error: {:handshake_rejected, _}} = state),
+    do: max(1_000, configured_retry_ms(state))
+
+  defp reconnect_interval_ms(%{last_error: error} = state)
+       when error in [:invalid_protocol_selection, :socket_configuration_mismatch],
+       do: max(1_000, configured_retry_ms(state))
+
+  defp reconnect_interval_ms(state), do: configured_retry_ms(state)
+
+  defp configured_retry_ms(state) do
     state
     |> Map.get(:config)
     |> sync_interval_ms()
@@ -932,6 +961,10 @@ defmodule Backplane.HostAgent.Worker do
     state
     |> Map.fetch!(:config)
     |> Map.put(:channel, Map.get(state, :channel))
+    |> Map.put(
+      :skill_bundle_protocol,
+      Map.get(Map.get(state, :capabilities, %{}), :skill_bundle, "skill_bundle.v1")
+    )
     |> Map.put(:channel_module, Map.get(state, :channel_module, Channel))
   end
 

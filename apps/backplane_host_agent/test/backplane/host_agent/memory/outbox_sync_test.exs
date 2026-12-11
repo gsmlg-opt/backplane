@@ -72,34 +72,38 @@ defmodule Backplane.HostAgent.Memory.OutboxSyncTest do
     assert is_binary(Local.get_state(store, "last_sync_at"))
   end
 
-  test "a timed-out remember is resent with the same request_key and maps to the same remote id",
-       %{store: store, sync: sync} do
-    {:ok, rec} = Local.queue_remember(store, %{"content" => "maybe written"}, "host-agent:t")
+  for reason <- [:timeout, :processor_timeout, :processor_unavailable, :queue_full] do
+    @transport_error reason
 
-    # The gateway writes the record but the reply times out.
-    ScriptedHub.set_handler(fn
-      {:call_tool, "memory::remember", _} -> {:error, :timeout}
-      call -> default_handler(call)
-    end)
+    test "a #{@transport_error} remember keeps the same request_key and remote id",
+         %{store: store, sync: sync} do
+      {:ok, rec} = Local.queue_remember(store, %{"content" => "maybe written"}, "host-agent:t")
 
-    assert :ok = OutboxSync.sync_now(sync)
-    assert %{"outbox_pending" => 1} = Local.stats(store)
-    assert [%{"attempts" => 1}] = outbox_rows(store, "SELECT attempts FROM memory_outbox")
-    assert {:ok, %{"sync" => "pending"}} = Local.get(store, rec["local_id"])
+      # The gateway writes the record but the reply times out.
+      ScriptedHub.set_handler(fn
+        {:call_tool, "memory::remember", _} -> {:error, @transport_error}
+        call -> default_handler(call)
+      end)
 
-    ScriptedHub.set_handler(&default_handler/1)
-    assert :ok = OutboxSync.sync_now(sync)
+      assert :ok = OutboxSync.sync_now(sync)
+      assert %{"outbox_pending" => 1} = Local.stats(store)
+      assert [%{"attempts" => 1}] = outbox_rows(store, "SELECT attempts FROM memory_outbox")
+      assert {:ok, %{"sync" => "pending"}} = Local.get(store, rec["local_id"])
 
-    keys =
-      for {:call_tool, "memory::remember", args} <- ScriptedHub.calls(), do: args["request_key"]
+      ScriptedHub.set_handler(&default_handler/1)
+      assert :ok = OutboxSync.sync_now(sync)
 
-    assert keys == ["host-agent:t", "host-agent:t"]
+      keys =
+        for {:call_tool, "memory::remember", args} <- ScriptedHub.calls(), do: args["request_key"]
 
-    assert {:ok, %{"local_id" => local_id, "sync" => "synced"}} =
-             Local.get(store, "remote-host-agent:t")
+      assert keys == ["host-agent:t", "host-agent:t"]
 
-    assert local_id == rec["local_id"]
-    assert %{"outbox_pending" => 0, "local_records" => 1} = Local.stats(store)
+      assert {:ok, %{"local_id" => local_id, "sync" => "synced"}} =
+               Local.get(store, "remote-host-agent:t")
+
+      assert local_id == rec["local_id"]
+      assert %{"outbox_pending" => 0, "local_records" => 1} = Local.stats(store)
+    end
   end
 
   test "a forget of an offline-created record waits for its remember and uses the remote id",
@@ -269,6 +273,132 @@ defmodule Backplane.HostAgent.Memory.OutboxSyncTest do
     # Failed entries are not retried silently.
     assert :ok = OutboxSync.sync_now(sync)
     assert length(ScriptedHub.tool_calls()) == 2
+  end
+
+  test "encoding failure retains request identity in a visible failed row without repeating sends",
+       %{store: store, sync: sync} do
+    assert {:ok, _record} =
+             Local.queue_remember(store, %{"content" => "frozen"}, "host-agent:wire")
+
+    ScriptedHub.set_handler(fn
+      {:call_tool, "memory::remember", _payload} -> {:error, :message_too_large}
+      call -> default_handler(call)
+    end)
+
+    assert :ok = OutboxSync.sync_now(sync)
+
+    assert [%{"state" => "failed", "last_error" => "wire_message_too_large", "payload" => frozen}] =
+             outbox_rows(store, "SELECT state, last_error, payload FROM memory_outbox")
+
+    assert Formata.JSON.decode!(frozen)["request_key"] == "host-agent:wire"
+    assert :ok = OutboxSync.sync_now(sync)
+
+    assert [
+             {:call_tool, "memory::remember",
+              %{"request_key" => "host-agent:wire", "content" => "frozen"}}
+           ] = ScriptedHub.tool_calls()
+  end
+
+  test "explicit wire retry preserves the frozen entry and succeeds on the next sync", %{
+    store: store,
+    sync: sync
+  } do
+    {:ok, record} = Local.queue_remember(store, %{"content" => "frozen"}, "host-agent:retry")
+
+    ScriptedHub.set_handler(fn
+      {:call_tool, "memory::remember", _payload} -> {:error, :message_too_large}
+      call -> default_handler(call)
+    end)
+
+    assert :ok = OutboxSync.sync_now(sync)
+    assert [failed] = outbox_rows(store, "SELECT * FROM memory_outbox")
+    assert failed["state"] == "failed"
+    assert failed["last_error"] == "wire_message_too_large"
+    assert {:ok, %{"sync" => "failed"}} = Local.get(store, record["local_id"])
+
+    # Repeating the original command and ordinary sync cycles keep the failure visible.
+    assert {:ok, %{"content" => "frozen", "sync" => "failed"}} =
+             Local.queue_remember(store, %{"content" => "replacement"}, "host-agent:retry")
+
+    ScriptedHub.set_handler(&default_handler/1)
+    assert :ok = OutboxSync.sync_now(sync)
+    assert length(ScriptedHub.tool_calls()) == 1
+
+    assert :ok = Local.retry_wire_failure(store, failed["seq"])
+    assert [pending] = outbox_rows(store, "SELECT * FROM memory_outbox")
+    assert pending["state"] == "pending"
+    assert pending["last_error"] == nil
+
+    assert Map.drop(pending, ["state", "last_error", "updated_at"]) ==
+             Map.drop(failed, ["state", "last_error", "updated_at"])
+
+    assert {:ok, %{"sync" => "pending"}} = Local.get(store, record["local_id"])
+    assert {:error, :not_retryable} = Local.retry_wire_failure(store, failed["seq"])
+
+    assert :ok = OutboxSync.sync_now(sync)
+    assert outbox_rows(store, "SELECT * FROM memory_outbox") == []
+
+    assert {:ok, %{"sync" => "synced", "local_id" => local_id}} =
+             Local.get(store, "remote-host-agent:retry")
+
+    assert local_id == record["local_id"]
+    assert [first, second] = ScriptedHub.tool_calls()
+    assert first == second
+    assert elem(first, 2) == Formata.JSON.decode!(failed["payload"])
+  end
+
+  test "wire retry leaves unrelated failures and pending entries untouched", %{store: store} do
+    for {key, failure} <- [
+          {"validation", "invalid kind"},
+          {"unknown_wire", "wire_unrecognized_error"},
+          {"unprefixed", "message_too_large"}
+        ] do
+      {:ok, record} = Local.queue_remember(store, %{"content" => key}, "host-agent:" <> key)
+      [entry] = Local.pending_outbox(store, 1)
+      assert :ok = Local.fail(store, entry["seq"], failure)
+
+      assert [before] =
+               outbox_rows(store, "SELECT * FROM memory_outbox WHERE seq = #{entry["seq"]}")
+
+      assert {:error, :not_retryable} = Local.retry_wire_failure(store, entry["seq"])
+
+      assert [^before] =
+               outbox_rows(store, "SELECT * FROM memory_outbox WHERE seq = #{entry["seq"]}")
+
+      assert {:ok, %{"sync" => "failed"}} = Local.get(store, record["local_id"])
+    end
+
+    {:ok, _} = Local.queue_remember(store, %{"content" => "pending"}, "host-agent:pending")
+    [pending] = Local.pending_outbox(store, 1)
+    assert :ok = Local.bump_attempt(store, pending["seq"], "wire_message_too_large")
+    before = outbox_rows(store, "SELECT * FROM memory_outbox ORDER BY seq")
+    assert {:error, :not_retryable} = Local.retry_wire_failure(store, pending["seq"])
+    assert {:error, :not_found} = Local.retry_wire_failure(store, 999_999)
+    assert ^before = outbox_rows(store, "SELECT * FROM memory_outbox ORDER BY seq")
+    assert ScriptedHub.tool_calls() == []
+  end
+
+  test "retry keeps another failed operation on the same local record visible", %{store: store} do
+    {:ok, record} = Local.queue_remember(store, %{"content" => "forgotten"}, "host-agent:mixed")
+    {:ok, _} = Local.queue_forget(store, record["local_id"], "local forget")
+    [remember, forget] = Local.pending_outbox(store, 2)
+    assert :ok = Local.fail(store, remember["seq"], "wire_invalid_payload_type")
+    assert :ok = Local.fail(store, forget["seq"], "remember_not_synced")
+
+    assert [other] =
+             outbox_rows(store, "SELECT * FROM memory_outbox WHERE seq = #{forget["seq"]}")
+
+    assert :ok = Local.retry_wire_failure(store, remember["seq"])
+
+    assert {:ok, %{"sync" => "failed", "status" => "forgotten"}} =
+             Local.get(store, record["local_id"])
+
+    assert [^other] =
+             outbox_rows(store, "SELECT * FROM memory_outbox WHERE seq = #{forget["seq"]}")
+
+    assert [%{"seq" => seq, "payload" => payload}] = Local.pending_outbox(store, 2)
+    assert seq == remember["seq"]
+    assert payload["request_key"] == "host-agent:mixed"
   end
 
   test "pull errors are recorded in sync state", %{store: store, sync: sync} do

@@ -14,11 +14,20 @@ defmodule Backplane.HostAgent.Memory.OutboxSync do
 
   require Logger
 
-  alias Backplane.HostAgent.{HubProxy, MemoryProxy}
+  alias Backplane.HostAgent.{HubProxy, MemoryProxy, WireBatch}
   alias Backplane.HostAgent.Memory.{Local, Store}
 
   @pull_limit 200
-  @transport_errors [:not_connected, :closed, :disconnected, :noproc, :timeout]
+  @transport_errors [
+    :not_connected,
+    :closed,
+    :disconnected,
+    :noproc,
+    :timeout,
+    :processor_timeout,
+    :processor_unavailable,
+    :queue_full
+  ]
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -151,15 +160,20 @@ defmodule Backplane.HostAgent.Memory.OutboxSync do
   end
 
   defp handle_result({:error, reason}, state, entry, _prepare) do
-    if transport_error?(reason) do
-      case Local.bump_attempt(state.store, entry["seq"], reason_string(reason)) do
-        :ok -> :ok
-        {:error, store_reason} -> record_error(state, "bump_attempt", store_reason)
-      end
+    cond do
+      WireBatch.encoding_error?(reason) ->
+        fail(state, entry, WireBatch.reason(reason))
 
-      {:stop, reason}
-    else
-      fail(state, entry, reason_string(reason))
+      transport_error?(reason) ->
+        case Local.bump_attempt(state.store, entry["seq"], reason_string(reason)) do
+          :ok -> :ok
+          {:error, store_reason} -> record_error(state, "bump_attempt", store_reason)
+        end
+
+        {:stop, reason}
+
+      true ->
+        fail(state, entry, reason_string(reason))
     end
   end
 

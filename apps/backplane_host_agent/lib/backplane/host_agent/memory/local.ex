@@ -8,6 +8,7 @@ defmodule Backplane.HostAgent.Memory.Local do
   """
 
   alias Backplane.HostAgent.Memory.{Store, UUID7}
+  alias Backplane.HostAgent.WireBatch
   alias Turso.Result
 
   @default_store Store
@@ -237,6 +238,49 @@ defmodule Backplane.HostAgent.Memory.Local do
 
                [] ->
                  :ok
+             end
+           end),
+         do: :ok
+  end
+
+  @doc """
+  Requeues one failed wire encoding entry after an explicit operator retry.
+
+  The existing sequence, operation, payload, request key and attempt count stay
+  intact. The next normal sync cycle sends the pending entry. Other failure
+  reasons and entries already pending return `{:error, :not_retryable}`. An
+  absent entry or local record returns `{:error, :not_found}`.
+  """
+  @spec retry_wire_failure(GenServer.server(), pos_integer()) :: :ok | {:error, term()}
+  def retry_wire_failure(store \\ @default_store, seq) when is_integer(seq) and seq > 0 do
+    with {:ok, _} <-
+           tx(store, fn conn ->
+             case select_rows(
+                    conn,
+                    "SELECT o.local_id, o.state, o.last_error FROM memory_outbox o JOIN local_records r ON r.local_id = o.local_id WHERE o.seq = ?",
+                    [seq]
+                  ) do
+               [%{"state" => "failed", "last_error" => reason, "local_id" => local_id}] ->
+                 unless WireBatch.encoding_reason?(reason),
+                   do: Store.rollback(conn, :not_retryable)
+
+                 exec!(
+                   conn,
+                   "UPDATE memory_outbox SET state = 'pending', last_error = NULL, updated_at = ? WHERE seq = ?",
+                   [now(), seq]
+                 )
+
+                 exec!(
+                   conn,
+                   "UPDATE local_records SET sync_state = CASE WHEN EXISTS (SELECT 1 FROM memory_outbox WHERE local_id = ? AND state = 'failed') THEN 'failed' ELSE 'pending' END WHERE local_id = ?",
+                   [local_id, local_id]
+                 )
+
+               [] ->
+                 Store.rollback(conn, :not_found)
+
+               [_entry] ->
+                 Store.rollback(conn, :not_retryable)
              end
            end),
          do: :ok

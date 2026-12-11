@@ -3,7 +3,7 @@ defmodule Backplane.HostAgent.Memory.CaptureUploader do
 
   use GenServer
 
-  alias Backplane.HostAgent.{Channel, MemoryProxy, Telemetry}
+  alias Backplane.HostAgent.{Channel, MemoryProxy, Telemetry, WireBatch}
   alias Backplane.HostAgent.Memory.Spool.Turso, as: Spool
 
   @protocol "host_events.v1"
@@ -109,7 +109,12 @@ defmodule Backplane.HostAgent.Memory.CaptureUploader do
         {:ok, summary("empty", nil, 0)}
 
       events when is_list(events) ->
-        upload(events, batch_id, opts)
+        payload = &wire_payload(batch_id, &1, opts.host_id)
+
+        case WireBatch.select(events, @event, payload, opts.wire_context, opts.max_bytes) do
+          {:ok, chosen, _payload} -> upload(chosen, batch_id, opts)
+          {:blocked, event, reason} -> reject_oversized(event, opts, WireBatch.reason(reason))
+        end
 
       {:oversized, event} ->
         reject_oversized(event, opts)
@@ -128,13 +133,26 @@ defmodule Backplane.HostAgent.Memory.CaptureUploader do
         |> put_ack_latency(ack_latency_ms)
 
       {{:error, reason}, _ack_latency_ms} ->
-        case mark_transport_retry(events, opts) do
-          :ok ->
-            {:error, reason}
+        upload_error(reason, events, batch_id, opts)
+    end
+  end
 
-          {:error, spool_reason} ->
-            {:error, {:transport_spool_update_failed, reason, spool_reason}}
-        end
+  defp upload_error(reason, [event], _batch_id, opts) do
+    if WireBatch.encoding_error?(reason),
+      do: reject_oversized(event, opts, WireBatch.reason(reason)),
+      else: transport_error(reason, [event], opts)
+  end
+
+  defp upload_error(reason, events, batch_id, opts) do
+    if WireBatch.encoding_error?(reason),
+      do: upload(Enum.take(events, max(1, div(length(events), 2))), batch_id, opts),
+      else: transport_error(reason, events, opts)
+  end
+
+  defp transport_error(reason, events, opts) do
+    case mark_transport_retry(events, opts) do
+      :ok -> {:error, reason}
+      {:error, spool_reason} -> {:error, {:transport_spool_update_failed, reason, spool_reason}}
     end
   end
 
@@ -157,9 +175,11 @@ defmodule Backplane.HostAgent.Memory.CaptureUploader do
     end)
   end
 
-  defp reject_oversized(%{"event_id" => event_id}, opts) when is_binary(event_id) do
+  defp reject_oversized(event, opts, reason \\ "payload_too_large")
+
+  defp reject_oversized(%{"event_id" => event_id}, opts, reason) when is_binary(event_id) do
     case safe_callback(:spool, fn ->
-           opts.spool_module.reject(opts.spool, event_id, "payload_too_large", true)
+           opts.spool_module.reject(opts.spool, event_id, reason, true)
          end) do
       :ok ->
         {:ok,
@@ -174,7 +194,7 @@ defmodule Backplane.HostAgent.Memory.CaptureUploader do
     end
   end
 
-  defp reject_oversized(_event, _opts), do: {:error, :malformed_oversized_event}
+  defp reject_oversized(_event, _opts, _reason), do: {:error, :malformed_oversized_event}
 
   defp apply_ack(%{"batch_id" => batch_id, "results" => results}, batch_id, events, opts)
        when is_list(results) do
@@ -438,6 +458,8 @@ defmodule Backplane.HostAgent.Memory.CaptureUploader do
       spool_module: Keyword.get(opts, :spool_module, Spool),
       channel: Keyword.get(opts, :channel),
       channel_module: Keyword.get(opts, :channel_module, Channel),
+      wire_context:
+        WireBatch.context(Keyword.get(opts, :channel), Keyword.get(opts, :wire_context)),
       host_id: Keyword.fetch!(opts, :host_id),
       max_events: bounded_positive(opts[:max_events], @default_max_events, @default_max_events),
       max_bytes: bounded_positive(opts[:max_bytes], @default_max_bytes, @default_max_bytes)

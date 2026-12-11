@@ -594,7 +594,9 @@ defmodule Backplane.HostAgent.WorkerTest do
     connection = %{
       channel: first,
       host_id: "host-1",
-      socket: first_socket
+      socket: first_socket,
+      wire_format: "etf_v1",
+      capabilities: %{host_api: "host_api.v2", skill_bundle: "skill_bundle.v2"}
     }
 
     :persistent_term.put({FakeConnector, :owner}, self())
@@ -622,6 +624,7 @@ defmodule Backplane.HostAgent.WorkerTest do
     assert %{socket: ^first_socket, channel_monitor_ref: old_ref} =
              GenServer.call(worker, :status)
 
+    assert MemoryProxy.wire_context(first) == {"etf_v1", "host_agent:host-1"}
     assert MemoryProxy.channel() == first
 
     # Prepare the next authenticated channel before notifying the first of its
@@ -631,12 +634,25 @@ defmodule Backplane.HostAgent.WorkerTest do
 
     :persistent_term.put(
       {FakeConnector, :connection},
-      {:ok, %{connection | channel: second, socket: second_socket}}
+      {:ok,
+       %{
+         connection
+         | channel: second,
+           socket: second_socket,
+           wire_format: "json_v2",
+           capabilities: %{host_api: "host_api.v1", skill_bundle: "skill_bundle.v1"}
+       }}
     )
 
     send(first, %Phoenix.SocketClient.Message{event: "phx_error", payload: %{}})
     assert_receive {:connect, _}, 1_000
-    assert %{channel: ^second} = GenServer.call(worker, :status)
+    send(worker, {:socket_client_push_error, first, "api_response", :message_too_large})
+
+    assert %{channel: ^second, capabilities: %{host_api: "host_api.v1"}, last_error: nil} =
+             GenServer.call(worker, :status)
+
+    assert MemoryProxy.wire_context(first) == {"json_v2", nil}
+    assert MemoryProxy.wire_context(second) == {"json_v2", "host_agent:host-1"}
     assert MemoryProxy.channel() == second
     refute Process.alive?(first_socket)
     assert Process.alive?(second_socket)
@@ -1544,7 +1560,11 @@ defmodule Backplane.HostAgent.WorkerTest do
 
     assert_receive {:skill_control, _, ^id, ^op} = message
     assert {:noreply, _} = Worker.handle_info(message, worker)
-    assert_receive {:"$gen_cast", {:push, "skill_action_result", %{"call_id" => ^id} = result}}
+    owner = self()
+
+    assert_receive {:"$gen_cast",
+                    {:push, "skill_action_result", %{"call_id" => ^id} = result, ^owner}}
+
     result
   end
 

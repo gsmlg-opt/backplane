@@ -53,6 +53,14 @@ defmodule Backplane.HostAgent.SkillActions do
   def handle_info({:DOWN, _ref, :process, channel, _reason}, %{channel: channel} = state),
     do: {:stop, :normal, state}
 
+  # The requesting channel receives a bounded timeout if its result cannot be delivered.
+  def handle_info(
+        {:socket_client_push_error, channel, "skill_action_result", _reason},
+        %{channel: channel} = state
+      ) do
+    {:noreply, %{state | transfer: nil}}
+  end
+
   def handle_info({:timeout, timer, :expire_transfer}, %{transfer: %{timer: timer}} = state),
     do: {:noreply, %{state | transfer: nil}}
 

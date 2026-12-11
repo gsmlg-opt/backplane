@@ -48,6 +48,7 @@ defmodule Backplane.HostAgent.ConfigFile do
          :ok <- same_connection(draft, source),
          :ok <- public_document(draft, content),
          {:ok, bytes, document} <- restore_token(original, draft, content, path),
+         :ok <- validate_wire_edit(original, document),
          :ok <- validate(document, path),
          :ok <- replace_file(path, target, current, bytes) do
       {:ok, snapshot(path, target, bytes, content)}
@@ -159,6 +160,12 @@ defmodule Backplane.HostAgent.ConfigFile do
         {:error, :protected_settings}
     end
   end
+
+  defp validate_wire_edit(%{"agent" => %{"wire_format" => _}}, %{"agent" => agent})
+       when not is_map_key(agent, "wire_format"),
+       do: {:error, :invalid_config}
+
+  defp validate_wire_edit(_original, _document), do: :ok
 
   defp validate(document, path) do
     agent = document["agent"]

@@ -27,7 +27,11 @@ defmodule Backplane.HostApi.Transport do
   def max_request_bytes, do: @max_request_bytes
 
   def connect(host_id, channel, server \\ __MODULE__),
-    do: GenServer.call(server, {:connect, host_id, channel})
+    do: connect(host_id, channel, "host_api.v1", server)
+
+  def connect(host_id, channel, protocol, server)
+      when protocol in [nil, "host_api.v1", "host_api.v2"],
+      do: GenServer.call(server, {:connect, host_id, channel, protocol})
 
   def ready(host_id, channel, services, server \\ __MODULE__),
     do: GenServer.call(server, {:ready, host_id, channel, services})
@@ -66,9 +70,19 @@ defmodule Backplane.HostApi.Transport do
   end
 
   @impl true
-  def handle_call({:connect, host, channel}, _from, state) when is_pid(channel) do
+  def handle_call({:connect, host, channel, nil}, _from, state) when is_pid(channel),
+    do: {:reply, :ok, retire_host(state, host, :not_connected)}
+
+  def handle_call({:connect, host, channel, protocol}, _from, state) when is_pid(channel) do
     state = retire_host(state, host, :not_connected)
-    connection = %{channel: channel, monitor: Process.monitor(channel), ready: %{}}
+
+    connection = %{
+      channel: channel,
+      protocol: protocol,
+      monitor: Process.monitor(channel),
+      ready: %{}
+    }
+
     {:reply, :ok, put_in(state, [:connections, host], connection)}
   end
 
@@ -101,10 +115,10 @@ defmodule Backplane.HostApi.Transport do
   end
 
   def handle_call({:open, host, service, revision, payload, timeout}, {owner, _}, state) do
-    with %{channel: channel, ready: ready} <- state.connections[host],
+    with %{channel: channel, ready: ready, protocol: protocol} <- state.connections[host],
          true <- is_integer(revision) and revision > 0 and Map.get(ready, service) == revision,
          true <- Enum.count(state.pending, fn {_, call} -> call.host == host end) < @max_pending,
-         :ok <- validate_request(payload, timeout) do
+         {:ok, payload} <- wire_request(payload, timeout, protocol) do
       id = Ecto.UUID.generate()
       timer = Process.send_after(self(), {:idle, id}, timeout)
 
@@ -113,6 +127,7 @@ defmodule Backplane.HostApi.Transport do
         monitor: Process.monitor(owner),
         host: host,
         channel: channel,
+        protocol: protocol,
         timer: timer,
         timeout: timeout,
         phase: :headers,
@@ -124,7 +139,7 @@ defmodule Backplane.HostApi.Transport do
 
       payload =
         Map.merge(payload, %{
-          "protocol" => "host_api.v1",
+          "protocol" => protocol,
           "request_id" => id,
           "service_id" => service,
           "service_revision" => revision,
@@ -144,6 +159,7 @@ defmodule Backplane.HostApi.Transport do
     id = if is_map(payload), do: payload["request_id"]
 
     with %{host: ^host, channel: ^channel, ack: nil, terminal: false} = call <- state.pending[id],
+         true <- Map.get(payload, "protocol", "host_api.v1") == call.protocol,
          {:ok, frame, call} <- frame(payload, call) do
       Process.cancel_timer(call.timer)
       timer = Process.send_after(self(), {:idle, id}, call.timeout)
@@ -219,20 +235,36 @@ defmodule Backplane.HostApi.Transport do
     {:noreply, state}
   end
 
-  defp validate_request(%{"body_base64" => encoded, "headers" => headers, "api" => api}, timeout)
-       when is_binary(encoded) and byte_size(encoded) <= 524_288 and
-              is_integer(timeout) and timeout in 1..300_000 and
+  defp wire_request(%{"headers" => headers, "api" => api} = payload, timeout, protocol)
+       when is_integer(timeout) and timeout in 1..300_000 and
               api in ~w(openai_embeddings openai_chat_completions openai_responses anthropic_messages) do
-    with {:ok, body} <- Base.decode64(encoded),
-         true <- byte_size(body) <= @max_request_bytes,
-         true <- valid_headers?(headers) do
-      :ok
+    with true <- valid_headers?(headers),
+         {:ok, body} <- request_body(payload) do
+      payload = Map.drop(payload, ["body", "body_base64"])
+
+      if protocol == "host_api.v2",
+        do: {:ok, Map.put(payload, "body", body)},
+        else: {:ok, Map.put(payload, "body_base64", Base.encode64(body))}
     else
       _ -> {:error, :invalid_request}
     end
   end
 
-  defp validate_request(_, _), do: {:error, :invalid_request}
+  defp wire_request(_, _, _), do: {:error, :invalid_request}
+
+  defp request_body(%{"body" => body} = payload)
+       when not is_map_key(payload, "body_base64") and is_binary(body) and
+              byte_size(body) <= @max_request_bytes,
+       do: {:ok, body}
+
+  # Older internal callers supply the v1 representation.
+  defp request_body(%{"body_base64" => encoded} = payload)
+       when not is_map_key(payload, "body") and is_binary(encoded) and
+              byte_size(encoded) <= 524_288 do
+    Base.decode64(encoded)
+  end
+
+  defp request_body(_), do: :error
 
   defp frame(
          %{"type" => "headers", "status" => status, "headers" => headers},
@@ -248,8 +280,8 @@ defmodule Backplane.HostApi.Transport do
          %{"type" => "chunk", "sequence" => sequence, "data" => data},
          %{phase: :body, sequence: sequence} = call
        )
-       when is_binary(data) and byte_size(data) <= 65_536 do
-    with {:ok, decoded} <- Base.decode64(data),
+       when is_binary(data) do
+    with {:ok, decoded} <- decode_chunk(call.protocol, data),
          true <- byte_size(decoded) <= @max_chunk_bytes,
          bytes = call.bytes + byte_size(decoded),
          true <- bytes <= @max_response_bytes do
@@ -266,6 +298,10 @@ defmodule Backplane.HostApi.Transport do
     do: {:ok, {:error, code}, %{call | terminal: true}}
 
   defp frame(_, _), do: {:error, :invalid_response}
+
+  defp decode_chunk("host_api.v1", data) when byte_size(data) <= 65_536, do: Base.decode64(data)
+  defp decode_chunk("host_api.v2", data) when byte_size(data) <= @max_chunk_bytes, do: {:ok, data}
+  defp decode_chunk(_, _), do: :error
 
   defp valid_headers?(headers) when is_list(headers) and length(headers) <= 100 do
     Enum.all?(headers, fn

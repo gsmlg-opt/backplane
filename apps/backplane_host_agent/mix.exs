@@ -35,8 +35,8 @@ defmodule Backplane.HostAgent.MixProject do
       {:backplane_skill_protocol, in_umbrella: true},
       {:backplane_cdp, in_umbrella: true},
       {:backplane_mcp_protocol, in_umbrella: true},
-      # TODO(upstream): gsmlg-dev/phoenix_socket_client#113
-      {:phoenix_socket_client, "~> 0.9.0"},
+      {:backplane_host_protocol, in_umbrella: true},
+      {:phoenix_socket_client, "~> 0.10.0"},
       {:http_fetch, "~> 1.0"},
       {:formata, "~> 0.4"},
       {:backplane_diagnostics_client, in_umbrella: true},

@@ -444,31 +444,52 @@ defmodule Backplane.Skills.AgentManage do
     end
   end
 
-  @doc "Return one base64 encoded bundle chunk for a skill selected by the host."
-  def skill_bundle_chunk(host_id, slug_or_id, chunk_index, chunk_size \\ 49_152, checksum \\ nil)
+  @doc "Return one Base64 bundle chunk for a skill selected by the host."
+  def skill_bundle_chunk(host_id, slug_or_id, chunk_index, chunk_size \\ 49_152, checksum \\ nil),
+    do:
+      skill_bundle_chunk(
+        host_id,
+        slug_or_id,
+        chunk_index,
+        chunk_size,
+        checksum,
+        "skill_bundle.v1"
+      )
+
+  @doc "Read a chunk in the representation negotiated by this host connection."
+  def skill_bundle_chunk(host_id, slug_or_id, chunk_index, chunk_size, checksum, protocol)
       when is_binary(host_id) and is_binary(slug_or_id) and is_integer(chunk_index) and
-             chunk_index >= 0 and is_integer(chunk_size) and chunk_size > 0 do
+             chunk_index >= 0 and is_integer(chunk_size) and chunk_size > 0 and
+             (protocol == "skill_bundle.v1" or
+                (protocol == "skill_bundle.v2" and chunk_size <= 49_152)) do
     with %Host{} = host <- Hosts.get_host(host_id),
          %{blob_ref: ref} = skill <- HostSkillSelection.deployment(host, slug_or_id),
          true <- is_nil(checksum) or checksum == skill.checksum,
          {:ok, chunk, count} <- Blob.read_chunk(ref, chunk_index, chunk_size) do
-      {:ok,
-       %{
-         "id" => skill.id,
-         "slug" => skill.slug,
-         "checksum" => skill.checksum,
-         "chunk_index" => chunk_index,
-         "chunk_count" => count,
-         "chunk_size" => chunk_size,
-         "encoding" => "base64",
-         "data" => Base.encode64(chunk)
-       }}
+      metadata = %{
+        "id" => skill.id,
+        "slug" => skill.slug,
+        "checksum" => skill.checksum,
+        "chunk_index" => chunk_index,
+        "chunk_count" => count,
+        "chunk_size" => chunk_size
+      }
+
+      {:ok, Map.merge(metadata, bundle_data(protocol, chunk))}
     else
       nil -> {:error, :not_found}
       false -> {:error, :bundle_changed}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  def skill_bundle_chunk(_, _, _, _, _, _), do: {:error, :invalid_bundle_chunk}
+
+  defp bundle_data("skill_bundle.v2", chunk),
+    do: %{"protocol" => "skill_bundle.v2", "encoding" => "binary", "data" => chunk}
+
+  defp bundle_data("skill_bundle.v1", chunk),
+    do: %{"encoding" => "base64", "data" => Base.encode64(chunk)}
 
   @doc "Stop all managers. Intended for tests."
   @spec clear() :: :ok
@@ -736,7 +757,7 @@ defmodule Backplane.Skills.AgentManage do
       agent =
         safe_config_section(
           config["agent"],
-          ~w(host_id machine_name hub_url interval_ms manifest_path work_dir http_bind http_port)
+          ~w(host_id machine_name hub_url wire_format interval_ms manifest_path work_dir http_bind http_port)
         )
 
       agent =

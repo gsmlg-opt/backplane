@@ -12,10 +12,15 @@ defmodule Backplane.Api.Endpoint do
 
   # Allows the 512 KiB logical capture payload plus Phoenix's channel envelope,
   # while bounding hostile frames before JSON decoding and channel dispatch.
-  @host_agent_max_frame_size 640 * 1024
+  @host_agent_max_frame_size Backplane.HostProtocol.Limits.max_message_bytes()
 
   socket("/host-agent/socket", Backplane.Api.HostAgentSocket,
     websocket: [
+      serializer: [
+        {Phoenix.Socket.V2.JSONSerializer, "~> 2.0.0"},
+        {Backplane.Api.HostETFSerializer, "~> 3.0.0"}
+      ],
+      compress: false,
       connect_info: [:x_headers, :peer_data],
       max_frame_size: @host_agent_max_frame_size
     ],

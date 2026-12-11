@@ -7,17 +7,25 @@ defmodule Backplane.Api.HostApiChannel do
   alias Backplane.HostApi.Transport
   alias Backplane.LLM.HostServices
 
-  def join(socket, %{"host_api" => %{"protocol" => "host_api.v1"}}) do
+  def join(%{assigns: %{host_api_protocol: protocol}} = socket, _payload)
+      when protocol in ["host_api.v1", "host_api.v2"] do
     host = socket.assigns.host.id
-    :ok = Transport.connect(host, self())
+    :ok = Transport.connect(host, self(), protocol, Transport)
     Phoenix.PubSub.subscribe(Backplane.PubSub, "host_api_services:#{host}")
     send(self(), :host_api_services)
     assign(socket, :host_api, true)
   end
 
-  def join(socket, _payload), do: assign(socket, :host_api, false)
+  def join(socket, _payload) do
+    :ok = Transport.connect(socket.assigns.host.id, self(), nil, Transport)
+    assign(socket, :host_api, false)
+  end
 
-  def registered(socket, %{"protocol" => "host_api.v1", "services" => services}, true)
+  def registered(
+        %{assigns: %{host_api_protocol: protocol}} = socket,
+        %{"protocol" => protocol, "services" => services},
+        true
+      )
       when is_list(services) and length(services) <= 64 do
     with true <- socket.assigns.host_api,
          {:ok, ready} <- registration(services),
@@ -56,7 +64,7 @@ defmodule Backplane.Api.HostApiChannel do
       :ok = Transport.invalidate(host, self())
 
       push(socket, "api_services", %{
-        "protocol" => "host_api.v1",
+        "protocol" => socket.assigns.host_api_protocol,
         "services" => HostServices.snapshot(host)
       })
     end
@@ -69,7 +77,8 @@ defmodule Backplane.Api.HostApiChannel do
   def request(socket, id, payload, true) do
     host = socket.assigns.host.id
 
-    with true <- socket.assigns.host_api,
+    with true <-
+           socket.assigns.host_api and socket.assigns.host_api_protocol == payload["protocol"],
          {:ok, service, _url} <- HostServices.endpoint(payload["service_id"], payload["api"]),
          true <- service.host_id == host and service.revision == payload["service_revision"] do
       push(socket, "api_request", payload)

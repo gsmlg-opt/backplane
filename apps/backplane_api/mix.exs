@@ -32,6 +32,7 @@ defmodule BackplaneApi.MixProject do
   defp deps do
     [
       {:backplane, in_umbrella: true},
+      {:backplane_host_protocol, in_umbrella: true},
       {:backplane_auth, in_umbrella: true},
       {:backplane_diagnostics, in_umbrella: true},
       {:backplane_diagnostics_client, in_umbrella: true},

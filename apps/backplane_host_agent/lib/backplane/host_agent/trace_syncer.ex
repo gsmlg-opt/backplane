@@ -5,7 +5,9 @@ defmodule Backplane.HostAgent.TraceSyncer do
 
   use GenServer
 
-  alias Backplane.HostAgent.{Channel, MemoryProxy}
+  require Logger
+
+  alias Backplane.HostAgent.{Channel, MemoryProxy, WireBatch}
 
   @protocol "host_trace.v1"
   @default_batch_size 100
@@ -38,7 +40,14 @@ defmodule Backplane.HostAgent.TraceSyncer do
 
   @impl true
   def handle_info(:drain, state) do
-    _ = drain_once(state)
+    case drain_once(state) do
+      {:error, {:wire_blocked, seq, reason}} ->
+        Logger.warning("host trace sync blocked", sequence: seq, reason: reason)
+
+      _result ->
+        :ok
+    end
+
     schedule_drain(state)
     {:noreply, state}
   end
@@ -55,25 +64,45 @@ defmodule Backplane.HostAgent.TraceSyncer do
 
       true ->
         with {:ok, channel} <- connected_channel(opts) do
-          payload = %{"protocol" => @protocol, "items" => items}
+          payload = &%{"protocol" => @protocol, "items" => &1}
+          context = WireBatch.context(channel, opts.wire_context)
 
-          case push_sync(opts.channel_module, channel, payload) do
-            {:ok, %{"ok" => true, "result" => %{"items" => ack_items}}} ->
-              advance_cursor(opts.dir, cursor, ack_items)
-              {:ok, %{"drained" => length(items)}}
-
-            {:ok, %{"items" => ack_items}} ->
-              advance_cursor(opts.dir, cursor, ack_items)
-              {:ok, %{"drained" => length(items)}}
-
-            {:ok, _reply} ->
-              {:error, :invalid_ack}
-
-            {:error, reason} ->
-              {:error, reason}
+          case WireBatch.select(items, "trace_sync", payload, context) do
+            {:ok, selected, _payload} -> send_items(opts, channel, cursor, selected)
+            {:blocked, item, reason} -> {:error, {:wire_blocked, item["seq"], reason}}
           end
         else
           {:error, :not_connected} -> {:ok, %{"drained" => 0, "status" => "disconnected"}}
+        end
+    end
+  end
+
+  defp send_items(opts, channel, cursor, items) do
+    payload = %{"protocol" => @protocol, "items" => items}
+
+    case push_sync(opts.channel_module, channel, payload) do
+      {:ok, %{"ok" => true, "result" => %{"items" => ack_items}}} ->
+        advance_cursor(opts.dir, cursor, ack_items)
+        {:ok, %{"drained" => length(items)}}
+
+      {:ok, %{"items" => ack_items}} ->
+        advance_cursor(opts.dir, cursor, ack_items)
+        {:ok, %{"drained" => length(items)}}
+
+      {:ok, _reply} ->
+        {:error, :invalid_ack}
+
+      {:error, reason} ->
+        if WireBatch.encoding_error?(reason) do
+          case items do
+            [item] ->
+              {:error, {:wire_blocked, item["seq"], reason}}
+
+            _ ->
+              send_items(opts, channel, cursor, Enum.take(items, max(1, div(length(items), 2))))
+          end
+        else
+          {:error, reason}
         end
     end
   end
@@ -149,6 +178,7 @@ defmodule Backplane.HostAgent.TraceSyncer do
       dir: Keyword.get(opts, :dir, config_value(config, :dir)),
       channel: Keyword.get(opts, :channel),
       channel_module: Keyword.get(opts, :channel_module, Channel),
+      wire_context: Keyword.get(opts, :wire_context),
       channel_provider: Keyword.get(opts, :channel_provider, MemoryProxy),
       batch_size:
         Keyword.get(

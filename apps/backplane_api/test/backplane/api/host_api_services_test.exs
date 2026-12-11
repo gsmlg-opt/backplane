@@ -26,6 +26,12 @@ defmodule Backplane.Api.HostApiServicesTest do
     import Plug.Conn
     def init(opts), do: opts
 
+    def call(conn, {owner, :raw_echo}) do
+      {:ok, body, conn} = read_body(conn)
+      send(owner, {:raw_upstream, body})
+      send_resp(conn, 200, body)
+    end
+
     def call(conn, {owner, response}) do
       {:ok, body, conn} = read_body(conn)
 
@@ -387,6 +393,138 @@ defmodule Backplane.Api.HostApiServicesTest do
       assert response.body =~ String.duplicate("x", 100_000)
       assert String.ends_with?(response.body, "data: [DONE]\n\n")
       assert_receive {:upstream, ^path, "", _, %{"model" => "local-chat"}}
+    end
+  end
+
+  @tag :tmp_dir
+  test "real ETF agent registers v2 inventory, streams raw bodies and installs a selected bundle",
+       %{tmp_dir: tmp_dir} do
+    {:ok, host, host_token, token} = Hosts.create_agent_with_token(%{"name" => "etf-host-api"})
+    url = upstream(:raw_echo) <> "/raw"
+
+    {:ok, service} =
+      HostServices.create(%{
+        host_id: host.id,
+        name: "raw",
+        endpoints: %{"openai_embeddings" => url}
+      })
+
+    endpoint =
+      start_supervised!(
+        Supervisor.child_spec(
+          {Gaoxy.HTTP, plug: {Backplane.Api.Endpoint, []}, ip: {127, 0, 0, 1}, port: 0},
+          id: :etf_public
+        )
+      )
+
+    %{local: {:ok, {_, port}}} = Gaoxy.info(endpoint, :http)
+
+    unless Process.whereis(Backplane.HostAgent.ApiForwarderSupervisor) do
+      start_supervised!(
+        {DynamicSupervisor,
+         name: Backplane.HostAgent.ApiForwarderSupervisor, strategy: :one_for_one}
+      )
+    end
+
+    config = %{
+      host_id: host.id,
+      token: token,
+      wire_format: "etf_v1",
+      socket_url: "ws://127.0.0.1:#{port}/host-agent/socket/websocket?host_id=#{host.id}",
+      interval_ms: 60_000
+    }
+
+    assert {:ok,
+            %{socket: socket, channel: channel, capabilities: %{skill_bundle: "skill_bundle.v2"}}} =
+             Backplane.HostAgent.Connector.connect(config)
+
+    on_exit(fn ->
+      if Process.alive?(socket), do: Backplane.HostAgent.Channel.retire_socket(socket)
+    end)
+
+    eventually(fn -> ready_revision(host.id, service.id) == 1 end)
+    assert get_in(:sys.get_state(Transport), [:connections, host.id, :protocol]) == "host_api.v2"
+
+    for bytes <- ["ZGF0YQ==", :binary.copy(<<255, 0, 131, 80>>, 24_576) <> <<0, 1>>] do
+      {:ok, id} =
+        Transport.open(host.id, service.id, 1, %{
+          "api" => "openai_embeddings",
+          "headers" => [],
+          "body" => bytes
+        })
+
+      assert_receive {:raw_upstream, ^bytes}, 5_000
+      assert_receive {:host_api_frame, ^id, {:headers, 200, _}}, 5_000
+      refute_receive {:host_api_frame, ^id, _}, 20
+      :ok = Transport.ack(id)
+      assert collect_raw_chunks(id, []) == bytes
+    end
+
+    install_raw_bundle(host, channel, tmp_dir)
+
+    # Revoke while the HTTP upstream has already executed and its headers await a consumer ACK.
+    payload = %{"api" => "openai_embeddings", "headers" => [], "body" => "run-once"}
+    {:ok, id} = Transport.open(host.id, service.id, 1, payload)
+    assert_receive {:raw_upstream, "run-once"}, 5_000
+    assert_receive {:host_api_frame, ^id, {:headers, 200, _}}, 5_000
+    {:ok, _} = Hosts.revoke_auth_token_for_agent(host, host_token.id)
+    :ok = Transport.ack(id)
+    assert_receive {:host_api_error, ^id, :not_connected}, 5_000
+    assert {:error, :not_found} = Transport.ack(id)
+    assert {:error, :not_connected} = Transport.open(host.id, service.id, 1, payload)
+    refute_receive {:raw_upstream, _}, 100
+  end
+
+  defp install_raw_bundle(host, channel, tmp_dir) do
+    setting = "skills.blob.local_root"
+    previous = Backplane.Settings.get(setting)
+    :ets.insert(:backplane_settings, {setting, Path.join(tmp_dir, "blobs")})
+    on_exit(fn -> :ets.insert(:backplane_settings, {setting, previous}) end)
+
+    asset = <<0, 255, 131, 80>> <> :crypto.strong_rand_bytes(65_536)
+    archive = Path.join(tmp_dir, "raw-bundle.tar.gz")
+
+    entries = [
+      {~c"raw-bundle/SKILL.md",
+       "---\nname: raw-bundle\ndescription: ETF test\n---\n# Raw bundle\n"},
+      {~c"raw-bundle/asset.bin", asset}
+    ]
+
+    :ok = :erl_tar.create(String.to_charlist(archive), entries, [:compressed])
+    {:ok, skill} = Backplane.Skills.ingest_archive(archive, [])
+    {:ok, _} = Backplane.Skills.Assignments.assign_skill(host, skill, %{"targets" => ["agents"]})
+
+    assert {:ok, %{"skills" => desired}} =
+             Backplane.HostAgent.Channel.push(channel, "get_desired", %{})
+
+    selected = Enum.find(desired, &(&1["id"] == skill.id))
+    assert selected["checksum"] == "sha256:" <> skill.content_hash
+    target = Path.join(tmp_dir, "installed")
+
+    config = %{
+      host_id: host.id,
+      channel: channel,
+      skill_bundle_protocol: "skill_bundle.v2",
+      work_dir: Path.join(tmp_dir, "work"),
+      targets: [%{name: "agents", path: target, enabled: true}]
+    }
+
+    assert {:ok, ["agents"]} = Backplane.HostAgent.Installer.install(selected, config)
+    assert File.read!(Path.join([target, skill.slug, "asset.bin"])) == asset
+  end
+
+  defp collect_raw_chunks(id, acc) do
+    receive do
+      {:host_api_frame, ^id, {:chunk, bytes}} ->
+        assert byte_size(bytes) <= 48 * 1024
+        :ok = Transport.ack(id)
+        collect_raw_chunks(id, [bytes | acc])
+
+      {:host_api_frame, ^id, :done} ->
+        :ok = Transport.ack(id)
+        IO.iodata_to_binary(Enum.reverse(acc))
+    after
+      5_000 -> flunk("ETF host response did not complete")
     end
   end
 

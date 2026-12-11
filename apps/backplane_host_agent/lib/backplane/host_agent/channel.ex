@@ -3,8 +3,28 @@ defmodule Backplane.HostAgent.Channel do
   Thin wrapper around phoenix_socket_client for host-agent channel operations.
   """
 
+  alias Backplane.HostAgent.{Config, ETFCodec}
+  alias Backplane.HostProtocol.{Capabilities, Limits}
+
   @doc "Starts the Phoenix socket connection for a host-agent config."
   def start_socket(config) do
+    format = Map.get(config, :wire_format, "json_v2")
+
+    with {:ok, url, vsn} <- Config.socket_version(Map.fetch!(config, :socket_url), format) do
+      start_socket(config, [url: url, vsn: vsn] ++ codec_options(format))
+    end
+  end
+
+  defp codec_options("json_v2"), do: []
+
+  defp codec_options("etf_v1") do
+    [
+      codec: ETFCodec,
+      transport_opts: [max_message_size: Limits.max_message_bytes(), compression: false]
+    ]
+  end
+
+  defp start_socket(config, wire_opts) do
     headers = [{"X-Backplane-Host-Token", Map.fetch!(config, :token)}]
 
     socket_client_module =
@@ -17,17 +37,24 @@ defmodule Backplane.HostAgent.Channel do
         Backplane.HostAgent.AgentChannel
       )
 
-    opts = [
-      url: Map.fetch!(config, :socket_url),
-      headers: headers,
-      config_file_source: config_file_source(config),
-      # Worker owns reconnect and refreshes all consumers after a fresh join.
-      reconnect?: false,
-      reconnect_interval: min(Map.get(config, :interval_ms, 60_000), 60_000),
-      default_channel_module: channel_module,
-      # Connect explicitly below so Worker controls the connection lifecycle.
-      auto_connect: false
-    ]
+    identity =
+      :crypto.hash(
+        :sha256,
+        :erlang.term_to_binary({wire_opts, headers, config_file_source(config)})
+      )
+
+    opts =
+      [
+        host_connection_identity: identity,
+        headers: headers,
+        config_file_source: config_file_source(config),
+        # Worker owns reconnect and refreshes all consumers after a fresh join.
+        reconnect?: false,
+        reconnect_interval: min(Map.get(config, :interval_ms, 60_000), 60_000),
+        default_channel_module: channel_module,
+        # Connect explicitly below so Worker controls the connection lifecycle.
+        auto_connect: false
+      ] ++ wire_opts
 
     with {:ok, socket} <- start_or_reuse_socket(socket_client_module, opts) do
       case ensure_connected(socket_client_module, socket) do
@@ -43,9 +70,17 @@ defmodule Backplane.HostAgent.Channel do
 
   defp start_or_reuse_socket(socket_client_module, opts) do
     case socket_client_module.start_link(opts) do
-      {:ok, socket} -> {:ok, socket}
-      {:error, {:already_started, socket}} when is_pid(socket) -> {:ok, socket}
-      {:error, reason} -> {:error, reason}
+      {:ok, socket} ->
+        {:ok, socket}
+
+      {:error, {:already_started, socket}} when is_pid(socket) ->
+        if socket_client_module.get_state(socket, :host_connection_identity) ==
+             opts[:host_connection_identity],
+           do: {:ok, socket},
+           else: {:error, :socket_configuration_mismatch}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -76,10 +111,10 @@ defmodule Backplane.HostAgent.Channel do
 
     payload =
       Map.merge(join_payload(config), %{
-        "host_api" => %{"protocol" => "host_api.v1"},
         "skill_actions" => true,
         "skill_controls" => true
       })
+      |> Map.merge(Capabilities.offer(Map.get(config, :wire_format, "json_v2")))
 
     payload =
       case config_file_source(config) do
@@ -105,8 +140,16 @@ defmodule Backplane.HostAgent.Channel do
 
   @doc "Pushes an event through the joined host-agent channel."
   def push(channel, event, payload, timeout \\ 5_000) do
-    Phoenix.SocketClient.Channel.push(channel, event, payload, timeout)
+    # Reporter DTOs can contain local status enums and time values.
+    with {:ok, payload} <- report_dto(event, payload) do
+      Phoenix.SocketClient.Channel.push(channel, event, payload, timeout)
+    end
   end
+
+  defp report_dto(event, payload) when event in ["config_report", "heartbeat", "sync_result"],
+    do: Backplane.HostProtocol.DTO.project(payload)
+
+  defp report_dto(_event, payload), do: {:ok, payload}
 
   @doc false
   def retire_socket(socket) when is_pid(socket) do
