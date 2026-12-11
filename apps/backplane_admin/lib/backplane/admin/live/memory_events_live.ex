@@ -35,7 +35,7 @@ defmodule Backplane.Admin.MemoryEventsLive do
       />
       <div :if={@events != []} class="min-w-0 w-full overflow-x-auto">
         <.admin_data_grid id="memory-events-table" data={@events} hover zebra>
-          <:col :let={e} label={dgettext("common", "Type")}>{e.event_type}</:col>
+          <:col :let={e} label={dgettext("common", "Type")} filter_options={enum_options(Backplane.Memory.Events.Types.accepted_types())}>{e.event_type}</:col>
           <:col :let={e} label={dgettext("admin", "Host")}>{e.host_id}</:col>
           <:col :let={e} label={dgettext("admin", "Agent")}>{e.agent_id}</:col>
           <:col :let={e} label={dgettext("admin", "Integration")}>{e.integration}</:col>

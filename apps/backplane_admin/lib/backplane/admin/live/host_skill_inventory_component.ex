@@ -6,6 +6,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
   import Backplane.Admin.Components.Pagination
 
   alias Backplane.Admin.Audit
+  alias Backplane.Admin.Components.GridQuery
   alias Backplane.Skills.{AgentManage, HostSkillActions}
 
   @per_page 20
@@ -17,7 +18,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
        page: 1,
        page_size: @per_page,
        query: "",
-       status: "all",
+       statuses: [],
        selected: MapSet.new(),
        confirmation: nil,
        operation: nil,
@@ -60,8 +61,8 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
 
   @impl true
   def handle_event("filter", %{"query" => query} = params, socket) when is_binary(query) do
-    status = if params["status"] in ["synced", "local"], do: params["status"], else: "all"
-    {:noreply, socket |> assign(query: query, status: status, page: 1) |> load_page()}
+    statuses = Enum.filter(GridQuery.enum_values(params["status"]), &(&1 in ~w(synced local)))
+    {:noreply, socket |> assign(query: query, statuses: statuses, page: 1) |> load_page()}
   end
 
   def handle_event("page", %{"page_size" => value}, socket) do
@@ -211,13 +212,13 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
         not is_nil(assigns.inventory)
 
   defp load_page(socket) do
-    %{query: query, status: status, page_size: page_size} = socket.assigns
+    %{query: query, statuses: statuses, page_size: page_size} = socket.assigns
     query = query |> String.trim() |> String.downcase()
-    managed = %{"all" => nil, "synced" => true, "local" => false}[status]
+    managed_values = Enum.map(statuses, &(&1 == "synced"))
 
     rows =
       for skill <- socket.assigns.all_rows,
-          is_nil(managed) or managed == skill["managed"],
+          statuses == [] or skill["managed"] in managed_values,
           String.contains?(String.downcase(skill["name"]), query) or
             String.contains?(String.downcase(skill["path"]), query),
           do: skill
@@ -376,7 +377,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
 
       <div class="overflow-x-auto" role="region" aria-labelledby="host-skill-inventory-heading" tabindex="0">
         <.admin_data_grid id="host-installed-skills" data={@rows} class="w-full" aria-labelledby="host-skill-inventory-heading" compact hover server_page keyword_field="query" filter_event="filter" filter_target={@myself}
-          filter_values={%{"query" => @query, "status" => if(@status != "all", do: @status)}}>
+          filter_values={%{"query" => @query, "status" => @statuses}}>
           <:col :let={skill} label={dgettext("admin", "Select")} header={selection_header(assigns)} class="w-px">
             <input id={checkbox_id(skill)} type="checkbox" class="checkbox checkbox-sm"
               aria-label={dgettext("admin", "Select %{name} in %{path}", name: skill["name"], path: skill["path"])}
@@ -397,7 +398,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
           <%= cond do %>
             <% is_nil(@inventory) and not @online -> %>{dgettext("admin", "This Host Agent is offline. Installed skills will appear after it connects and reports its inventory.")}
             <% is_nil(@inventory) -> %>{dgettext("admin", "Waiting for a skill inventory from this Host Agent.")}
-            <% @query == "" and @status == "all" -> %>{dgettext("admin", "No skills found in the scanned directories.")}
+            <% @query == "" and @statuses == [] -> %>{dgettext("admin", "No skills found in the scanned directories.")}
             <% true -> %>{dgettext("admin", "No installed skills match these filters.")}
           <% end %>
         </p>

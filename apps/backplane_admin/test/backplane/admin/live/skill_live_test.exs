@@ -172,6 +172,69 @@ defmodule Backplane.Admin.SkillLiveTest do
       refute has_element?(view, "[id='view-skill-#{other_skill.id}']")
     end
 
+    test "enum selections combine alternatives within each field and survive a bookmarked URL", %{
+      conn: conn
+    } do
+      {upstream, _} = create_upstream_with_skill("enum-source")
+      now = DateTime.utc_now()
+
+      entries =
+        for {slug, kind, category, tags, meta} <- [
+              {"local-match", "database", "Web & UI", ["javascript"], %{}},
+              {"upstream-match", "github", "Ops", ["elixir"],
+               %{"github_source_id" => upstream.id}},
+              {"wrong-category", "database", "Misc", ["elixir"], %{}},
+              {"wrong-tag", "database", "Ops", ["misc"], %{}},
+              {"wrong-source", "github", "Ops", ["elixir"], %{}}
+            ] do
+          %{
+            id: "skill/#{slug}",
+            slug: slug,
+            name: slug,
+            content: "Body",
+            source_kind: kind,
+            category: category,
+            tags: tags,
+            meta: meta,
+            inserted_at: now,
+            updated_at: now
+          }
+        end
+
+      Repo.insert_all(Skill, entries)
+      {:ok, view, _} = live(conn, "/skills/browse")
+
+      rules =
+        for {column, values} <- [
+              {"source_kind", ["database", "upstream:#{upstream.id}"]},
+              {"category", ["Web & UI", "Ops"]},
+              {"tag", ["elixir", "javascript"]}
+            ] do
+          %{"columnId" => column, "operator" => "in", "value" => values}
+        end
+
+      render_hook(view, "filter", %{"rules" => rules})
+      path = assert_patch(view)
+      params = Map.new(rules, &{&1["columnId"], &1["value"]})
+
+      assert Plug.Conn.Query.decode(URI.parse(path).query) == params
+
+      {:ok, reloaded, html} = live(Phoenix.ConnTest.build_conn(), path)
+      doc = Floki.parse_document!(html)
+      [scroll_query] = Floki.attribute(doc, "#skill-browse-results", "data-query")
+      assert Plug.Conn.Query.decode(scroll_query) == params
+      [values] = Floki.attribute(doc, "#skills-browse-table-grid", "data-filter-values")
+      assert JSON.decode!(values)["rules"] == rules
+
+      assert Floki.attribute(doc, "#skills-browse-table tbody tr", "data-grid-row-id") ==
+               ["skill/local-match", "skill/upstream-match"]
+
+      reloaded |> element("[id='view-skill-skill/local-match']") |> render_click()
+      assert Plug.Conn.Query.decode(URI.parse(assert_patch(reloaded)).query) == params
+      reloaded |> element("#skill-detail a", "Back to Skills") |> render_click()
+      assert_patch(reloaded, path)
+    end
+
     test "size conditions filter database bytes before pagination", %{conn: conn} do
       now = DateTime.utc_now()
 

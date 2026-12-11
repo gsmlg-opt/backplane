@@ -58,6 +58,28 @@ defmodule Backplane.Admin.MemoryRecordsLiveTest do
     assert has_element?(view, "#memory-records-pagination-range", "1–20/75")
   end
 
+  test "combines selected kinds with status and writer before paging", %{conn: conn} do
+    a = remember(%{"kind" => "note", "writer" => "agent"})
+    b = remember(%{"kind" => "procedure", "writer" => "agent"})
+    other = remember(%{"kind" => "procedure", "writer" => "user"})
+    assert {:ok, _} = Records.forget(b.id, "done")
+    {:ok, view, _} = live_with_sandbox(conn, "/memory/records")
+
+    render_hook(view, "search", %{
+      "kind" => ["note", "procedure"],
+      "writer" => ["agent"],
+      "status" => ["active", "forgotten"]
+    })
+
+    assert has_element?(view, "#record-#{a.id}")
+    assert has_element?(view, "#record-#{b.id}")
+    refute has_element?(view, "#record-#{other.id}")
+
+    render_hook(view, "search", %{})
+    assert has_element?(view, "#record-#{other.id}")
+    refute has_element?(view, "#record-#{b.id}")
+  end
+
   test "forget with a reason removes the record from the default list", %{conn: conn} do
     r = remember(%{"title" => "Stale fact"})
     {:ok, view, _} = live_with_sandbox(conn, "/memory/records")

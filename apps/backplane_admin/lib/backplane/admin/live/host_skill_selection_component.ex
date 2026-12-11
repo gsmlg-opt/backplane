@@ -3,6 +3,7 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
 
   import Backplane.Admin.Components.Pagination
 
+  alias Backplane.Admin.Components.GridQuery
   alias Backplane.Skills
   alias Backplane.Skills.HostSkillSelection
 
@@ -29,12 +30,21 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
         Enum.all?(active_paths, &MapSet.member?(reported_paths, &1)) and
         not Enum.any?(directories, &(&1["status"] == "unavailable"))
 
-    {:ok,
-     socket
-     |> assign(assigns)
-     |> assign(installed_slugs: installed, inventory_complete?: complete?)
-     |> assign_new(:selection, fn -> nil end)
-     |> assign_new(:notice, fn -> nil end)}
+    inventory_changed? =
+      socket.assigns[:installed_slugs] != installed or
+        socket.assigns[:inventory_complete?] != complete?
+
+    socket =
+      socket
+      |> assign(assigns)
+      |> assign(installed_slugs: installed, inventory_complete?: complete?)
+      |> assign_new(:selection, fn -> nil end)
+      |> assign_new(:notice, fn -> nil end)
+
+    if inventory_changed? and not is_nil(socket.assigns.selection) and
+         socket.assigns.presence != [],
+       do: {:ok, load(socket)},
+       else: {:ok, socket}
   end
 
   @impl true
@@ -55,6 +65,7 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
        page: 1,
        page_size: @per_page,
        query: "",
+       presence: [],
        form_error: nil,
        notice: nil
      )
@@ -122,8 +133,9 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
     end
   end
 
-  def handle_event("filter", %{"query" => query}, socket) do
-    {:noreply, socket |> assign(query: query, page: 1) |> load()}
+  def handle_event("filter", %{"query" => query} = params, socket) do
+    presence = GridQuery.enum_values(params["presence"])
+    {:noreply, socket |> assign(query: query, presence: presence, page: 1) |> load()}
   end
 
   def handle_event("page", %{"page_size" => value}, socket) do
@@ -224,12 +236,27 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
 
   defp load(socket) do
     %{host: host, query: query, page: page, page_size: page_size} = socket.assigns
-    %{skills: skills, total: total} = HostSkillSelection.catalog(host, query, page, page_size)
+
+    %{skills: skills, total: total} =
+      HostSkillSelection.catalog(host, query, page, page_size, inventory_filter(socket.assigns))
+
     last_page = pages(total, page_size)
 
     if page > last_page,
       do: load(assign(socket, :page, last_page)),
       else: assign(socket, skills: skills, pages: last_page, total: total)
+  end
+
+  defp inventory_filter(%{presence: []}), do: nil
+
+  defp inventory_filter(assigns) do
+    unreported = if assigns.inventory_complete?, do: "not_found", else: "unknown"
+
+    %{
+      slugs: MapSet.to_list(assigns.installed_slugs),
+      present?: "present" in assigns.presence,
+      unreported?: unreported in assigns.presence
+    }
   end
 
   @impl true
@@ -315,7 +342,7 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
               {dgettext("admin", "Showing the last reported inventory.")}
             </p>
             <div class="overflow-x-auto" role="region" aria-label={dgettext("admin", "Available skills")} tabindex="0">
-              <.admin_data_grid id="host-skill-catalog" data={@skills} class="w-full" compact hover server_page keyword_field="query" filter_event="filter" filter_target={@myself} filter_values={%{"query" => @query}}>
+              <.admin_data_grid id="host-skill-catalog" data={@skills} class="w-full" compact hover server_page keyword_field="query" filter_event="filter" filter_target={@myself} filter_values={%{"query" => @query, "presence" => @presence}}>
                 <:col :if={@selection["mode"] == "selected"} :let={skill} id="selection" label={dgettext("admin", "Deploy")} class="w-px">
                   <input
                     type="checkbox"
@@ -331,7 +358,8 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
                   {skill.name}
                   <Backplane.Admin.SkillComponents.manual_only_badge :if={Map.get(skill, :disable_model_invocation) == true} />
                 </:col>
-                <:col :let={skill} label={dgettext("admin", "On this host")}>
+                <:col :let={skill} label={dgettext("admin", "On this host")} filter_field="presence"
+                  filter_options={enum_options([{"present", dgettext("admin", "Present")}, {"not_found", dgettext("admin", "Not found")}, {"unknown", dgettext("admin", "Unknown")}])}>
                   <%= cond do %>
                     <% MapSet.member?(@installed_slugs, skill.slug) -> %>{dgettext("admin", "Present")}
                     <% @inventory_complete? -> %>{dgettext("admin", "Not found")}

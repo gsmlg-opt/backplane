@@ -490,7 +490,7 @@ defmodule Backplane.Admin.LLMLive do
               {dgettext("common", "Disabled")}
             <% end %>
           </:col>
-          <:col :let={provider} label={dgettext("common", "Status")}><.dm_badge variant="neutral">{status(provider)}</.dm_badge></:col>
+          <:col :let={provider} label={dgettext("common", "Status")} filter_options={enum_options([dgettext("admin", "Provider disabled"), dgettext("admin", "Connection disabled"), dgettext("admin", "Configured")])}><.dm_badge variant="neutral">{status(provider)}</.dm_badge></:col>
           <:col :let={provider} label={dgettext("common", "Actions")}>
             <div class="flex gap-1">
               <.dm_tooltip :let={attrs} content={dgettext("common", "Edit")} position="bottom">

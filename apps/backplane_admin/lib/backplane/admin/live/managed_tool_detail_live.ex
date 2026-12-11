@@ -276,7 +276,7 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
                   <tr class="border-b border-outline-variant">
                     <th class="text-left py-2 pr-4 text-xs font-medium text-on-surface-variant">{dgettext("admin", "Parameter")}</th>
                     <th class="text-left py-2 pr-4 text-xs font-medium text-on-surface-variant">{dgettext("admin", "Type")}</th>
-                    <th class="text-left py-2 pr-4 text-xs font-medium text-on-surface-variant">{dgettext("admin", "Required")}</th>
+                    <th data-filter-options={JSON.encode!(enum_options([{true, dgettext("admin", "required")}, {false, dgettext("admin", "optional")}]))} class="text-left py-2 pr-4 text-xs font-medium text-on-surface-variant">{dgettext("admin", "Required")}</th>
                     <th class="text-left py-2 text-xs font-medium text-on-surface-variant">{dgettext("admin", "Description")}</th>
                   </tr>
                 </thead>
@@ -289,7 +289,7 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
                       <code class="font-mono text-xs bg-surface-container-high px-1.5 py-0.5 rounded">{name}</code>
                     </td>
                     <td class="py-2 pr-4 text-xs text-on-surface-variant font-mono">{property_type(prop)}</td>
-                    <td class="py-2 pr-4">
+                    <td data-grid-value={to_string(MapSet.member?(schema_required(@tool), name))} class="py-2 pr-4">
                       <.dm_badge
                         :if={MapSet.member?(schema_required(@tool), name)}
                         variant="warning"

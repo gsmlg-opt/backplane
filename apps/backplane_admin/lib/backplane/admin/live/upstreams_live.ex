@@ -444,9 +444,9 @@ defmodule Backplane.Admin.UpstreamsLive do
             <tr>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Name")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Prefix")}</th>
-              <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Transport")}</th>
+              <th data-filter-options={JSON.encode!(enum_options(~w(http stdio)))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Transport")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Connection")}</th>
-              <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
+              <th data-filter-options={JSON.encode!(enum_options([{"none", "—"} | Enum.map(~w(connected connecting degraded disconnected)a, &{&1, status_label(&1)})]))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Tools")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Actions")}</th>
             </tr>
@@ -491,7 +491,7 @@ defmodule Backplane.Admin.UpstreamsLive do
                         "interestfor" => "upstream-status-#{upstream.id}"
                       })}
                     >
-                      <.dm_badge variant={runtime_badge_color(rs)}>{status_label(rs.status)}</.dm_badge>
+                      <.dm_badge data-grid-value={rs.status} variant={runtime_badge_color(rs)}>{status_label(rs.status)}</.dm_badge>
                     </button>
                   </:trigger>
                   <dl class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">
@@ -515,7 +515,7 @@ defmodule Backplane.Admin.UpstreamsLive do
                     <% end %>
                   </dl>
                 </.dm_popover>
-                <span :if={!@runtime_status[upstream.name]} class="text-on-surface-variant">&mdash;</span>
+                <span data-grid-value="none" :if={!@runtime_status[upstream.name]} class="text-on-surface-variant">&mdash;</span>
               </td>
               <td class="px-3 py-1.5 align-middle">
                 <.dm_badge :if={rs = @runtime_status[upstream.name]} variant="ghost">

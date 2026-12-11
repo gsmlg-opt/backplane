@@ -3,6 +3,7 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
   use Backplane.Admin, :live_view
   import Backplane.Admin.Components.Pagination, only: [pagination: 1]
 
+  alias Backplane.Admin.Components.GridQuery
   alias Backplane.Admin.PluginTablePage
   alias Backplane.Plugins
   alias Backplane.Plugins.Marketplaces
@@ -32,6 +33,7 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
        choices: choices,
        source_names: Map.new(Plugins.list_sources(), &{&1.id, &1.name}),
        search: "",
+       sources: [],
        form: to_form(fields, as: :marketplace),
        error: nil
      )
@@ -39,9 +41,13 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
   end
 
   @impl true
-  def handle_event("marketplace-search", %{"q" => q}, socket) when is_binary(q) do
+  def handle_event("marketplace-search", %{"q" => q} = params, socket) when is_binary(q) do
     request = %{socket.assigns.paging | page: 1}
-    {:noreply, socket |> assign(search: q) |> paginate(request)}
+
+    {:noreply,
+     socket
+     |> assign(search: q, sources: GridQuery.enum_values(params["source"]))
+     |> paginate(request)}
   end
 
   def handle_event("marketplace-page", %{"refresh" => "true"}, socket) do
@@ -113,17 +119,15 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
     query = socket.assigns.search |> String.trim() |> search_text()
 
     matches =
-      if query == "" do
-        socket.assigns.choices
-      else
-        Enum.filter(socket.assigns.choices, fn {plugin, releases} ->
-          source = Map.get(socket.assigns.source_names, plugin.source_id, plugin.publisher)
+      Enum.filter(socket.assigns.choices, fn {plugin, releases} ->
+        source = source_name(plugin, socket.assigns.source_names)
 
-          Enum.any?([plugin.name, source | Enum.map(releases, &version_label/1)], fn text ->
-            String.contains?(search_text(text), query)
-          end)
-        end)
-      end
+        (socket.assigns.sources == [] or source in socket.assigns.sources) and
+          (query == "" or
+             Enum.any?([plugin.name, source | Enum.map(releases, &version_label/1)], fn text ->
+               String.contains?(search_text(text), query)
+             end))
+      end)
 
     paging = PluginTablePage.page(matches, request)
     ids = for {plugin, [_ | _]} <- paging.rows, do: plugin.id
@@ -132,6 +136,16 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
 
   defp search_text(value),
     do: value |> String.normalize(:nfkc) |> String.downcase() |> String.normalize(:nfkc)
+
+  defp source_name(plugin, names), do: Map.get(names, plugin.source_id, plugin.publisher)
+
+  defp source_options(choices, names) do
+    choices
+    |> Enum.map(fn {plugin, _} -> source_name(plugin, names) end)
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> enum_options()
+  end
 
   defp save(socket, %{"enabled_plugins" => enabled, "versions" => versions}) do
     # Only accept exact versions belonging to a checked plugin in this catalog.
@@ -218,11 +232,11 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
       <p :if={@choices == []} class="text-sm">{dgettext("admin", "No plugins are available for this marketplace.")} <.dm_link navigate={~p"/plugins"}>{dgettext("admin", "Open catalog")}</.dm_link></p>
       <div :if={@choices != []} class="min-w-0 overflow-x-auto" role="region" aria-label={dgettext("admin", "Marketplace plugins")} tabindex="0">
         <.admin_data_grid id="marketplace-plugins" data={@paging.rows} style="min-width: 45rem" hover zebra server_page
-          keyword_field="q" filter_event="marketplace-search" filter_values={%{"q" => @search}}>
+          keyword_field="q" filter_event="marketplace-search" filter_values={%{"q" => @search, "source" => @sources}}>
           <:col :let={{plugin, releases}} label={dgettext("admin", "Plugin")} header={selection_header(assigns)}>
             <.dm_checkbox id={"marketplace-enable-#{plugin.id}"} data-grid-row-id={plugin.id} name="marketplace[enabled_plugins][]" {%{form: "plugin-marketplace-form"}} value={plugin.id} label={plugin.name} label_class="min-w-0 break-all" hidden_input={false} checked={plugin.id in @form[:enabled_plugins].value} disabled={releases == []} />
           </:col>
-          <:col :let={{plugin, _}} label={dgettext("admin", "Source")}>{Map.get(@source_names, plugin.source_id, plugin.publisher)}</:col>
+          <:col :let={{plugin, _}} label={dgettext("admin", "Source")} filter_field="source" filter_options={source_options(@choices, @source_names)}>{source_name(plugin, @source_names)}</:col>
           <:col :let={{plugin, releases}} label={dgettext("admin", "Version")}>
             <.dm_select :if={releases != []} id={"marketplace-release-#{plugin.id}"} name={"marketplace[versions][#{plugin.id}]"} {%{form: "plugin-marketplace-form"}} aria-label={dgettext("admin", "Marketplace version for %{name}", name: plugin.name)} select_class="w-full min-w-0" options={Enum.map(releases, &{&1.id, version_label(&1)})} value={@form[:versions].value[plugin.id]} disabled={plugin.id not in @form[:enabled_plugins].value} />
             <span :if={releases == []} class="text-sm">{dgettext("admin", "No versions available.")} <.dm_link navigate={~p"/plugins/#{plugin.id}"}>{dgettext("admin", "View plugin")}</.dm_link></span>

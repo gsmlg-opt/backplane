@@ -60,7 +60,17 @@ defmodule Backplane.Admin.EndpointsLiveTest do
         "data-columns"
       )
 
-    assert [%{"id" => "name", "pin" => "left", "width" => 128} | _] = JSON.decode!(columns)
+    columns = JSON.decode!(columns)
+    assert [%{"id" => "name", "pin" => "left", "width" => 128} | _] = columns
+
+    assert %{
+             "filter_options" => [
+               %{"value" => "true", "label" => "Enabled"},
+               %{"value" => "false", "label" => "Disabled"}
+             ]
+           } = Enum.find(columns, &(&1["label"] == "Status"))
+
+    assert has_element?(view, "#endpoints-table [data-grid-value='true']", "Enabled")
     assert audit(endpoint.id) == ["endpoint.create"]
   end
 

@@ -3,7 +3,7 @@ defmodule Backplane.Admin.MemoryOverviewLive do
 
   import Backplane.Admin.MemoryComponents, only: [memory_page_header: 1]
 
-  alias Backplane.Memory.{AdminQueries, Config, Distillations}
+  alias Backplane.Memory.{AdminQueries, Config, Distillations, Record}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -77,8 +77,8 @@ defmodule Backplane.Admin.MemoryOverviewLive do
       <h2 class="mt-6 font-semibold">{dgettext("admin", "Records by kind and status")}</h2>
       <p :if={@rows == []} id="memory-overview-no-records" class="text-sm text-on-surface-variant">{dgettext("admin", "No records yet.")}</p>
       <.admin_data_grid :if={@rows != []} id="memory-record-counts" data={@rows} zebra>
-        <:col :let={{kind, _s, _n}} label={dgettext("admin", "Kind")}>{kind}</:col>
-        <:col :let={{_k, status, _n}} label={dgettext("common", "Status")}>{status}</:col>
+        <:col :let={{kind, _s, _n}} label={dgettext("admin", "Kind")} filter_options={enum_options(Record.kinds())}>{kind}</:col>
+        <:col :let={{_k, status, _n}} label={dgettext("common", "Status")} filter_options={enum_options(Record.statuses())}>{status}</:col>
         <:col :let={{_k, _s, n}} label={dgettext("admin", "Count")}>{n}</:col>
       </.admin_data_grid>
     </div>

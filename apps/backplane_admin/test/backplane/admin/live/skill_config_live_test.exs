@@ -180,6 +180,8 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
           slug: slug,
           name: slug,
           content: "Body",
+          enabled: index != 24,
+          publication_status: if(index == 25, do: "ready", else: "pending"),
           inserted_at: now,
           updated_at: now
         }
@@ -188,10 +190,16 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
     Repo.insert_all(Skill, entries)
 
     {:ok, view, _html} = live(conn, "/skills/config")
-    assert_server_page_grid!(view, "#skill-config-table-grid", "q")
+    assert_server_page_grid!(view, "#skill-config-table-grid", "q", ["status"])
 
     assert has_element?(view, "#skill-config-pagination-range", "1–20/25")
     refute has_element?(view, "#skill-config-table tbody", "cfg-25")
+
+    render_hook(view, "filter", %{"q" => "", "status" => ["disabled", "ready"]})
+    assert has_element?(view, "#skill-config-pagination-range", "1–2/2")
+    assert has_element?(view, "#skill-config-table tbody tr", ~r/cfg-24.*Disabled/s)
+    assert has_element?(view, "#skill-config-table tbody tr", ~r/cfg-25.*ready/s)
+    refute has_element?(view, "#skill-config-table tbody", "cfg-01")
 
     render_hook(view, "filter", %{"q" => "cfg-25"})
     assert has_element?(view, "#skill-config-pagination-range", "1–1/1")

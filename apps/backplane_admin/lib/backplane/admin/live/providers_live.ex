@@ -1,7 +1,7 @@
 defmodule Backplane.Admin.ProvidersLive do
   use Backplane.Admin, :live_view
 
-  alias Backplane.LLM.Provider
+  alias Backplane.LLM.{Provider, ProviderPreset}
   alias Backplane.PubSubBroadcaster
 
   @impl true
@@ -91,6 +91,11 @@ defmodule Backplane.Admin.ProvidersLive do
   defp provider_enabled_text(true), do: dgettext("common", "Enabled")
   defp provider_enabled_text(false), do: dgettext("common", "Disabled")
 
+  defp preset_filter_options(providers) do
+    saved = Enum.map(providers, &(&1.preset_key || "—"))
+    enum_options(Enum.uniq(ProviderPreset.keys() ++ saved))
+  end
+
   @impl true
   def render(assigns) do
     ~H"""
@@ -121,7 +126,7 @@ defmodule Backplane.Admin.ProvidersLive do
               </div>
             </div>
           </:col>
-          <:col :let={provider} label={dgettext("admin", "Preset")}>
+          <:col :let={provider} label={dgettext("admin", "Preset")} filter_options={preset_filter_options(@providers)}>
             {provider.preset_key || "—"}
           </:col>
           <:col :let={provider} label={dgettext("admin", "Credential")}>

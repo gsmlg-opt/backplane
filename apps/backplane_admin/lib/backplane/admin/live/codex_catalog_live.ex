@@ -316,14 +316,15 @@ defmodule Backplane.Admin.CodexCatalogLive do
             </:col>
             <:col :let={entry} label={dgettext("admin", "Context")}>{context_window(entry)}</:col>
             <:col :let={entry} label={dgettext("admin", "Reasoning")}><span class="text-xs">{reasoning_summary(entry)}</span></:col>
-            <:col :let={entry} label={dgettext("admin", "Exposure")}>
+            <:col :let={entry} label={dgettext("admin", "Exposure")} filter_options={enum_options([dgettext("admin", "Exposed"), dgettext("admin", "Hidden"), dgettext("admin", "Unavailable"), dgettext("admin", "Legacy entry")])}>
               <div class="flex items-center gap-2">
                 <.dm_tooltip :let={tooltip_attrs} content={if entry.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
                   <.dm_btn {tooltip_attrs} type="button" size="xs" shape="circle" variant={if entry.enabled, do: "success", else: "outline"} phx-click="toggle" phx-value-id={entry.id} disabled={@busy != nil or (not imported?(entry) and not entry.enabled)} aria-label={if entry.enabled, do: dgettext("admin", "Disable %{name}", name: entry.public_model_id), else: dgettext("admin", "Enable %{name}", name: entry.public_model_id)}>
                     <.dm_mdi name={if entry.enabled, do: "check", else: "minus"} class="h-4 w-4" />
                   </.dm_btn>
                 </.dm_tooltip>
-                <span class="text-xs whitespace-nowrap">{status(entry, @invalid_entries)}</span>
+                <% exposure = status(entry, @invalid_entries) %>
+                <span class="text-xs whitespace-nowrap" data-grid-value={exposure}>{exposure}</span>
               </div>
             </:col>
             <:col :let={entry} label={dgettext("common", "Actions")}>

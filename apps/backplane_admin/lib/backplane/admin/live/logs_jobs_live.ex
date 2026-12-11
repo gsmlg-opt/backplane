@@ -93,7 +93,7 @@ defmodule Backplane.Admin.LogsJobsLive do
           </.link>
         </:col>
         <:col :let={job} label={dgettext("admin", "Queue")}>{job.queue}</:col>
-        <:col :let={job} label={dgettext("common", "State")}>
+        <:col :let={job} label={dgettext("common", "State")} filter_options={enum_options(Styx.Job.states())}>
           <.dm_badge variant={state_badge_variant(job.state)} size="sm">{job.state}</.dm_badge>
         </:col>
         <:col :let={job} label={dgettext("admin", "Attempt")}>{job.attempt}/{job.max_attempts}</:col>

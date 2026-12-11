@@ -162,7 +162,12 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
       {:ok, _} = Plugins.import_files(%{"plugin.json" => manifest("plugin-#{n}")})
 
       {:ok, _} =
-        Plugins.create_source(%{name: "Source #{n}", url: "https://github.com/example/plugins"})
+        Plugins.create_source(%{
+          name: "Source #{n}",
+          url: "https://github.com/example/plugins",
+          enabled: n != 126,
+          status: if(n == 126, do: "failed", else: "pending")
+        })
     end
 
     for {route, table, pager, final_item, second_page} <- [
@@ -176,6 +181,20 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
       assert dom_count(view, table <> " tbody tr") == second_page
       assert has_element?(view, table, final_item)
     end
+
+    {:ok, view, _} = live(conn, "/plugins/upstreams")
+    render_hook(view, "table-filter", %{"status" => ["false"]})
+    assert has_element?(view, "#sources-pagination-range", "1–1/1")
+    assert has_element?(view, "#plugin-sources", "Source 126")
+    render_hook(view, "table-filter", %{"status" => ["true", "false"]})
+    assert has_element?(view, "#sources-pagination-range", "1–20/28")
+    render_hook(view, "table-filter", %{"sync" => ["not_synced", "failed"]})
+    assert has_element?(view, "#sources-pagination-range", "1–3/3")
+    assert has_element?(view, "#plugin-sources tbody", "Source 126")
+    render_hook(view, "table-filter", %{"sync" => ["not_synced", "failed"], "status" => ["true"]})
+    assert has_element?(view, "#sources-pagination-range", "1–2/2")
+    assert has_element?(view, "#plugin-sources tbody", "Not synchronized yet")
+    refute has_element?(view, "#plugin-sources tbody", "Source 126")
   end
 
   defp dom_count(view, selector) do

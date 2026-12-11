@@ -4,6 +4,7 @@ defmodule Backplane.Admin.PluginsLive do
 
   import Backplane.Admin.Components.OutboundProxySelect
   import Backplane.Admin.Components.Pagination
+  alias Backplane.Admin.Components.GridQuery
   alias Backplane.Admin.PluginContents
   alias Backplane.Admin.PluginDiagnostics
   alias Backplane.Admin.PluginTablePage
@@ -27,7 +28,7 @@ defmodule Backplane.Admin.PluginsLive do
        form_error: nil,
        marketplace: nil,
        catalog_selection: MapSet.new(),
-       catalog_filters: %{"q" => ""},
+       list_filters: %{"q" => ""},
        list_page: PluginTablePage.page([]),
        source_form: to_form(%{}, as: :source),
        editing_source: nil,
@@ -60,7 +61,7 @@ defmodule Backplane.Admin.PluginsLive do
        selected: selected,
        release_id: params["release_id"],
        catalog_selection: MapSet.new(),
-       catalog_filters: %{"q" => ""},
+       list_filters: %{"q" => ""},
        list_page: PluginTablePage.page([])
      )
      |> reload()}
@@ -77,14 +78,22 @@ defmodule Backplane.Admin.PluginsLive do
   def handle_event("catalog-filter", params, %{assigns: %{live_action: :index}} = socket) do
     filters =
       params
-      |> Map.take(~w(q source status))
-      |> Map.filter(fn {_field, value} -> is_binary(value) and value != "" end)
+      |> GridQuery.filters(~w(q), ~w(source status))
       |> Map.put_new("q", "")
 
     {:noreply,
      socket
-     |> assign(catalog_filters: filters)
+     |> assign(list_filters: filters)
      |> paginate(%{socket.assigns.list_page | page: 1})}
+  end
+
+  def handle_event("table-filter", params, %{assigns: %{live_action: action}} = socket)
+      when action in [:marketplace, :upstreams] do
+    fields = if action == :marketplace, do: ~w(source), else: ~w(status sync)
+    filters = GridQuery.filters(params, [], fields)
+
+    {:noreply,
+     socket |> assign(list_filters: filters) |> paginate(%{socket.assigns.list_page | page: 1})}
   end
 
   def handle_event(
@@ -360,6 +369,22 @@ defmodule Backplane.Admin.PluginsLive do
   defp upstream_text(value) when value in [nil, ""], do: "—"
   defp upstream_text(value), do: value
 
+  defp sync_value(_status, false), do: "not_synced"
+  defp sync_value(status, true) when status in [nil, ""], do: "unknown"
+  defp sync_value(status, true), do: status
+
+  defp sync_options(sources) do
+    statuses = Enum.uniq(~w(pending synced partial failed) ++ Enum.map(sources, & &1.status))
+
+    [{nil, false} | Enum.map(statuses, &{&1, true})]
+    |> Enum.map(fn {status, persisted} ->
+      {_variant, label} = PluginDiagnostics.sync_status_badge(status, persisted)
+      {sync_value(status, persisted), label}
+    end)
+    |> Enum.uniq_by(&elem(&1, 0))
+    |> enum_options()
+  end
+
   defp upstream_schedule(%{enabled: false}),
     do: dgettext("admin", "Source and plugins disabled")
 
@@ -535,26 +560,54 @@ defmodule Backplane.Admin.PluginsLive do
   defp paginate(socket, request) do
     rows =
       case socket.assigns.live_action do
-        :index -> catalog_rows(socket.assigns)
-        :craft -> Enum.filter(socket.assigns.plugins, &Craft.local?/1)
-        :marketplace -> socket.assigns.published
-        :upstreams -> upstream_rows(socket.assigns.sources)
-        _ -> []
+        :index ->
+          catalog_rows(socket.assigns)
+
+        :craft ->
+          Enum.filter(socket.assigns.plugins, &Craft.local?/1)
+
+        :marketplace ->
+          matching_rows(
+            socket.assigns.published,
+            socket.assigns.list_filters["source"],
+            & &1.source_name
+          )
+
+        :upstreams ->
+          socket.assigns.sources
+          |> upstream_rows()
+          |> matching_rows(socket.assigns.list_filters["status"], &to_string(&1.enabled))
+          |> matching_rows(
+            socket.assigns.list_filters["sync"],
+            &sync_value(&1.status, &1.persisted)
+          )
+
+        _ ->
+          []
       end
 
     assign(socket, list_page: PluginTablePage.page(rows, request))
   end
 
+  defp matching_rows(rows, nil, _value), do: rows
+
+  defp matching_rows(rows, selection, value) do
+    choices = GridQuery.enum_values(selection)
+    Enum.filter(rows, &(value.(&1) in choices))
+  end
+
   defp catalog_rows(assigns) do
-    %{"q" => q} = filters = assigns.catalog_filters
+    %{"q" => q} = filters = assigns.list_filters
     keyword = catalog_text(String.trim(q))
+    sources = Enum.map(GridQuery.enum_values(filters["source"]), &catalog_text/1)
+    statuses = GridQuery.enum_values(filters["status"])
 
     Enum.filter(assigns.plugins, fn plugin ->
       source = catalog_source(plugin, assigns.source_names)
       status = to_string(plugin.enabled)
 
-      (filters["source"] == nil or catalog_text(filters["source"]) == catalog_text(source)) and
-        (filters["status"] == nil or filters["status"] == status) and
+      (sources == [] or catalog_text(source) in sources) and
+        (statuses == [] or status in statuses) and
         (keyword == "" or
            Enum.any?([plugin.name, source, catalog_status(plugin.enabled)], fn value ->
              String.contains?(catalog_text(value), keyword)
@@ -920,20 +973,21 @@ defmodule Backplane.Admin.PluginsLive do
         <p :if={@plugins == []}>{dgettext("admin", "No plugins yet.")}</p>
         <div :if={@plugins != []} class="overflow-x-auto">
           <.admin_data_grid id="plugin-catalog" data={@list_page.rows} class="[&>thead]:table-header-group!" compact hover server_page
-            keyword_field="q" filter_event="catalog-filter" filter_values={@catalog_filters}>
+            keyword_field="q" filter_event="catalog-filter" filter_values={@list_filters}>
             <:col :let={plugin} label={dgettext("admin", "Plugin")} header={catalog_header(assigns)}>
               <div class="flex items-center gap-2">
                 <input type="checkbox" class="checkbox checkbox-sm shrink-0" id={"catalog-select-#{plugin.id}"} data-grid-row-id={plugin.id} aria-label={dgettext("admin", "Select %{name}", name: @plugin_labels[plugin.id])} checked={MapSet.member?(@catalog_selection, plugin.id)} phx-click="catalog-selection" phx-value-id={plugin.id} />
                 <.dm_link navigate={~p"/plugins/#{plugin.id}"} class="break-words font-medium">{plugin.name}</.dm_link>
               </div>
             </:col>
-            <:col :let={plugin} label={dgettext("admin", "Source")} filter_field="source">
+            <:col :let={plugin} label={dgettext("admin", "Source")} filter_field="source"
+              filter_options={@plugins |> Enum.map(&catalog_source(&1, @source_names)) |> Enum.uniq() |> Enum.sort() |> enum_options()}>
               <span class="inline-flex items-center gap-2 text-on-surface-variant"><.dm_mdi name={if Craft.local?(plugin), do: "hammer-wrench", else: "source-branch"} class="h-4 w-4 shrink-0" />
                 {catalog_source(plugin, @source_names)}
               </span>
             </:col>
             <:col :let={plugin} label={dgettext("admin", "Status")} filter_field="status"
-              filter_options={for enabled <- [true, false], do: %{value: to_string(enabled), label: catalog_status(enabled)}}>
+              filter_options={enum_options(:enabled)}>
               <.dm_badge variant={if plugin.enabled, do: "success", else: "neutral"}>{catalog_status(plugin.enabled)}</.dm_badge></:col>
           </.admin_data_grid>
         </div>
@@ -956,10 +1010,11 @@ defmodule Backplane.Admin.PluginsLive do
       <section :if={@marketplace} id="published-plugins" aria-label={dgettext("admin", "Published plugins")} class="space-y-4">
         <p :if={@published == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No plugins published in this marketplace.")}</p>
         <div :if={@published != []} class="overflow-x-auto">
-          <.admin_data_grid id="published-plugins-table" data={@list_page.rows} hover zebra pagination={false}>
+          <.admin_data_grid id="published-plugins-table" data={@list_page.rows} hover zebra pagination={false} filter_event="table-filter" filter_values={@list_filters}>
             <:col :let={release} label={dgettext("admin", "Plugin")}><.dm_link navigate={~p"/plugins/#{release.plugin_id}?#{[release_id: release.release_id]}"}>{release.name}</.dm_link></:col>
             <:col :let={release} label={dgettext("admin", "Version")}>{release.upstream_version || dgettext("admin", "Unversioned")}</:col>
-            <:col :let={release} label={dgettext("admin", "Source")}>{release.source_name}</:col>
+            <:col :let={release} label={dgettext("admin", "Source")} filter_field="source"
+              filter_options={@published |> Enum.map(& &1.source_name) |> Enum.uniq() |> Enum.sort() |> enum_options()}>{release.source_name}</:col>
           </.admin_data_grid>
         </div>
         <.pagination :if={@list_page.total > Enum.min(page_sizes())} id="published-plugins-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
@@ -1006,7 +1061,7 @@ defmodule Backplane.Admin.PluginsLive do
 
       <div :if={@live_action == :upstreams} class="space-y-4">
         <div class="overflow-x-auto">
-          <.admin_data_grid id="plugin-sources" data={@list_page.rows} class="!w-max min-w-full" compact hover zebra pagination={false}>
+          <.admin_data_grid id="plugin-sources" data={@list_page.rows} class="!w-max min-w-full" compact hover zebra pagination={false} filter_event="table-filter" filter_values={@list_filters}>
             <:col :let={row} label={dgettext("admin", "Source")} class="whitespace-nowrap">
               <div class="flex items-center gap-2">
                 <span class="font-medium">{row.name}</span>
@@ -1025,10 +1080,10 @@ defmodule Backplane.Admin.PluginsLive do
             <:col :let={row} label={dgettext("admin", "Path")} class="min-w-56 max-w-xs font-mono text-xs break-all">
               {upstream_text(row.path)}
             </:col>
-            <:col :let={row} label={dgettext("admin", "Status")} class="whitespace-nowrap">
+            <:col :let={row} label={dgettext("admin", "Status")} class="whitespace-nowrap" filter_field="status" filter_options={enum_options(:enabled)}>
               <.dm_badge variant={if row.enabled, do: "success", else: "neutral"}>{if row.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}</.dm_badge>
             </:col>
-            <:col :let={row} label={dgettext("admin", "Sync")} class="whitespace-nowrap">
+            <:col :let={row} label={dgettext("admin", "Sync")} class="whitespace-nowrap" filter_field="sync" filter_options={sync_options(@sources)}>
               <% {sync_variant, sync_label} = PluginDiagnostics.sync_status_badge(row.status, row.persisted) %>
               <.dm_badge variant={sync_variant} size="sm">{sync_label}</.dm_badge>
             </:col>

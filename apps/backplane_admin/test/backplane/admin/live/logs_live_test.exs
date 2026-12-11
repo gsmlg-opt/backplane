@@ -141,6 +141,30 @@ defmodule Backplane.Admin.LogsLiveTest do
     assert has_element?(view, "#llm-logs-table a[href='#{path}/#{other.id}']")
   end
 
+  test "MCP log enum selections survive URL navigation and apply across the persisted window", %{
+    conn: conn
+  } do
+    a = insert_mcp_log(%{outcome: "success", auth_kind: "oauth"})
+    b = insert_mcp_log(%{outcome: "error", auth_kind: "client_token"})
+    other = insert_mcp_log(%{outcome: "success", auth_kind: "open"})
+    path = "/system/logs/mcp"
+    {:ok, view, _} = live_with_sandbox(conn, path)
+
+    filters = %{"outcome" => ["success", "error"], "auth_kind" => ["oauth", "client_token"]}
+    assert_patch(view, path)
+    render_hook(view, "grid_filter_logs", filters)
+    url = assert_patch(view)
+    assert Plug.Conn.Query.decode(URI.parse(url).query) == filters
+
+    {:ok, bookmarked, _} = live_with_sandbox(conn, url)
+    assert has_element?(bookmarked, "#mcp-logs-table a[href='#{path}/#{a.id}']")
+    assert has_element?(bookmarked, "#mcp-logs-table a[href='#{path}/#{b.id}']")
+    refute has_element?(bookmarked, "#mcp-logs-table a[href='#{path}/#{other.id}']")
+
+    render_hook(bookmarked, "grid_filter_logs", %{})
+    assert has_element?(bookmarked, "#mcp-logs-table a[href='#{path}/#{other.id}']")
+  end
+
   test "open log bounds survive URL round-trips and invalid grid ranges leave the query intact",
        %{conn: conn} do
     endpoint = ~U[2020-01-01 00:00:00.000000Z]

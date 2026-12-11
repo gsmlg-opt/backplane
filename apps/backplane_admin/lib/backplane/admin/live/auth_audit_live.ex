@@ -1,6 +1,7 @@
 defmodule Backplane.Admin.AuthAuditLive do
   use Backplane.Admin, :live_view
 
+  alias Backplane.Admin.Components.GridQuery
   alias Backplane.Auth
 
   @impl true
@@ -105,9 +106,12 @@ defmodule Backplane.Admin.AuthAuditLive do
     do: Calendar.strftime(datetime, "%Y-%m-%d %H:%M:%S UTC")
 
   defp audit_filters(params) do
-    empty_filters()
-    |> Map.merge(Map.take(params, ["event_type", "severity", "target_type", "search"]))
-    |> Map.new(fn {key, value} -> {key, String.trim(to_string(value || ""))} end)
+    params
+    |> GridQuery.filters(~w(event_type target_type search), ~w(severity))
+    |> Map.new(fn {key, value} ->
+      {key, if(is_binary(value), do: String.trim(value), else: value)}
+    end)
+    |> then(&Map.merge(empty_filters(), &1))
   end
 
   defp empty_filters do

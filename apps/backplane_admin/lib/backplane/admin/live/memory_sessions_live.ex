@@ -59,12 +59,12 @@ defmodule Backplane.Admin.MemorySessionsLive do
           <:col :let={s} label={dgettext("admin", "Session")}><span class="break-all">{s.session.session_id}</span></:col>
           <:col :let={s} label={dgettext("admin", "Host")}>{s.session.host_id}</:col>
           <:col :let={s} label={dgettext("admin", "Agent")}>{s.session.agent_id}</:col>
-          <:col :let={s} label={dgettext("common", "Status")}>{s.session.status}</:col>
+          <:col :let={s} label={dgettext("common", "Status")} filter_options={enum_options(~w(active stopped completed abandoned))}>{s.session.status}</:col>
           <:col :let={s} label={dgettext("admin", "Started")}><.local_time datetime={s.session.started_at} format="short" /></:col>
           <:col :let={s} label={dgettext("admin", "Ended")}><.local_time datetime={s.session.ended_at} format="short" /></:col>
           <:col :let={s} label={dgettext("admin", "Events")}>{s.event_count}</:col>
-          <:col :let={s} label={dgettext("admin", "Distillation")}>
-            <span :if={s.distillation} id={"distill-status-#{s.session.subject_id}"}>
+          <:col :let={s} label={dgettext("admin", "Distillation")} filter_options={enum_options([{"", dgettext("common", "None")} | ~w(pending running completed failed blocked)])}>
+            <span :if={s.distillation} data-grid-value={s.distillation.status} id={"distill-status-#{s.session.subject_id}"}>
               {s.distillation.status} ({s.distillation.mode})
             </span>
           </:col>

@@ -55,7 +55,7 @@ defmodule Backplane.Admin.LogsLlmLive do
   end
 
   def handle_event("grid_filter_logs", params, socket) do
-    {:noreply, patch_grid_filters(socket, params, @grid_fields)}
+    {:noreply, patch_grid_filters(socket, params, @grid_fields, ~w(outcome))}
   end
 
   def handle_event("log-page", params, socket) do
@@ -143,7 +143,7 @@ defmodule Backplane.Admin.LogsLlmLive do
           <:col :let={row} label={dgettext("admin", "Protocol")}>{protocol_label(row.api_surface)}</:col>
           <:col :let={row} label={dgettext("admin", "Operation")}>{operation_label(row.operation)}</:col>
           <:col :let={row} label={dgettext("admin", "Usage observation")}>{usage_observation(row)}</:col>
-          <:col :let={row} label={dgettext("admin", "Outcome")} filter_field="outcome">
+          <:col :let={row} label={dgettext("admin", "Outcome")} filter_field="outcome" filter_options={enum_options(~w(success error cancelled timeout))}>
             <.dm_badge variant={outcome_badge_variant(row.outcome)} size="sm">{row.outcome}</.dm_badge>
           </:col>
           <:col :let={row} label={dgettext("common", "Status")}>{row.status || "-"}</:col>

@@ -497,9 +497,9 @@ defmodule Backplane.Admin.ClientsLive do
           <:col :let={client} label={dgettext("common", "Name")}>
             <span class="break-all font-medium">{client.name}</span>
           </:col>
-          <:col :let={client} label={dgettext("common", "Status")}>
+          <:col :let={client} label={dgettext("common", "Status")} filter_options={enum_options(:active)}>
             <div class="flex flex-wrap gap-1">
-              <.dm_badge variant={if client.active, do: "success", else: "error"} size="sm">
+              <.dm_badge data-grid-value={to_string(client.active)} variant={if client.active, do: "success", else: "error"} size="sm">
                 {if client.active,
                   do: dgettext("common", "Active"),
                   else: dgettext("common", "Inactive")}

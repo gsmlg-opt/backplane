@@ -87,8 +87,22 @@ defmodule Backplane.Admin.DiagnosticsTest do
     assert has_element?(view, "#diagnostics-pagination [aria-current='page']", "1")
 
     view |> form("#diagnostics-pagination-size", page_size: "1000") |> render_change()
+
+    assert Plug.Conn.Query.decode(URI.parse(assert_patch(view)).query) == %{
+             "severity" => "high",
+             "page_size" => "1000"
+           }
+
     assert has_element?(view, "#diagnostics-pagination-range", "1–101/101")
     assert has_element?(view, "#open-diagnostic-issue-#{oldest_id}")
+
+    render_hook(view, "filter", %{"severity" => ["low", "high"], "status" => ["open"]})
+    filters = Plug.Conn.Query.decode(URI.parse(assert_patch(view)).query)
+    assert filters["severity"] == ["low", "high"]
+    assert has_element?(view, "#diagnostics-pagination-range", "1–102/102")
+
+    render_hook(view, "filter", %{"severity" => ["low", "high"], "status" => ["resolved"]})
+    refute has_element?(view, "#open-diagnostic-issue-#{oldest_id}")
   end
 
   test "splits an occurrence, then merges the resulting issue through operator controls", %{

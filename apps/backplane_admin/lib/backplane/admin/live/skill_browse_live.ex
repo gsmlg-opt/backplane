@@ -35,9 +35,9 @@ defmodule Backplane.Admin.SkillBrowseLive do
        size_filter: [],
        sorting: [],
        q: "",
-       source_kind: "",
-       category: "",
-       tag: "",
+       source_kind: [],
+       category: [],
+       tag: [],
        selected: MapSet.new(),
        selected_skill: nil,
        preview: nil,
@@ -55,9 +55,9 @@ defmodule Backplane.Admin.SkillBrowseLive do
     size_filter = parse_size_filter(params["size"])
     sorting = parse_sorting(params["sort"])
     q = params["q"] || ""
-    source_kind = params["source_kind"] || ""
-    category = params["category"] || ""
-    tag = params["tag"] || ""
+    source_kind = GridQuery.enum_values(params["source_kind"])
+    category = GridQuery.enum_values(params["category"])
+    tag = GridQuery.enum_values(params["tag"])
 
     socket =
       assign(socket,
@@ -325,10 +325,11 @@ defmodule Backplane.Admin.SkillBrowseLive do
         sorting: socket.assigns.sorting,
         include_invocation_policy: true,
         q: socket.assigns.q,
+        source_kind: Enum.map(socket.assigns.source_kind, &source_filter/1),
         category: socket.assigns.category,
         tag: socket.assigns.tag,
         include_disabled: true
-      ] ++ source_filter(socket.assigns.source_kind)
+      ]
 
     result = Skills.paginated_list(opts)
     page = min(socket.assigns.page, Pagination.pages(result.total, socket.assigns.page_size))
@@ -346,8 +347,8 @@ defmodule Backplane.Admin.SkillBrowseLive do
     )
   end
 
-  defp source_filter("upstream:" <> id), do: [upstream_id: id]
-  defp source_filter(kind), do: [source_kind: kind]
+  defp source_filter("upstream:" <> id), do: {:upstream, id}
+  defp source_filter(kind), do: kind
 
   defp load_filter_options(socket) do
     categories = safe_call(fn -> Skills.list_categories() end, [])
@@ -415,6 +416,8 @@ defmodule Backplane.Admin.SkillBrowseLive do
 
   defp maybe_put(params, _key, nil), do: params
   defp maybe_put(params, _key, ""), do: params
+  defp maybe_put(params, _key, []), do: params
+  defp maybe_put(params, key, [value]), do: Map.put(params, key, value)
   defp maybe_put(params, key, value), do: Map.put(params, key, value)
 
   defp maybe_put_int(params, _key, 1), do: params
@@ -457,8 +460,12 @@ defmodule Backplane.Admin.SkillBrowseLive do
     rules =
       for field <- @enum_filters,
           value = params[field],
-          value != "",
-          do: %{"columnId" => field, "operator" => "eq", "value" => value}
+          value not in ["", []],
+          do: %{
+            "columnId" => field,
+            "operator" => if(is_list(value), do: "in", else: "eq"),
+            "value" => value
+          }
 
     rules = if size == nil, do: rules, else: rules ++ [size_rule(op, value)]
     grid_filters(%{"rules" => rules})
@@ -472,8 +479,16 @@ defmodule Backplane.Admin.SkillBrowseLive do
 
   defp validate_rule(%{"columnId" => field, "operator" => "eq", "value" => value}, acc)
        when field in @enum_filters and is_binary(value) and value != "" do
+    validate_rule(%{"columnId" => field, "operator" => "in", "value" => [value]}, acc)
+  end
+
+  defp validate_rule(%{"columnId" => field, "operator" => "in", "value" => values}, acc)
+       when field in @enum_filters and is_list(values) and values != [] do
     key = String.to_existing_atom(field)
-    if Map.has_key?(acc, key), do: :error, else: Map.put(acc, key, value)
+
+    if not Map.has_key?(acc, key) and Enum.all?(values, &(is_binary(&1) and &1 != "")),
+      do: Map.put(acc, key, Enum.uniq(values)),
+      else: :error
   end
 
   defp validate_rule(_, _), do: :error
@@ -547,8 +562,8 @@ defmodule Backplane.Admin.SkillBrowseLive do
     rules =
       for field <- @enum_filters,
           value = assigns[String.to_existing_atom(field)],
-          value != "",
-          do: %{"columnId" => field, "operator" => "eq", "value" => value}
+          value != [],
+          do: %{"columnId" => field, "operator" => "in", "value" => value}
 
     %{q: assigns.q, rules: rules ++ assigns.size_filter, sorting: assigns.sorting}
   end
@@ -702,7 +717,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
         aria-label={dgettext("admin", "Skills Library")}
         tabindex="0"
         phx-hook="SkillBrowseScroll"
-        data-query={URI.encode_query(browse_params(assigns))}
+        data-query={Plug.Conn.Query.encode(browse_params(assigns))}
       >
         <div :if={@skills == [] and not @loading} class="text-on-surface-variant py-12 text-center">
           {dgettext("admin", "No skills match the current filters.")}

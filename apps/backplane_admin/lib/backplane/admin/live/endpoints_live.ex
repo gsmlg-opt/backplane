@@ -311,8 +311,8 @@ defmodule Backplane.Admin.EndpointsLive do
             <:col :let={endpoint} label={dgettext("admin", "Clients")}>
               {client_count(endpoint)}
             </:col>
-            <:col :let={endpoint} label={dgettext("common", "Status")}>
-              <.dm_badge variant={if endpoint.enabled, do: "success", else: "neutral"}>
+            <:col :let={endpoint} label={dgettext("common", "Status")} filter_options={enum_options(:enabled)}>
+              <.dm_badge data-grid-value={to_string(endpoint.enabled)} variant={if endpoint.enabled, do: "success", else: "neutral"}>
                 {if endpoint.enabled,
                   do: dgettext("common", "Enabled"),
                   else: dgettext("common", "Disabled")}

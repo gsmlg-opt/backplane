@@ -5,17 +5,18 @@ defmodule Backplane.Admin.MemoryRecordsLive do
   import Backplane.Admin.MemoryComponents, only: [memory_blank_state: 1, memory_page_header: 1]
 
   alias Backplane.Admin.Components.{GridQuery, Pagination}
-  alias Backplane.Memory.Records
+  alias Backplane.Memory.{Record, Records}
 
   @sort_fields ~w(kind observed_at)
-  @kinds ~w(fact procedure worklog note)
-  @empty_form Map.new(~w(q host_id agent_id kind since), &{&1, ""})
+  @text_fields ~w(q host_id agent_id since)
+  @enum_fields ~w(kind status writer)
+  @empty_form Map.new(@text_fields ++ @enum_fields, &{&1, ""})
 
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
      socket
-     |> assign(current_path: "/memory/records", kinds: @kinds)
+     |> assign(current_path: "/memory/records")
      |> assign(form: @empty_form)
      |> assign(
        include_inactive: false,
@@ -35,10 +36,10 @@ defmodule Backplane.Admin.MemoryRecordsLive do
 
   @impl true
   def handle_event("search", params, socket) do
-    form =
-      params
-      |> Map.take(Map.keys(@empty_form))
-      |> Map.filter(fn {_field, value} -> is_binary(value) end)
+    form = GridQuery.filters(params, @text_fields, @enum_fields)
+
+    include_inactive =
+      Enum.any?(GridQuery.enum_values(params["include_inactive"]), &(&1 in ["true", "on"]))
 
     {:noreply,
      socket
@@ -47,7 +48,7 @@ defmodule Backplane.Admin.MemoryRecordsLive do
        sorting: GridQuery.sorting(params["sorting"], @sort_fields),
        page: 1
      )
-     |> assign(include_inactive: params["include_inactive"] in ["true", "on"], selected: nil)
+     |> assign(include_inactive: include_inactive, selected: nil)
      |> load()}
   end
 
@@ -101,10 +102,10 @@ defmodule Backplane.Admin.MemoryRecordsLive do
 
     filters =
       form
-      |> Map.take(["host_id", "agent_id", "kind", "since"])
+      |> Map.drop(["q"])
       |> Enum.reject(fn {_k, v} -> v == "" end)
       |> Map.new()
-      |> Map.put("include_inactive", socket.assigns.include_inactive)
+      |> Map.put("include_inactive", socket.assigns.include_inactive or form["status"] != "")
 
     %{page: page, page_size: size, sorting: sorting} = socket.assigns
     assign(socket, Records.page(String.trim(q), filters, page, size, sorting))
@@ -144,15 +145,15 @@ defmodule Backplane.Admin.MemoryRecordsLive do
             filter_options={[%{value: "true", label: dgettext("common", "Yes")}]}>
             {if @include_inactive, do: dgettext("common", "Yes"), else: dgettext("common", "No")}
           </:col>
-          <:col :let={r} label={dgettext("admin", "Kind")} filter_field="kind" sort={%{}} filter_options={for kind <- @kinds, do: %{value: kind, label: kind}}>{r.kind}</:col>
+          <:col :let={r} label={dgettext("admin", "Kind")} filter_field="kind" sort={%{}} filter_options={enum_options(Record.kinds())}>{r.kind}</:col>
           <:col :let={r} id="record" pin="left" label={dgettext("admin", "Record")}>
             <button type="button" id={"record-#{r.id}"} data-grid-row-id={r.id} phx-click="select" phx-value-id={r.id} class="text-left text-primary underline">
               {excerpt(r)}
             </button>
           </:col>
           <:col :let={r} label={dgettext("admin", "Subjects")}>{subjects(r)}</:col>
-          <:col :let={r} label={dgettext("common", "Status")}>{r.status}</:col>
-          <:col :let={r} label={dgettext("admin", "Writer")}>{r.writer}</:col>
+          <:col :let={r} label={dgettext("common", "Status")} filter_field="status" filter_options={enum_options(Record.statuses())}>{r.status}</:col>
+          <:col :let={r} label={dgettext("admin", "Writer")} filter_field="writer" filter_options={enum_options(Record.writers())}>{r.writer}</:col>
           <:col :let={r} label={dgettext("admin", "Host")} filter_field="host_id">{r.host_id}</:col>
           <:col :let={r} label={dgettext("admin", "Agent")} filter_field="agent_id">{r.agent_id}</:col>
           <:col :let={r} id="observed_at" label={dgettext("admin", "Observed")} value_type="timestamp" sort={%{}}><.local_time datetime={r.observed_at} format="short" /></:col>

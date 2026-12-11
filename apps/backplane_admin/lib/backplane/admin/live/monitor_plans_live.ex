@@ -314,9 +314,9 @@ defmodule Backplane.Admin.MonitorPlansLive do
         <:col :let={plan} label={dgettext("common", "Name")}>
           <div class="font-medium text-on-surface">{plan.name}</div>
         </:col>
-        <:col :let={plan} label={dgettext("admin", "Provider")}>
+        <:col :let={plan} label={dgettext("admin", "Provider")} filter_options={enum_options(Enum.map(Plan.providers(), &{&1, Plan.provider_label(&1)}))}>
           <div class="flex items-center gap-2">
-            <.dm_badge variant="info" size="sm">
+            <.dm_badge data-grid-value={plan.provider} variant="info" size="sm">
               {Plan.provider_label(plan.provider)}
             </.dm_badge>
             <.dm_badge
@@ -331,8 +331,8 @@ defmodule Backplane.Admin.MonitorPlansLive do
         <:col :let={plan} label={dgettext("admin", "Credential")}>
           <code class="text-xs font-mono">{plan.credential_name}</code>
         </:col>
-        <:col :let={plan} label={dgettext("common", "Status")}>
-          <.dm_badge
+        <:col :let={plan} label={dgettext("common", "Status")} filter_options={enum_options(:active)}>
+          <.dm_badge data-grid-value={to_string(plan.active)}
             variant={if plan.active, do: "success", else: "error"}
             size="sm"
           >

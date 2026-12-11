@@ -3,8 +3,9 @@ defmodule Backplane.Admin.SkillConfigLive do
 
   import Backplane.Admin.Components.Pagination
 
+  alias Backplane.Admin.Components.GridQuery
   alias Backplane.Skills
-  alias Backplane.Skills.{LoadingTags, SearchCategories}
+  alias Backplane.Skills.{LoadingTags, SearchCategories, Skill}
 
   @page_size 20
 
@@ -15,6 +16,7 @@ defmodule Backplane.Admin.SkillConfigLive do
      |> assign(
        current_path: "/skills/config",
        q: "",
+       statuses: [],
        page: 1,
        page_size: @page_size,
        selected: MapSet.new(),
@@ -28,8 +30,9 @@ defmodule Backplane.Admin.SkillConfigLive do
   end
 
   @impl true
-  def handle_event("filter", %{"q" => q}, socket) do
-    {:noreply, socket |> assign(q: q, page: 1) |> load()}
+  def handle_event("filter", %{"q" => q} = params, socket) do
+    statuses = GridQuery.enum_values(params["status"])
+    {:noreply, socket |> assign(q: q, statuses: statuses, page: 1) |> load()}
   end
 
   def handle_event("page", %{"page_size" => value}, socket) do
@@ -218,6 +221,7 @@ defmodule Backplane.Admin.SkillConfigLive do
         per_page: page_size,
         include_invocation_policy: true,
         q: query,
+        statuses: socket.assigns.statuses,
         include_disabled: true
       )
 
@@ -333,7 +337,7 @@ defmodule Backplane.Admin.SkillConfigLive do
           else: dgettext("admin", "Loading tags: %{tags}", tags: Enum.join(@loading_tags, ", "))}
       </p>
       <div class="overflow-x-auto" role="region" aria-label={dgettext("admin", "Skill configuration table")} tabindex="0">
-        <.admin_data_grid id="skill-config-table" data={@skills} class="w-full" compact hover server_page keyword_field="q" filter_event="filter" filter_values={%{"q" => @q}}>
+        <.admin_data_grid id="skill-config-table" data={@skills} class="w-full" compact hover server_page keyword_field="q" filter_event="filter" filter_values={%{"q" => @q, "status" => @statuses}}>
           <:col :if={is_nil(@loading_tags)} :let={skill} label={dgettext("admin", "Select")} header={selection_header(assigns)} class="w-px">
             <input
               type="checkbox"
@@ -348,8 +352,9 @@ defmodule Backplane.Admin.SkillConfigLive do
             {skill.name}
             <Backplane.Admin.SkillComponents.manual_only_badge :if={skill.disable_model_invocation} />
           </:col>
-          <:col :let={skill} label={dgettext("admin", "Status")}>
-            <.dm_badge variant={status_variant(skill)} size="sm">
+          <:col :let={skill} label={dgettext("admin", "Status")} filter_field="status"
+            filter_options={enum_options([{"disabled", dgettext("admin", "Disabled")} | Skill.publication_statuses()])}>
+            <.dm_badge data-grid-value={if skill.enabled, do: skill.publication_status, else: "disabled"} variant={status_variant(skill)} size="sm">
               {if skill.enabled, do: skill.publication_status, else: dgettext("admin", "Disabled")}
             </.dm_badge>
           </:col>

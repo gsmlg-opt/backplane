@@ -4,6 +4,7 @@ defmodule Backplane.Admin.LogsMcpLive do
   import Backplane.Admin.Components.Pagination, only: [pagination: 1]
   import Backplane.Admin.LogsComponents
 
+  alias Backplane.Admin.Components.GridQuery
   alias Backplane.MCP.LogQuery
   require Logger
 
@@ -43,7 +44,7 @@ defmodule Backplane.Admin.LogsMcpLive do
   end
 
   def handle_event("grid_filter_logs", params, socket) do
-    {:noreply, patch_grid_filters(socket, params, @grid_fields)}
+    {:noreply, patch_grid_filters(socket, params, @grid_fields, ~w(outcome auth_kind))}
   end
 
   def handle_event("log-page", params, socket) do
@@ -55,7 +56,11 @@ defmodule Backplane.Admin.LogsMcpLive do
   end
 
   def handle_event("filter_tool_calls", params, %{assigns: %{record: %{id: id}}} = socket) do
-    filters = params |> Map.take(["tool_name"]) |> Map.put("page_size", socket.assigns.page_size)
+    filters =
+      params
+      |> GridQuery.filters(~w(tool_name), ~w(outcome))
+      |> Map.put("page_size", socket.assigns.page_size)
+
     {:noreply, push_patch(socket, to: ~p"/system/logs/mcp/#{id}?#{filters}")}
   end
 
@@ -115,7 +120,7 @@ defmodule Backplane.Admin.LogsMcpLive do
               <span class="font-mono text-xs">{row.tool_name}</span>
             </:col>
             <:col :let={row} label={dgettext("admin", "Upstream")}>{row.upstream_name || "-"}</:col>
-            <:col :let={row} label={dgettext("admin", "Outcome")}>
+            <:col :let={row} label={dgettext("admin", "Outcome")} filter_field="outcome" filter_options={enum_options(~w(success error))}>
               <.dm_badge variant={outcome_badge_variant(row.outcome)} size="sm">{row.outcome}</.dm_badge>
             </:col>
             <:col :let={row} label={dgettext("admin", "Duration")}>{dgettext("admin", "%{value} ms", value: row.duration_ms || "-")}</:col>
@@ -160,10 +165,10 @@ defmodule Backplane.Admin.LogsMcpLive do
           </:col>
           <:col :let={row} label={dgettext("admin", "Tool")} filter_field="tool_name">{tool_label(row, @tool_call_labels)}</:col>
           <:col :let={row} label={dgettext("admin", "Operation")} filter_field="operation">{row.operation}</:col>
-          <:col :let={row} label={dgettext("admin", "Outcome")} filter_field="outcome">
+          <:col :let={row} label={dgettext("admin", "Outcome")} filter_field="outcome" filter_options={enum_options(~w(success error))}>
             <.dm_badge variant={outcome_badge_variant(row.outcome)} size="sm">{row.outcome}</.dm_badge>
           </:col>
-          <:col :let={row} label={dgettext("admin", "Auth")} filter_field="auth_kind">{row.auth_kind || "-"}</:col>
+          <:col :let={row} label={dgettext("admin", "Auth")} filter_field="auth_kind" filter_options={enum_options(~w(oauth client_token open legacy))}>{row.auth_kind || "-"}</:col>
           <:col :let={row} label={dgettext("admin", "Duration")}>{dgettext("admin", "%{value} ms", value: row.duration_ms || "-")}</:col>
           <:col :let={row} label={dgettext("admin", "Recorded")} filter_label={dgettext("admin", "Time range (UTC)")} filter_field="time_range" value_type="timestamp" filter_operators={["range"]}>
             <span data-grid-value={grid_timestamp(row.inserted_at)}><.local_time id={"mcp-log-time-#{row.id}"} datetime={row.inserted_at} format="short" /></span>
@@ -234,11 +239,13 @@ defmodule Backplane.Admin.LogsMcpLive do
          )}
 
       record ->
+        accepted = GridQuery.filters(params, ~w(tool_name), ~w(outcome))
+
         filters =
-          case params["tool_name"] do
-            name when is_binary(name) and name != "" -> %{tool_name: name}
-            _ -> %{}
-          end
+          for field <- [:tool_name, :outcome],
+              value = accepted[to_string(field)],
+              into: %{},
+              do: {field, value}
 
         total = LogQuery.count_related_tool_calls(record, filters)
         {page, page_size, offset} = log_page(params, total)

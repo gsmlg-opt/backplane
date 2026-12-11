@@ -191,6 +191,18 @@ defmodule Backplane.Admin.UpstreamsLiveTest do
            }
 
     tree = Floki.parse_fragment!(html)
+
+    [transport_options, status_options] =
+      Floki.attribute(tree, "#upstream-mcp-grid th[data-filter-options]", "data-filter-options")
+
+    assert Enum.map(JSON.decode!(transport_options), & &1["value"]) == ["http", "stdio"]
+    assert %{"label" => "Disconnected", "value" => "disconnected"} in JSON.decode!(status_options)
+
+    assert has_element?(
+             view,
+             "#upstream-status-trigger-#{upstream.id} [data-grid-value='connected']"
+           )
+
     popover_id = "upstream-status-#{upstream.id}"
     assert [trigger] = Floki.find(tree, "#upstream-status-trigger-#{upstream.id}")
     assert Floki.attribute(trigger, "command") == ["show-popover"]

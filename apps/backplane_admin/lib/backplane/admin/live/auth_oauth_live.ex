@@ -327,7 +327,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
           <:col :let={item} label={dgettext("common", "Value")}>
             <code class="break-all text-xs text-on-surface-variant">{item.value}</code>
           </:col>
-          <:col :let={item} label={dgettext("common", "Status")}>
+          <:col :let={item} label={dgettext("common", "Status")} filter_options={enum_options([dgettext("common", "Active"), dgettext("common", "Enabled")])}>
             <.dm_badge variant={item.variant}>{item.status}</.dm_badge>
           </:col>
         </.admin_data_grid>
@@ -369,8 +369,8 @@ defmodule Backplane.Admin.AuthOAuthLive do
           <:col :let={token} label={dgettext("user", "Scopes")}>
             <span class="text-sm">{token.scope}</span>
           </:col>
-          <:col :let={token} label={dgettext("common", "Status")}>
-            <.dm_badge variant={token_status_variant(token)}>{status_label(token_status(token))}</.dm_badge>
+          <:col :let={token} label={dgettext("common", "Status")} filter_options={enum_options(Enum.map(~w(Active Revoked Expired Unknown), &{&1, status_label(&1)}))}>
+            <.dm_badge data-grid-value={token_status(token)} variant={token_status_variant(token)}>{status_label(token_status(token))}</.dm_badge>
           </:col>
           <:col :let={token} label={dgettext("user", "Expires")}>
             <span class="text-sm text-on-surface-variant">{format_unix(token.expires_at)}</span>
@@ -409,8 +409,8 @@ defmodule Backplane.Admin.AuthOAuthLive do
             <div class="font-medium">{session.user.name || session.user.email}</div>
             <code class="text-xs text-on-surface-variant">{session.user.email}</code>
           </:col>
-          <:col :let={session} label={dgettext("common", "Status")}>
-            <.dm_badge variant={session_status_variant(session)}>{status_label(session_status(session))}</.dm_badge>
+          <:col :let={session} label={dgettext("common", "Status")} filter_options={enum_options(Enum.map(~w(Active Revoked Expired Unknown), &{&1, status_label(&1)}))}>
+            <.dm_badge data-grid-value={session_status(session)} variant={session_status_variant(session)}>{status_label(session_status(session))}</.dm_badge>
           </:col>
           <:col :let={session} label={dgettext("user", "Expires")}>
             <span class="text-sm text-on-surface-variant">{format_datetime(session.expires_at)}</span>
@@ -467,8 +467,8 @@ defmodule Backplane.Admin.AuthOAuthLive do
             <code>{scope.name}</code>
           </:col>
           <:col :let={scope} label={dgettext("common", "Label")}>{scope.label || scope.name}</:col>
-          <:col :let={scope} label={dgettext("user", "Visibility")}>
-            <.dm_badge variant={if scope.public, do: "success", else: "warning"}>
+          <:col :let={scope} label={dgettext("user", "Visibility")} filter_options={enum_options([{true, dgettext("user", "Public")}, {false, dgettext("user", "Private")}])}>
+            <.dm_badge data-grid-value={to_string(scope.public)} variant={if scope.public, do: "success", else: "warning"}>
               {if scope.public,
                 do: dgettext("user", "Public"),
                 else: dgettext("user", "Private")}
@@ -484,7 +484,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
             <div class="font-medium">{capability.name}</div>
           </:col>
           <:col :let={capability} label={dgettext("user", "Backplane Behavior")}>{capability.behavior}</:col>
-          <:col :let={capability} label={dgettext("common", "Status")}>
+          <:col :let={capability} label={dgettext("common", "Status")} filter_options={enum_options([dgettext("common", "Enabled"), dgettext("common", "Disabled")])}>
             <.dm_badge variant={capability.variant}>{capability.status}</.dm_badge>
           </:col>
         </.admin_data_grid>
@@ -520,12 +520,12 @@ defmodule Backplane.Admin.AuthOAuthLive do
           <div class="font-medium">{row.name}</div>
           <code :if={row.protocol_id} class="block break-all text-xs text-on-surface-variant">{row.protocol_id}</code>
         </:col>
-        <:col :let={row} label={dgettext("common", "Type")}>
-          <.dm_badge variant="neutral">{client_mode_label(row.mode)}</.dm_badge>
+        <:col :let={row} label={dgettext("common", "Type")} filter_options={enum_options(Enum.map(client_modes() ++ ~w(dcr cimd), &{&1, client_mode_label(&1)}))}>
+          <.dm_badge data-grid-value={row.mode} variant="neutral">{client_mode_label(row.mode)}</.dm_badge>
           <.dm_badge :if={row.pkce} variant="success">{dgettext("admin", "PKCE")}</.dm_badge>
         </:col>
-        <:col :let={row} label={dgettext("common", "Status")}>
-          <.dm_badge variant={if row.enabled, do: "success", else: "error"}>
+        <:col :let={row} label={dgettext("common", "Status")} filter_options={enum_options(:enabled)}>
+          <.dm_badge data-grid-value={to_string(row.enabled)} variant={if row.enabled, do: "success", else: "error"}>
             {if row.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
           </.dm_badge>
         </:col>

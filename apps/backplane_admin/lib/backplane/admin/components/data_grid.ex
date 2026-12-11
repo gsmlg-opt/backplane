@@ -6,6 +6,27 @@ defmodule Backplane.Admin.Components.DataGrid do
   alias Backplane.Admin.Components.Pagination
   alias DuskmoonPhoenix.Component.DataDisplay.Table
 
+  def enum_options(:enabled),
+    do:
+      enum_options([
+        {true, dgettext("common", "Enabled")},
+        {false, dgettext("common", "Disabled")}
+      ])
+
+  def enum_options(:active),
+    do:
+      enum_options([
+        {true, dgettext("common", "Active")},
+        {false, dgettext("common", "Inactive")}
+      ])
+
+  def enum_options(values) do
+    Enum.map(values, fn
+      {value, label} -> %{value: to_string(value), label: label}
+      value -> %{value: to_string(value), label: to_string(value)}
+    end)
+  end
+
   def pagination_attrs(selected_count \\ 0) do
     %{
       "data-page-sizes" => JSON.encode!(Pagination.page_sizes()),

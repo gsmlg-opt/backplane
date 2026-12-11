@@ -1676,9 +1676,9 @@ defmodule Backplane.Admin.SettingsLive do
                 <:col :let={cred} label={dgettext("common", "Name")}>
                   <code>{cred.name}</code>
                 </:col>
-                <:col :let={cred} label={dgettext("admin", "Kind")}>
+                <:col :let={cred} label={dgettext("admin", "Kind")} filter_options={enum_options(@kind_options)}>
                   <div class="flex items-center gap-1">
-                    <.dm_badge variant="neutral">{cred.kind}</.dm_badge>
+                    <.dm_badge data-grid-value={cred.kind} variant="neutral">{cred.kind}</.dm_badge>
                     <.dm_badge
                       :if={
                         (cred.metadata || %{})["auth_type"] in [

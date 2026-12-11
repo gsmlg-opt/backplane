@@ -470,7 +470,7 @@ defmodule Backplane.Admin.HostAgentsLive do
           <thead class="bg-surface-container-high text-on-surface">
             <tr>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Name")}</th>
-              <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
+              <th data-filter-options={JSON.encode!(enum_options(Enum.map(~w(online offline)a, &{&1, status_label(&1)})))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Connect IP")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Agent Version")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Targets")}</th>
@@ -490,7 +490,7 @@ defmodule Backplane.Admin.HostAgentsLive do
                 <span class="font-medium">{entry.host.name}</span>
               </td>
               <td class="px-3 py-2 align-top">
-                <.dm_badge variant={status_variant(entry.status)} size="sm">
+                <.dm_badge data-grid-value={entry.status} variant={status_variant(entry.status)} size="sm">
                   {status_label(entry.status)}
                 </.dm_badge>
               </td>
@@ -974,8 +974,8 @@ defmodule Backplane.Admin.HostAgentsLive do
             <thead class="bg-surface-container-high text-on-surface">
               <tr>
                 <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Plugin")}</th>
-                <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Runtime")}</th>
-                <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
+                <th data-filter-options={JSON.encode!(enum_options(memory_runtime_options()))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Runtime")}</th>
+                <th data-filter-options={JSON.encode!(enum_options([dgettext("admin", "Installed"), dgettext("admin", "Invalid")]))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
                 <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Target")}</th>
                 <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Actions")}</th>
               </tr>
@@ -988,7 +988,7 @@ defmodule Backplane.Admin.HostAgentsLive do
               </tr>
               <tr :for={row <- @plugin_rows} id={"installed-plugin-#{row["runtime"]}"}>
                 <td class="px-3 py-2 align-top font-medium">{row["name"]}</td>
-                <td class="px-3 py-2 align-top">{runtime_label(row["runtime"])}</td>
+                <td data-grid-value={row["runtime"]} class="px-3 py-2 align-top">{runtime_label(row["runtime"])}</td>
                 <td class="px-3 py-2 align-top">
                   <.dm_badge variant={plugin_status_variant(row)} size="sm">
                     {plugin_status_label(row)}

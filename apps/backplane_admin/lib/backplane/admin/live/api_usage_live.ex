@@ -229,8 +229,8 @@ defmodule Backplane.Admin.ApiUsageLive do
         <:col :let={account} label={dgettext("common", "Name")}>
           <div id={"api-account-#{account.id}"} class="font-medium text-on-surface">{account.name}</div>
         </:col>
-        <:col :let={account} label={dgettext("admin", "Provider")}>
-          <.dm_badge variant="info" size="sm">{provider_label(account.provider)}</.dm_badge>
+        <:col :let={account} label={dgettext("admin", "Provider")} filter_options={enum_options(Enum.map(ApiAccount.providers(), &{&1, provider_label(&1)}))}>
+          <.dm_badge data-grid-value={account.provider} variant="info" size="sm">{provider_label(account.provider)}</.dm_badge>
         </:col>
         <:col :let={account} label={dgettext("admin", "API-key credential")}>
           <code class="text-xs font-mono">{account.credential_name}</code>
@@ -242,8 +242,8 @@ defmodule Backplane.Admin.ApiUsageLive do
         <:col :let={account} label={dgettext("admin", "Management credential")}>
           <code class="text-xs font-mono">{account.management_credential_name || dgettext("admin", "Not configured")}</code>
         </:col>
-        <:col :let={account} label={dgettext("common", "Status")}>
-          <.dm_badge variant={if account.active, do: "success", else: "warning"} size="sm">
+        <:col :let={account} label={dgettext("common", "Status")} filter_options={enum_options([{true, dgettext("common", "Active")}, {false, dgettext("admin", "Paused")}])}>
+          <.dm_badge data-grid-value={to_string(account.active)} variant={if account.active, do: "success", else: "warning"} size="sm">
             {if account.active, do: dgettext("common", "Active"), else: dgettext("admin", "Paused")}
           </.dm_badge>
         </:col>

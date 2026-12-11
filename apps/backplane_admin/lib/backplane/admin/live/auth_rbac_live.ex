@@ -352,15 +352,15 @@ defmodule Backplane.Admin.AuthRbacLive do
               </.dm_badge>
             </div>
           </:col>
-          <:col :let={user} label={dgettext("common", "Status")}>
-            <.dm_badge variant={if user.active, do: "success", else: "error"}>
+          <:col :let={user} label={dgettext("common", "Status")} filter_options={enum_options(:active)}>
+            <.dm_badge data-grid-value={to_string(user.active)} variant={if user.active, do: "success", else: "error"}>
               {if user.active, do: dgettext("common", "Active"), else: dgettext("common", "Inactive")}
             </.dm_badge>
           </:col>
-          <:col :let={user} label={dgettext("user", "2FA (TOTP)")}>
+          <:col :let={user} label={dgettext("user", "2FA (TOTP)")} filter_options={enum_options([{true, dgettext("common", "Enabled")}, {false, dgettext("user", "Not enabled")}])}>
             <% enabled? = MapSet.member?(@totp_enabled_user_ids, user.id) %>
             <span id={"auth-user-totp-#{user.id}"}>
-              <.dm_badge variant={if enabled?, do: "success", else: "neutral"}>
+              <.dm_badge data-grid-value={to_string(enabled?)} variant={if enabled?, do: "success", else: "neutral"}>
                 {if enabled?, do: dgettext("common", "Enabled"), else: dgettext("user", "Not enabled")}
               </.dm_badge>
             </span>
@@ -564,8 +564,8 @@ defmodule Backplane.Admin.AuthRbacLive do
             <div class="font-medium">{role.label || role.name}</div>
             <code class="text-xs text-on-surface-variant">{role.name}</code>
           </:col>
-          <:col :let={role} label={dgettext("common", "Type")}>
-            <.dm_badge variant={if role.system, do: "info", else: "neutral"}>
+          <:col :let={role} label={dgettext("common", "Type")} filter_options={enum_options([{true, dgettext("user", "System")}, {false, dgettext("user", "Custom")}])}>
+            <.dm_badge data-grid-value={to_string(role.system)} variant={if role.system, do: "info", else: "neutral"}>
               {if role.system, do: dgettext("user", "System"), else: dgettext("user", "Custom")}
             </.dm_badge>
           </:col>

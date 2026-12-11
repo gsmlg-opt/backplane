@@ -484,6 +484,14 @@ defmodule Backplane.Admin.SkillUpstreamLive do
 
   defp source_ids(sources), do: MapSet.new(sources, & &1.id)
 
+  defp source_filter_options(values) do
+    values
+    |> Enum.map(&{&1 || "", &1 || "—"})
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> enum_options()
+  end
+
   defp selected_sources(socket),
     do: Enum.filter(socket.assigns.sources, &MapSet.member?(socket.assigns.selected, &1.id))
 
@@ -742,13 +750,15 @@ defmodule Backplane.Admin.SkillUpstreamLive do
         <:col :let={source} id="sync_tags" label={dgettext("admin", "Sync Tags")} width={128} class="break-words">
           {if source.sync_tags in [nil, []], do: "—", else: tags_to_string(source.sync_tags)}
         </:col>
-        <:col :let={source} id="category" label={dgettext("admin", "Category")} width={136} sort={%{}} class="wrap-anywhere">
-          {source.category || "—"}
+        <:col :let={source} id="category" label={dgettext("admin", "Category")} width={136} sort={%{}} class="wrap-anywhere"
+          filter_options={source_filter_options(Enum.map(@sources, & &1.category))}>
+          <span data-grid-value={source.category || ""}>{source.category || "—"}</span>
         </:col>
         <:col :let={source} id="last_synced_at" label={dgettext("admin", "Last synced")} width={184} value_type="timestamp" filter_operators={~w(range isNull isNotNull)} sort={%{}} class="whitespace-nowrap">
           {format_dt(source.last_synced_at)}
         </:col>
-        <:col :let={source} id="status" label={dgettext("common", "Status")} width={160} sort={%{}}>
+        <:col :let={source} id="status" label={dgettext("common", "Status")} width={160} sort={%{}}
+          filter_options={source_filter_options(~w(success partial failed) ++ Enum.map(@sources, & &1.last_sync_status))}>
           <.dm_badge :if={source.last_sync_status} data-grid-value={source.last_sync_status} variant={status_variant(source.last_sync_status)} size="sm">
             {source.last_sync_status}
           </.dm_badge>

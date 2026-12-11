@@ -180,7 +180,7 @@ defmodule Backplane.Admin.ManagedLive do
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Service")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Prefix")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Description")}</th>
-              <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
+              <th data-filter-options={JSON.encode!(enum_options(:enabled))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Tools")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Actions")}</th>
             </tr>
@@ -193,7 +193,7 @@ defmodule Backplane.Admin.ManagedLive do
               </td>
               <td class="px-3 py-1.5 align-middle text-on-surface-variant">{service.description}</td>
               <td class="px-3 py-1.5 align-middle">
-                <.dm_badge variant={if service.enabled, do: "success", else: "ghost"}>
+                <.dm_badge data-grid-value={to_string(service.enabled)} variant={if service.enabled, do: "success", else: "ghost"}>
                   {if service.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
                 </.dm_badge>
               </td>

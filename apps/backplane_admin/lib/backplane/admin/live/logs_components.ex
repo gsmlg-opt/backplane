@@ -3,7 +3,7 @@ defmodule Backplane.Admin.LogsComponents do
 
   use Backplane.Admin, :html
 
-  alias Backplane.Admin.Components.Pagination
+  alias Backplane.Admin.Components.{GridQuery, Pagination}
   alias Backplane.Memory.Privacy.Filter
   alias Backplane.Observability.Redaction
   alias Phoenix.LiveView.JS
@@ -204,12 +204,11 @@ defmodule Backplane.Admin.LogsComponents do
     end)
   end
 
-  def patch_grid_filters(socket, params, fields) do
+  def patch_grid_filters(socket, params, fields, enum_fields \\ []) do
     with {:ok, range} <- grid_range(Map.fetch(params, "time_range"), socket.assigns.filters) do
       filters =
         params
-        |> Map.take(fields)
-        |> Map.filter(fn {_name, value} -> is_binary(value) and value != "" end)
+        |> GridQuery.filters(fields -- enum_fields, enum_fields)
         |> Map.merge(filter_query_params(range))
 
       size = socket.assigns.page_size
@@ -255,7 +254,7 @@ defmodule Backplane.Admin.LogsComponents do
   defp grid_bound(_, _), do: :error
 
   defp patch_log_query(socket, params, path \\ nil) do
-    query = URI.encode_query(params)
+    query = Plug.Conn.Query.encode(params)
     path = path || socket.assigns.current_path
     Phoenix.LiveView.push_patch(socket, to: if(query == "", do: path, else: path <> "?" <> query))
   end
@@ -264,7 +263,7 @@ defmodule Backplane.Admin.LogsComponents do
     with {:ok, time} <- parse_time_range(params) do
       %{
         model: blank_to_nil(params["model"]),
-        outcome: blank_to_nil(params["outcome"]),
+        outcome: enum_param(params["outcome"]),
         trace_id: blank_to_nil(params["trace_id"]),
         request_id: blank_to_nil(params["request_id"]),
         provider_id: blank_to_nil(params["provider_id"])
@@ -279,10 +278,10 @@ defmodule Backplane.Admin.LogsComponents do
       %{
         rpc_method: blank_to_nil(params["rpc_method"]),
         operation: blank_to_nil(params["operation"]),
-        outcome: blank_to_nil(params["outcome"]),
+        outcome: enum_param(params["outcome"]),
         trace_id: blank_to_nil(params["trace_id"]),
         request_id: blank_to_nil(params["request_id"]),
-        auth_kind: blank_to_nil(params["auth_kind"]),
+        auth_kind: enum_param(params["auth_kind"]),
         tool_name: blank_to_nil(params["tool_name"]),
         upstream_name: blank_to_nil(params["upstream_name"])
       }
@@ -334,6 +333,7 @@ defmodule Backplane.Admin.LogsComponents do
       {key, nil} when key in [:since, :until] -> {to_string(key), "open"}
       {:since, %DateTime{} = dt} -> {"since", DateTime.to_iso8601(dt)}
       {:until, %DateTime{} = dt} -> {"until", DateTime.to_iso8601(dt)}
+      {key, values} when is_list(values) -> {to_string(key), values}
       {key, value} -> {to_string(key), to_string(value)}
     end)
   end
@@ -381,11 +381,14 @@ defmodule Backplane.Admin.LogsComponents do
   defp blank_to_nil(nil), do: nil
   defp blank_to_nil(""), do: nil
   defp blank_to_nil(value) when is_binary(value), do: String.trim(value)
-  defp blank_to_nil(value), do: value
+  defp blank_to_nil(_value), do: nil
+
+  defp enum_param(value) when is_binary(value), do: blank_to_nil(value)
+  defp enum_param(value), do: GridQuery.enum_values(value)
 
   defp drop_nil_values(map) do
     map
-    |> Enum.reject(fn {_key, value} -> is_nil(value) or value == "" end)
+    |> Enum.reject(fn {_key, value} -> value in [nil, "", []] end)
     |> Map.new()
   end
 end

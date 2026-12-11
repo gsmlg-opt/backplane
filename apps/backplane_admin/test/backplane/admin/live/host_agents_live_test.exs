@@ -352,6 +352,18 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, "input[phx-value-path='/second'][checked]")
 
     search = "#host-installed-skills-grid"
+
+    view
+    |> element(search)
+    |> render_hook("filter", %{status: ["synced", "local"], query: "/second"})
+
+    [accepted] =
+      view |> render() |> Floki.parse_document!() |> Floki.attribute(search, "data-filter-values")
+
+    assert JSON.decode!(accepted)["status"] == ["synced", "local"]
+    assert has_element?(view, "input[phx-value-path='/second'][checked]")
+    refute has_element?(view, "input[phx-value-path='/first']")
+
     view |> element(search) |> render_hook("filter", %{status: "synced", query: "entry-1"})
     refute has_element?(view, "input[phx-value-path='/first']")
     assert has_element?(view, "input[phx-value-path='/second'][checked]")
@@ -619,8 +631,20 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
 
     :ok = AgentManage.report_skill_inventory(host.id, missing_report, self())
     assert has_element?(view, row, ~r/Another skill.*Unknown/s)
+    grid = "#host-skill-catalog-grid"
+    view |> element(grid) |> render_hook("filter", %{query: "", presence: ["unknown"]})
+    assert has_element?(view, row, "Another skill")
+    refute has_element?(view, row, "Manual Helper")
+
     :ok = AgentManage.report_skill_inventory(host.id, %{inventory | "truncated" => false}, self())
+    refute has_element?(view, row, "Another skill")
+
+    view
+    |> element(grid)
+    |> render_hook("filter", %{query: "", presence: ["not_found", "present"]})
+
     assert has_element?(view, row, ~r/Another skill.*Not found/s)
+    assert has_element?(view, row, ~r/Manual Helper.*Present/s)
 
     view
     |> element("#host-skill-catalog-grid")
@@ -1379,7 +1403,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     view |> element("#configure-host-skills") |> render_click()
 
     grid = "#host-skill-catalog-grid"
-    assert_server_page_grid!(view, grid, "query")
+    assert_server_page_grid!(view, grid, "query", ["presence"])
 
     assert has_element?(view, "#host-skill-pagination-range", "1–20/25")
     refute has_element?(view, "#host-skill-catalog tbody", "deploy-25")

@@ -96,13 +96,22 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
         }
       )
 
-    {:ok, _view, html} =
+    {:ok, view, html} =
       live(conn, "/auth/audit?event_type=token.refresh_reuse_detected&severity=error")
 
     assert html =~ ~s(id="auth-audit-table-grid")
     assert html =~ "token.refresh_reuse_detected"
     assert html =~ "error"
     refute html =~ "login.success"
+
+    render_hook(view, "filter", %{"severity" => ["info", "error"]})
+
+    assert Plug.Conn.Query.decode(URI.parse(assert_patch(view)).query) == %{
+             "severity" => ["info", "error"]
+           }
+
+    assert has_element?(view, "#auth-audit-table tbody", "login.success")
+    assert has_element?(view, "#auth-audit-table tbody", "token.refresh_reuse_detected")
   end
 
   test "OAuth clients page lists real clients and disables them", %{conn: conn} do

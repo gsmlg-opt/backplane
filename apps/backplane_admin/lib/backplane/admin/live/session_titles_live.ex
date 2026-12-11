@@ -153,7 +153,9 @@ defmodule Backplane.Admin.SessionTitlesLive do
       <div :if={@config} class="overflow-x-auto">
         <.admin_data_grid id="title-policy" data={[@config]}>
           <:col :let={policy} label={dgettext("admin", "Model")}><code class="break-all">{policy.model}</code></:col>
-          <:col :let={policy} label={dgettext("admin", "Protocol")}>{Enum.find_value(@protocols, fn {k, v} -> k == to_string(policy.protocol) && v end)}</:col>
+          <:col :let={policy} label={dgettext("admin", "Protocol")} filter_options={enum_options(@protocols)}>
+            <span data-grid-value={policy.protocol}>{Enum.find_value(@protocols, fn {k, v} -> k == to_string(policy.protocol) && v end)}</span>
+          </:col>
           <:col label={dgettext("common", "Status")}><.dm_badge variant="neutral">{@status}</.dm_badge></:col>
           <:col label={dgettext("common", "Actions")}>
             <div class="flex gap-1">

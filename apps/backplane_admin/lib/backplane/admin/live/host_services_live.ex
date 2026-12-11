@@ -207,8 +207,8 @@ defmodule Backplane.Admin.HostServicesLive do
             <:col :let={service} label={dgettext("common", "Name")} class="min-w-28 wrap-anywhere">
               <span id={"host-api-service-#{service.id}"} class="font-medium">{service.name}</span>
             </:col>
-            <:col :let={service} label={dgettext("common", "Status")}>
-              <.dm_badge variant={if service.enabled, do: "success", else: "neutral"} size="sm">
+            <:col :let={service} label={dgettext("common", "Status")} filter_options={enum_options(:enabled)}>
+              <.dm_badge data-grid-value={to_string(service.enabled)} variant={if service.enabled, do: "success", else: "neutral"} size="sm">
                 {if service.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
               </.dm_badge>
             </:col>

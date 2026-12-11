@@ -236,6 +236,7 @@ defmodule Backplane.Admin.OpenAIProxyLive do
 
     assign(socket,
       services: services,
+      status_labels: service_status_labels(),
       statuses: Map.new(services, &{&1.id, status(&1, eligible_ids)}),
       last_operations:
         if(kind == :images, do: Backend.last_operations(Enum.map(services, & &1.id)), else: %{}),
@@ -307,34 +308,48 @@ defmodule Backplane.Admin.OpenAIProxyLive do
     |> Enum.flat_map(fn {field, messages} -> Enum.map(messages, &"#{field}: #{&1}") end)
   end
 
+  defp service_status_labels do
+    [
+      configured: dgettext("admin", "Configured"),
+      disabled: dgettext("admin", "Disabled"),
+      provider_deleted: dgettext("admin", "Provider deleted"),
+      provider_disabled: dgettext("admin", "Provider disabled"),
+      api_unavailable: dgettext("admin", "OpenAI API unavailable"),
+      api_disabled: dgettext("admin", "OpenAI API disabled"),
+      images_unavailable: dgettext("admin", "Images connection or credential unavailable"),
+      direct_connection_required:
+        dgettext("admin", "API-key credential or direct connection required")
+    ]
+  end
+
   defp status(service, eligible_ids) do
     api =
       Enum.find(ProviderApi.list_for_provider(service.provider_id), &(&1.api_surface == :openai))
 
     cond do
       not service.enabled ->
-        dgettext("admin", "Disabled")
+        :disabled
 
       not is_nil(service.provider.deleted_at) ->
-        dgettext("admin", "Provider deleted")
+        :provider_deleted
 
       not service.provider.enabled ->
-        dgettext("admin", "Provider disabled")
+        :provider_disabled
 
       is_nil(api) ->
-        dgettext("admin", "OpenAI API unavailable")
+        :api_unavailable
 
       not api.enabled ->
-        dgettext("admin", "OpenAI API disabled")
+        :api_disabled
 
       MapSet.member?(eligible_ids, service.provider_id) ->
-        dgettext("admin", "Configured")
+        :configured
 
       service.kind == :images ->
-        dgettext("admin", "Images connection or credential unavailable")
+        :images_unavailable
 
       true ->
-        dgettext("admin", "API-key credential or direct connection required")
+        :direct_connection_required
     end
   end
 
@@ -404,9 +419,9 @@ defmodule Backplane.Admin.OpenAIProxyLive do
                 {dgettext("admin", "Default: %{model}", model: service.default_model)}
               </p>
             </:col>
-            <:col :let={service} label={dgettext("common", "Status")}>
-              <.dm_badge variant={if @statuses[service.id] == dgettext("admin", "Configured"), do: "info", else: "neutral"}>
-                {@statuses[service.id]}
+            <:col :let={service} label={dgettext("common", "Status")} filter_options={enum_options(@status_labels)}>
+              <.dm_badge data-grid-value={@statuses[service.id]} variant={if @statuses[service.id] == :configured, do: "info", else: "neutral"}>
+                {@status_labels[@statuses[service.id]]}
               </.dm_badge>
               <p :if={service.kind == :images} class="mt-1 text-xs text-on-surface-variant">
                 {dgettext("admin", "Generation: %{state}", state: if(service.image_generation_enabled, do: "On", else: "Off"))}
@@ -560,7 +575,7 @@ defmodule Backplane.Admin.OpenAIProxyLive do
           <.admin_data_grid id="legacy-embedding-models-table" data={@legacy_providers}>
             <:col :let={provider} label={dgettext("admin", "Provider")}><span class="break-all">{provider.name}</span></:col>
             <:col :let={provider} label={dgettext("admin", "Models")}><code :for={model <- provider.models} class="block break-all text-xs">{provider.name}/{model.model}</code></:col>
-            <:col :let={provider} label={dgettext("common", "Status")}>{if provider.enabled, do: dgettext("admin", "Enabled"), else: dgettext("admin", "Disabled")}</:col>
+            <:col :let={provider} label={dgettext("common", "Status")} filter_options={enum_options(:enabled)}><span data-grid-value={to_string(provider.enabled)}>{if provider.enabled, do: dgettext("admin", "Enabled"), else: dgettext("admin", "Disabled")}</span></:col>
           </.admin_data_grid>
         </div>
       </.dm_card>

@@ -72,6 +72,17 @@ defmodule Backplane.Admin.PluginsLiveTest do
     {:ok, renamed} = Plugins.update_source(source, %{name: "Team Plugins"})
     {:ok, catalog, _} = live(conn, "/plugins")
     assert has_element?(catalog, "#plugin-catalog tbody td", "Team Plugins")
+
+    render_hook(catalog, "catalog-filter", %{"source" => ["OpenAI Plugins"], "status" => ["true"]})
+
+    refute has_element?(catalog, link)
+
+    render_hook(catalog, "catalog-filter", %{
+      "source" => ["Team Plugins", "Other"],
+      "status" => ["true", "false"]
+    })
+
+    assert has_element?(catalog, link)
     {:ok, details, _} = live(conn, path)
     assert has_element?(details, "h1", "ui-plugin")
     assert has_element?(details, "#plugin-metadata", "Team Plugins")
@@ -1217,6 +1228,14 @@ defmodule Backplane.Admin.PluginsLiveTest do
     {:ok, view, _} = live(conn, "/plugins/marketplace")
     assert has_element?(view, "#published-plugins-table tr", "Renamed upstream")
 
+    render_hook(view, "table-filter", %{"source" => ["Original"]})
+    refute has_element?(view, "#published-plugins-table tbody tr")
+    assert has_element?(view, "#published-plugins-table-grid")
+    render_hook(view, "table-filter", %{"source" => ["Original", "Renamed upstream"]})
+    assert has_element?(view, "#published-plugins-table tbody", "Renamed upstream")
+    render_hook(view, "table-filter", %{})
+    assert has_element?(view, "#published-plugins-table tbody", "Renamed upstream")
+
     refute has_element?(
              view,
              "#published-plugins-table a[href='/plugins/#{local.plugin_id}?release_id=#{local.id}']"
@@ -1226,6 +1245,16 @@ defmodule Backplane.Admin.PluginsLiveTest do
     render_hook(editor, "marketplace-search", %{"q" => "renamed upstream"})
     assert has_element?(editor, "#marketplace-pagination-range", "1–1/1")
     assert has_element?(editor, "#marketplace-enable-#{remote.plugin_id}[checked]")
+
+    render_hook(editor, "marketplace-search", %{
+      "q" => "",
+      "source" => ["Renamed upstream", Plugins.get_plugin(local.plugin_id).publisher]
+    })
+
+    assert has_element?(editor, "#marketplace-enable-#{remote.plugin_id}")
+    assert has_element?(editor, "#marketplace-enable-#{local.plugin_id}")
+    render_hook(editor, "marketplace-search", %{"q" => "", "source" => ["Renamed upstream"]})
+    refute has_element?(editor, "#marketplace-enable-#{local.plugin_id}")
 
     {:ok, _} = Plugins.set_enabled(remote.plugin_id, false)
     {:ok, view, _} = live(conn, "/plugins/marketplace")

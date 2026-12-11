@@ -3,7 +3,7 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
 
   import Backplane.Admin.Components.Pagination, only: [pagination: 1]
 
-  alias Backplane.Admin.Components.Pagination
+  alias Backplane.Admin.Components.{GridQuery, Pagination}
 
   alias Backplane.Diagnostics.{
     Analyses,
@@ -20,7 +20,7 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
   alias Backplane.Settings
 
   @issue_page_size 20
-  @issue_filters ~w(status severity category)
+  @enum_filters ~w(status severity)
 
   @settings [
     {"Model alias", "diagnostics.analysis.model", :model},
@@ -54,8 +54,7 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
     filters =
       socket.assigns.filters
       |> Map.take(["category"])
-      |> Map.merge(Map.take(params, ~w(status severity)))
-      |> Map.filter(fn {_key, value} -> is_binary(value) and value != "" end)
+      |> Map.merge(GridQuery.filters(params, [], @enum_filters))
       |> with_issue_page(1, socket.assigns.page_size)
 
     {:noreply, push_patch(socket, to: ~p"/system/diagnostics?#{filters}")}
@@ -297,7 +296,7 @@ defmodule Backplane.Admin.Diagnostics.WorkspaceLive do
   defp parse_occurrences(_), do: {:error, :invalid_occurrences}
 
   defp load_page(socket, :issues, params) do
-    filters = Map.take(params, @issue_filters)
+    filters = GridQuery.filters(params, ~w(category), @enum_filters)
     page_size = Pagination.page_size(params["page_size"], @issue_page_size)
     total = Queries.count_issues(filters)
     page = Pagination.page(params["page"], total, page_size)

@@ -26,7 +26,7 @@
       <:col :let={provider} label={dgettext("admin", "Credential reference")}>
         {provider.credential_name || dgettext("admin", "Direct configuration")}
       </:col>
-      <:col :let={provider} label={dgettext("common", "Status")}>
+      <:col :let={provider} label={dgettext("common", "Status")} filter_options={enum_options([dgettext("admin", "Disabled"), dgettext("admin", "Configured"), dgettext("admin", "Needs setup")])}>
         <.dm_badge variant={elem(provider.status, 1)}>{elem(provider.status, 0)}</.dm_badge>
       </:col>
       <:col :let={provider} label={dgettext("common", "Actions")}>

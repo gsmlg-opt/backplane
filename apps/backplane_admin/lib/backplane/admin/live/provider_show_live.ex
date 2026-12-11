@@ -1084,12 +1084,12 @@ defmodule Backplane.Admin.ProviderShowLive do
               />
             </div>
           </:col>
-          <:col :let={model} label={dgettext("common", "Status")}>
-            <.dm_badge variant={enabled_variant(model.enabled)} size="sm">
+          <:col :let={model} label={dgettext("common", "Status")} filter_options={enum_options(:enabled)}>
+            <.dm_badge data-grid-value={to_string(model.enabled)} variant={enabled_variant(model.enabled)} size="sm">
               {enabled_text(model.enabled)}
             </.dm_badge>
           </:col>
-          <:col :let={model} label={dgettext("admin", "Source")}>
+          <:col :let={model} label={dgettext("admin", "Source")} filter_options={enum_options(Ecto.Enum.values(ProviderModel, :source))}>
             <.dm_badge variant="neutral" size="sm">{model.source}</.dm_badge>
           </:col>
           <:col :let={model} label={dgettext("admin", "API surfaces")}>
