@@ -13,6 +13,15 @@ upgrade while the plugin is enabled. `catalog/1`, `resolve/3`, and
 `artifact_by_digest/1` expose published content from enabled plugins. IDs are UUID strings; descriptors include `plugin_id`, `release_id`,
 `artifact_digest`, `artifact_url`, `manifest`, `source_commit` and diagnostics.
 
+During native MCP import a stdio `cwd` of `.` becomes `${PLUGIN_ROOT}`.
+The portable server keeps its command, arguments or HTTP endpoint. Display
+metadata stays in the native declaration. For remote OAuth servers the portable
+manifest records requirements by server name in
+`extensions["org.gsmlg.backplane"]["mcpOAuth"]`, including any declared
+`scopes` and `oauth_resource`. The host supplies the bearer binding for that
+server. The provider verifies the token and its grants. Unsupported runtime or
+authentication fields produce component diagnostics.
+
 `compose/4` accepts a manifest, exact `%{skill_id: ..., revision: ..., name: ...}`
 selections, additional files, and import attributes. It copies every file from the
 selected immutable skill archives. It never follows a moving skill revision.

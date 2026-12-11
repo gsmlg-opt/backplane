@@ -193,6 +193,73 @@ defmodule Backplane.AgentRuntime.PluginSessionTest do
     assert_receive {:DOWN, ^ref, :process, ^healthy, _}
   end
 
+  test "native remote OAuth starts only with its own host-supplied bearer", %{
+    installed: installed
+  } do
+    manifest_path = Path.join(installed.root, "plugin.json")
+    manifest = JSON.decode!(File.read!(manifest_path))
+
+    extension = %{
+      "org.gsmlg.backplane" => %{"mcpOAuth" => %{"private" => %{"scopes" => ["read"]}}}
+    }
+
+    File.write!(manifest_path, JSON.encode!(Map.put(manifest, "extensions", extension)))
+
+    # A package-provided Authorization header is never evidence of a host binding.
+    remote = %{"type" => "streamable-http", "url" => "https://example.test/mcp"}
+
+    servers = %{
+      "public" => remote,
+      "private" => Map.put(remote, "headers", %{"Authorization" => "Bearer bundled"})
+    }
+
+    File.write!(
+      Path.join(installed.root, "mcp.json"),
+      JSON.encode!(%{
+        "$schema" => "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers" => servers
+      })
+    )
+
+    for {private, allowed?} <- [
+          {%{}, false},
+          {%{"Authorization" => "Bearer "}, false},
+          {%{"AUTHORIZATION" => "Basic fake"}, false},
+          {%{"AUTHORIZATION" => "Bearer invalid token"}, false},
+          {%{"Authorization" => "Bearer a", "authorization" => "Bearer b"}, false},
+          {%{"AUTHORIZATION" => "bEaReR host-token"}, true}
+        ] do
+      {:ok, session} =
+        Session.start_link(
+          installation: installed,
+          run_id: "oauth-test",
+          mcp_adapter: Adapter,
+          env: %{"TEST_OWNER" => self()},
+          bindings: %{
+            "public" => %{"headers" => %{"Authorization" => "Bearer unrelated"}},
+            "private" => %{"headers" => private}
+          }
+        )
+
+      assert_receive {:plugin_started, "public", _, _}
+
+      if allowed? do
+        assert_receive {:plugin_started, "private", _,
+                        %{"headers" => %{"authorization" => "bEaReR host-token"}}}
+
+        assert Session.snapshot(session).components["private"].status == :ready
+      else
+        refute_received {:plugin_started, "private", _, _}
+        assert Session.snapshot(session).components["private"].status == :unavailable
+
+        assert {:ok, %{components: %{"private" => %{activation_error: %{class: :forbidden}}}}} =
+                 Session.cleanup_status(session)
+      end
+
+      assert :ok = Session.stop(session)
+    end
+  end
+
   test "only stdio reserved values expand once and host bindings stay outside the package", %{
     installed: installed
   } do

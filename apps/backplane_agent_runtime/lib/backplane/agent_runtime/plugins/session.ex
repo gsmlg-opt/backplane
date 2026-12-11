@@ -158,9 +158,12 @@ defmodule Backplane.AgentRuntime.Plugins.Session do
           ] ++ acc.adapter_options
 
         start_job(acc, {:start, name}, acc.activation_deadline, fn ->
+          bindings = Map.get(acc.bindings, name, %{})
+
           result =
-            with {:ok, expanded} <- expand_config(config, acc.env) do
-              acc.adapter.start(bind(expanded, Map.get(acc.bindings, name, %{})), opts)
+            with :ok <- authorize_binding(config, acc.package.manifest, name, bindings),
+                 {:ok, expanded} <- expand_config(config, acc.env) do
+              acc.adapter.start(bind(expanded, bindings), opts)
             else
               {:error, reason} -> {:not_allocated, reason}
             end
@@ -934,6 +937,42 @@ defmodule Backplane.AgentRuntime.Plugins.Session do
       end
     end)
   end
+
+  defp authorize_binding(
+         %{"type" => transport},
+         %{"extensions" => %{"org.gsmlg.backplane" => %{"mcpOAuth" => requirements}}},
+         name,
+         bindings
+       )
+       when transport in ["streamable-http", "sse"] do
+    cond do
+      not is_map(requirements) ->
+        {:error, Error.new(:validation, "invalid per-server OAuth requirements")}
+
+      not Map.has_key?(requirements, name) or bearer_binding?(bindings) ->
+        :ok
+
+      true ->
+        {:error, Error.new(:forbidden, "configure an OAuth bearer binding for this MCP server")}
+    end
+  end
+
+  defp authorize_binding(_config, _manifest, _name, _bindings), do: :ok
+
+  defp bearer_binding?(%{"headers" => headers}) when is_map(headers) do
+    authorization =
+      for {key, value} <- headers,
+          is_binary(key),
+          String.downcase(key) == "authorization",
+          do: value
+
+    case authorization do
+      [value] when is_binary(value) -> Regex.match?(~r/\ABearer +[a-zA-Z0-9+._~\/-]+=*\z/i, value)
+      _ -> false
+    end
+  end
+
+  defp bearer_binding?(_), do: false
 
   defp bind(config, bindings) do
     Enum.reduce(["env", "headers"], config, fn field, acc ->

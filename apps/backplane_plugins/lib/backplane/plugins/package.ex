@@ -2,6 +2,7 @@ defmodule Backplane.Plugins.Package do
   @moduledoc "Preserve native plugin files while adding portable discovery metadata."
 
   alias Backplane.PluginProtocol.{Manifest, Path}
+  alias Backplane.Plugins.NativeMCP
 
   @native_manifests [
     ".codex-plugin/plugin.json",
@@ -39,11 +40,12 @@ defmodule Backplane.Plugins.Package do
   defp normalize_native(files, modes, path) do
     with {:ok, manifest} when is_map(manifest) <- Formata.JSON.decode(files[path]),
          {:ok, files, modes} <- native_skills(files, modes, path, manifest["skills"]),
-         {:ok, files} <- native_mcp(files, manifest) do
+         {:ok, files, extensions} <- native_mcp(files, manifest) do
       portable =
         manifest
         |> Map.take(@portable_fields)
         |> Map.put("$schema", Manifest.schema())
+        |> Map.merge(extensions)
 
       files = Map.put(files, "plugin.json", Formata.JSON.encode!(portable))
       with :ok <- Path.validate_files(files), do: {:ok, files, modes}
@@ -139,7 +141,7 @@ defmodule Backplane.Plugins.Package do
   defp native_mcp(files, _manifest) when is_map_key(files, "mcp.json") do
     case Formata.JSON.decode(files["mcp.json"]) do
       {:ok, %{"$schema" => @mcp_schema}} ->
-        {:ok, files}
+        {:ok, files, %{}}
 
       {:ok, %{"$schema" => _}} ->
         {:error, :unsupported_native_mcp_config}
@@ -158,7 +160,7 @@ defmodule Backplane.Plugins.Package do
 
     with {:ok, config} <- mcp_config(files, reference, Map.has_key?(manifest, "mcpServers")),
          {:ok, servers} <- mcp_servers(config) do
-      {:ok, Map.put(files, "mcp.json", portable_mcp(servers))}
+      portable_mcp(files, servers)
     end
   end
 
@@ -166,20 +168,14 @@ defmodule Backplane.Plugins.Package do
     if Map.has_key?(files, @native_mcp_backup) do
       {:error, :native_mcp_backup_collision}
     else
-      preserved =
-        files
-        |> Map.put(@native_mcp_backup, files["mcp.json"])
-        |> Map.put("mcp.json", portable_mcp(servers))
-
-      with :ok <- Path.validate_files(preserved), do: {:ok, preserved}
+      portable_mcp(Map.put(files, @native_mcp_backup, files["mcp.json"]), servers)
     end
   end
 
-  defp portable_mcp(servers) do
-    Formata.JSON.encode!(%{
-      "$schema" => @mcp_schema,
-      "mcpServers" => Map.new(servers, fn {name, server} -> {name, transport(server)} end)
-    })
+  defp portable_mcp(files, servers) do
+    {servers, extensions} = NativeMCP.project(servers)
+    config = Formata.JSON.encode!(%{"$schema" => @mcp_schema, "mcpServers" => servers})
+    {:ok, Map.put(files, "mcp.json", config), extensions}
   end
 
   defp mcp_config(_files, config, _required) when is_map(config), do: {:ok, config}
@@ -219,30 +215,4 @@ defmodule Backplane.Plugins.Package do
   end
 
   defp mcp_servers(_), do: {:error, :invalid_native_mcp_config}
-
-  defp transport(%{"type" => "http"} = server),
-    do: server |> Map.put("type", "streamable-http") |> portable_remote()
-
-  defp transport(%{"type" => type} = server) when type in ["streamable-http", "sse"],
-    do: portable_remote(server)
-
-  defp transport(%{"type" => _} = server), do: server
-  defp transport(%{"command" => _} = server), do: Map.put(server, "type", "stdio")
-
-  defp transport(%{"url" => _} = server),
-    do: server |> Map.put("type", "streamable-http") |> portable_remote()
-
-  defp transport(server), do: server
-
-  defp portable_remote(server) do
-    # Native files retain OAuth discovery metadata. Portable hosts bind authentication
-    # for each server at runtime.
-    server
-    |> drop_native_auth("oauth_resource", &is_binary/1)
-    |> drop_native_auth("oauth", &is_map/1)
-  end
-
-  defp drop_native_auth(server, key, valid?) do
-    if valid?.(Map.get(server, key)), do: Map.delete(server, key), else: server
-  end
 end

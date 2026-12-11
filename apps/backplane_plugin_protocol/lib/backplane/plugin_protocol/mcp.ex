@@ -1,6 +1,8 @@
 defmodule Backplane.PluginProtocol.MCP do
   @moduledoc "Validation of portable MCP declarations. Values remain unexpanded until runtime."
   alias Backplane.PluginProtocol.{Manifest, Path}
+  @stdio_fields ~w(type command args env cwd)
+  @remote_fields ~w(type url headers)
   @schema "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
 
   def discover(nil, _opts), do: {%{}, []}
@@ -21,7 +23,7 @@ defmodule Backplane.PluginProtocol.MCP do
                      :error,
                      :invalid_mcp_server,
                      path,
-                     "invalid MCP server declaration"
+                     invalid_message(server)
                    )
                  ]}
 
@@ -56,17 +58,32 @@ defmodule Backplane.PluginProtocol.MCP do
   end
 
   def valid?(%{"type" => "stdio", "command" => command} = config) do
-    closed?(config, ~w(type command args env cwd)) and command?(command) and
+    closed?(config, @stdio_fields) and command?(command) and
       optional?(config, "args", &strings?/1) and optional?(config, "env", &environment?/1) and
       optional?(config, "cwd", &cwd?/1)
   end
 
   def valid?(%{"type" => type, "url" => url} = config) when type in ["streamable-http", "sse"] do
-    closed?(config, ~w(type url headers)) and url?(url) and
+    closed?(config, @remote_fields) and url?(url) and
       optional?(config, "headers", &headers?/1)
   end
 
   def valid?(_), do: false
+
+  defp invalid_message(%{"type" => type} = server) when type in ~w(stdio streamable-http sse) do
+    fields = if type == "stdio", do: @stdio_fields, else: @remote_fields
+
+    case Enum.sort(Map.keys(server) -- fields) do
+      [] ->
+        "invalid #{type} MCP declaration; check required fields and their values"
+
+      extra ->
+        "unsupported #{type} MCP fields: #{Enum.join(extra, ", ")}; check the original declaration and configure supported fields for this transport"
+    end
+  end
+
+  defp invalid_message(_),
+    do: "MCP server must declare a supported transport and its required fields"
 
   defp command?(command) when is_binary(command) and command != "" do
     not String.contains?(command, ["${", "\0", "\r", "\n", "\t", " ", "\\"]) and
