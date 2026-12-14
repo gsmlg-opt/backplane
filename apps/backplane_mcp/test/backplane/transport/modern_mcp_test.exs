@@ -255,6 +255,46 @@ defmodule Backplane.Transport.ModernMcpTest do
     assert get_in(response(conn), ["error", "code"]) == -32_603
   end
 
+  test "compatibility aliases and canonical names both require matching routing and parameter headers" do
+    key = "mcp.tool_name_compatibility.enabled"
+    previous = :ets.lookup(:backplane_settings, key)
+    :ets.insert(:backplane_settings, {key, true})
+
+    on_exit(fn ->
+      :ets.delete(:backplane_settings, key)
+      :ets.insert(:backplane_settings, previous)
+    end)
+
+    discovery = modern_conn("server/discover", %{}) |> call_mcp() |> response()
+    assert discovery["result"]["instructions"] =~ "prefix__name"
+    tool = ToolRegistry.lookup("public::echo")
+    schema = put_in(tool.input_schema, ["properties", "value", "x-mcp-header"], "Value")
+    ToolRegistry.register_managed("public", [%{tool | input_schema: schema}])
+
+    for {name, other_name} <- [{"public__echo", "public::echo"}, {"public::echo", "public__echo"}] do
+      params = %{"name" => name, "arguments" => %{"value" => "hello"}}
+      missing = modern_conn("tools/call", params) |> call_mcp() |> response()
+      assert missing["error"]["code"] == -32_020
+
+      mismatch =
+        modern_conn("tools/call", params)
+        |> put_req_header("mcp-param-value", "hello")
+        |> put_req_header("mcp-name", other_name)
+        |> call_mcp()
+        |> response()
+
+      assert mismatch["error"]["code"] == -32_020
+
+      result =
+        modern_conn("tools/call", params)
+        |> put_req_header("mcp-param-value", "hello")
+        |> call_mcp()
+        |> response()
+
+      assert result["result"]["structuredContent"] == %{"echo" => "hello"}
+    end
+  end
+
   test "enforces scoped modern tool listing and calls" do
     {_client, token} =
       BackplaneMcp.Fixtures.insert_client(

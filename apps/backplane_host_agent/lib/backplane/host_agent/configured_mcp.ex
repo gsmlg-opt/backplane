@@ -16,14 +16,16 @@ defmodule Backplane.HostAgent.ConfiguredMCP do
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
-  def apply_desired(%{"native_mcp_prefixes" => prefixes, "mcp_servers" => servers})
+  def apply_desired(%{"native_mcp_prefixes" => prefixes, "mcp_servers" => servers} = desired)
       when is_list(prefixes) and is_list(servers) do
-    GenServer.call(__MODULE__, {:apply, prefixes, servers}, :infinity)
+    compatibility = desired["mcp_tool_name_compatibility"] == true
+    GenServer.call(__MODULE__, {:apply, prefixes, servers, compatibility}, :infinity)
   end
 
   def apply_desired(_desired), do: :ok
 
   def native_prefixes, do: snapshot().native
+  def tool_name_compatibility?, do: snapshot().tool_name_compatibility
 
   @doc "Reports registered local services and the current negotiation state of host MCP clients."
   def status_report(server \\ __MODULE__) do
@@ -146,13 +148,13 @@ defmodule Backplane.HostAgent.ConfiguredMCP do
   defp snapshot do
     GenServer.call(__MODULE__, :snapshot, :infinity)
   catch
-    :exit, {:noproc, _} -> %{native: nil, clients: %{}}
+    :exit, {:noproc, _} -> %{native: nil, clients: %{}, tool_name_compatibility: false}
   end
 
   @impl true
   def init(nil) do
     Process.flag(:trap_exit, true)
-    {:ok, %{native: nil, clients: %{}}}
+    {:ok, %{native: nil, clients: %{}, tool_name_compatibility: false}}
   end
 
   @impl true
@@ -163,10 +165,10 @@ defmodule Backplane.HostAgent.ConfiguredMCP do
         {prefix, name}
       end)
 
-    {:reply, %{native: state.native, clients: clients}, state}
+    {:reply, %{state | clients: clients}, state}
   end
 
-  def handle_call({:apply, prefixes, servers}, _from, state) do
+  def handle_call({:apply, prefixes, servers, compatibility}, _from, state) do
     desired = Map.new(Enum.flat_map(servers, &server_options/1))
 
     {kept, retired} =
@@ -182,7 +184,7 @@ defmodule Backplane.HostAgent.ConfiguredMCP do
         Map.put_new_lazy(clients, prefix, fn -> {opts, start_client(opts)} end)
       end)
 
-    {:reply, :ok, %{native: prefixes, clients: clients}}
+    {:reply, :ok, %{native: prefixes, clients: clients, tool_name_compatibility: compatibility}}
   end
 
   @impl true

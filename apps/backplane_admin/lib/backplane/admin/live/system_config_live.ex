@@ -11,6 +11,7 @@ defmodule Backplane.Admin.SystemConfigLive do
   alias Backplane.Settings
 
   @setting "monitor.api_usage.enabled"
+  @mcp_compatibility "mcp.tool_name_compatibility.enabled"
   @account_settings ~w(auth.registration.open auth.mail.from auth.mail.postmark_credential)
 
   @impl true
@@ -25,6 +26,7 @@ defmodule Backplane.Admin.SystemConfigLive do
      )
      |> assign_accounts()
      |> assign_public_reads()
+     |> assign_setting(@mcp_compatibility)
      |> assign_secrethub()}
   end
 
@@ -155,6 +157,23 @@ defmodule Backplane.Admin.SystemConfigLive do
      |> put_flash(:error, dgettext("errors", "Invalid public read setting."))}
   end
 
+  def handle_event("set-mcp-compatibility", %{"mcp" => %{"enabled" => value}}, socket)
+      when value in [true, false, "true", "false"] do
+    update_setting(
+      socket,
+      @mcp_compatibility,
+      value in [true, "true"],
+      dgettext("admin", "MCP tool name compatibility mode updated.")
+    )
+  end
+
+  def handle_event("set-mcp-compatibility", _params, socket) do
+    {:noreply,
+     socket
+     |> clear_flash()
+     |> put_flash(:error, dgettext("errors", "Invalid MCP compatibility setting."))}
+  end
+
   def handle_event("set-secrethub", %{"secrethub" => %{"enabled" => value}}, socket)
       when value in [true, false, "true", "false"] do
     update_setting(socket, Sync.enabled_key(), value in [true, "true"], "SecretHub sync updated.")
@@ -211,9 +230,15 @@ defmodule Backplane.Admin.SystemConfigLive do
       do: {:noreply, assign_public_reads(socket)}
 
   def handle_info({:setting_changed, key, _value}, socket) do
-    if key in [Sync.enabled_key(), Sync.socket_key()],
-      do: {:noreply, assign_secrethub(socket)},
-      else: {:noreply, socket}
+    {:noreply, assign_setting(socket, key)}
+  end
+
+  defp assign_setting(socket, @mcp_compatibility) do
+    assign(socket, mcp_compatibility_enabled: Settings.get(@mcp_compatibility) == true)
+  end
+
+  defp assign_setting(socket, key) do
+    if key in [Sync.enabled_key(), Sync.socket_key()], do: assign_secrethub(socket), else: socket
   end
 
   defp update_setting(socket, key, value, message) do
@@ -221,7 +246,7 @@ defmodule Backplane.Admin.SystemConfigLive do
 
     case Settings.set(key, value) do
       :ok ->
-        socket = assign_secrethub(socket)
+        socket = assign_setting(socket, key)
 
         case Audit.record("system_setting.update", "system_setting", key) do
           {:ok, _event} ->
@@ -239,8 +264,11 @@ defmodule Backplane.Admin.SystemConfigLive do
       {:error, _reason} ->
         {:noreply,
          socket
-         |> assign_secrethub()
-         |> put_flash(:error, "Could not update the SecretHub setting. Please try again.")}
+         |> assign_setting(key)
+         |> put_flash(
+           :error,
+           dgettext("errors", "Could not update this setting. Please try again.")
+         )}
     end
   end
 
@@ -374,6 +402,32 @@ defmodule Backplane.Admin.SystemConfigLive do
               helper={dgettext("admin", "Allow anonymous reads of the published marketplace, including its Git repository.")}
             />
           </.form>
+        </div>
+      </.dm_card>
+
+      <.dm_card id="mcp-tool-names-config" variant="bordered">
+        <:title>{dgettext("admin", "MCP tool names")}</:title>
+        <div class="space-y-4">
+          <.form
+            id="mcp-compatibility-form"
+            for={%{}}
+            phx-change="set-mcp-compatibility"
+            phx-submit="set-mcp-compatibility"
+          >
+            <.dm_switch
+              id="mcp-compatibility-enabled"
+              name="mcp[enabled]"
+              label={dgettext("admin", "Compatibility mode")}
+              checked={@mcp_compatibility_enabled}
+              helper={dgettext("admin", "Use double underscores for clients that reject colons. Changes are saved immediately.")}
+            />
+          </.form>
+          <p class="text-sm text-on-surface-variant">
+            <code>memory::search</code> → <code>memory__search</code>
+          </p>
+          <p class="text-on-surface-variant">
+            {dgettext("admin", "The gateway and named endpoints update immediately. Host Agents update on their next configuration sync. Refresh the tool list or reconnect your MCP client to see the new names.")}
+          </p>
         </div>
       </.dm_card>
 

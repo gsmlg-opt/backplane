@@ -20,6 +20,7 @@ defmodule Backplane.Skills.DesiredState do
        skills: skills,
        skill_directories: HostSkillSelection.settings(host)["directories"],
        report_skill_inventory: true,
+       mcp_tool_name_compatibility: Backplane.Registry.ToolRegistry.tool_name_compatibility?(),
        mcp_servers: Enum.map(selected_servers, &desired_mcp_server/1),
        native_mcp_prefixes: native_prefixes
      }}

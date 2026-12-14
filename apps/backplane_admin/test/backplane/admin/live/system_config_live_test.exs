@@ -172,6 +172,48 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
     refute has_element?(view, "#public-read-marketplace[checked]")
   end
 
+  test "MCP compatibility mode defaults off and follows saved changes", %{conn: conn} do
+    key = "mcp.tool_name_compatibility.enabled"
+    previous = :ets.lookup(:backplane_settings, key)
+    :ets.delete(:backplane_settings, key)
+
+    on_exit(fn ->
+      :ets.delete(:backplane_settings, key)
+      :ets.insert(:backplane_settings, previous)
+    end)
+
+    {:ok, view, html} = live(conn, "/system/config")
+    assert Settings.get(key) == false
+    assert has_element?(view, "#mcp-compatibility-enabled[role=switch][aria-checked=false]")
+    assert html =~ "memory::search"
+    assert html =~ "memory__search"
+
+    assert render_change(view, "set-mcp-compatibility", %{"mcp" => %{"enabled" => "on"}}) =~
+             "Invalid MCP compatibility setting."
+
+    assert Settings.get(key) == false
+    assert Audit.list(%{target_type: "system_setting", target_id: key}) == []
+
+    :ok =
+      Backplane.PubSubBroadcaster.subscribe(Backplane.PubSubBroadcaster.mcp_notifications_topic())
+
+    view |> form("#mcp-compatibility-form", mcp: %{enabled: "true"}) |> render_change()
+    assert_receive {:mcp_notification, %{method: "notifications/tools/list_changed"}}
+    assert Repo.get!(Setting, key).value == %{"v" => true}
+    assert has_element?(view, "#mcp-compatibility-enabled[checked]")
+
+    {:ok, reopened, _} = live(conn, "/system/config")
+    assert has_element?(reopened, "#mcp-compatibility-enabled[checked]")
+
+    view |> form("#mcp-compatibility-form", mcp: %{enabled: "false"}) |> render_change()
+    assert Repo.get!(Setting, key).value == %{"v" => false}
+    refute has_element?(reopened, "#mcp-compatibility-enabled[checked]")
+
+    events = Audit.list(%{target_type: "system_setting", target_id: key})
+    assert length(events) == 2
+    assert Enum.all?(events, &(&1.action == "system_setting.update"))
+  end
+
   test "loads a previously disabled setting", %{conn: conn} do
     :ok = Settings.set(@setting, false)
     {:ok, view, _html} = live_isolated(conn, SystemConfigLive)

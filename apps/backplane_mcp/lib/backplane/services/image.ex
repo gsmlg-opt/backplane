@@ -61,6 +61,10 @@ defmodule Backplane.Services.Image do
   def media_request?(%{"method" => "tools/call", "params" => %{"name" => "image::" <> _}}),
     do: true
 
+  # The cache and access recorder inspect the wire request before name resolution.
+  def media_request?(%{"method" => "tools/call", "params" => %{"name" => "image__" <> _}}),
+    do: true
+
   def media_request?(%{
         "method" => "resources/read",
         "params" => %{"uri" => "backplane-image:" <> _}

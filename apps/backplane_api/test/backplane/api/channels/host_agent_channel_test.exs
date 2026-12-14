@@ -303,6 +303,23 @@ defmodule Backplane.Api.HostAgentChannelTest do
     })
   end
 
+  test "get_desired reflects changes to MCP tool name compatibility", %{
+    host: host,
+    socket: socket
+  } do
+    key = "mcp.tool_name_compatibility.enabled"
+    previous = Backplane.Settings.get(key)
+    on_exit(fn -> :ets.insert(:backplane_settings, {key, previous}) end)
+
+    assert {:ok, _, socket} = subscribe_and_join(socket, "host_agent:#{host.id}", %{})
+
+    for enabled <- [true, false] do
+      :ets.insert(:backplane_settings, {key, enabled})
+      ref = push(socket, "get_desired", %{"skill_directories" => true})
+      assert_reply(ref, :ok, %{"mcp_tool_name_compatibility" => ^enabled})
+    end
+  end
+
   test "negotiates the default, single, multiple, and empty skill deployment roots", %{
     host: host,
     socket: socket

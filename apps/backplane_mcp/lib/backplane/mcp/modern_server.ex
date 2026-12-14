@@ -7,13 +7,14 @@ defmodule Backplane.MCP.ModernServer do
     name: "backplane",
     version: Backplane.MCP.Info.version(),
     capabilities: [:tools, :resources, :prompts, :completion],
-    protocol_versions: ["2026-07-28"],
-    instructions: "Backplane is an MCP hub. Tools use prefix::name namespaces."
+    protocol_versions: ["2026-07-28"]
 
   alias Backplane.MCP.Dispatch
   alias Backplane.McpProtocol.MCP.Error
   alias Backplane.McpProtocol.Server.Component.Schema
   alias Backplane.McpProtocol.Server.Frame
+  alias Backplane.McpProtocol.ToolNames
+  alias Backplane.Registry.ToolRegistry
 
   @protocol_version "2026-07-28"
   @open_auth %{kind: :open, client_id: nil, scopes: ["*"]}
@@ -29,11 +30,24 @@ defmodule Backplane.MCP.ModernServer do
   @auth_kinds [:oauth, :client_token, :legacy, :open]
 
   @impl true
-  def init_request(context, frame) do
-    with {:ok, dispatch_context} <- dispatch_context(context.assigns, context.auth),
-         tools when is_list(tools) <- Dispatch.visible_tools(dispatch_context) do
-      frame = Frame.assign(frame, :dispatch_context, dispatch_context)
+  def server_instructions do
+    ToolNames.display(
+      "Backplane is an MCP hub. Tools use prefix::name namespaces.",
+      ToolRegistry.tool_name_compatibility?()
+    )
+  end
 
+  @impl true
+  def init_request(context, frame) do
+    params = context.request["params"] || %{}
+
+    with {:ok, dispatch_context} <- dispatch_context(context.assigns, context.auth),
+         tools when is_list(tools) <- Dispatch.visible_tools(dispatch_context),
+         {:ok, canonical} <- Dispatch.canonical_params(context.method, params, fn -> tools end) do
+      frame = Frame.assign(frame, dispatch_context: dispatch_context, canonical_params: canonical)
+
+      # The executor validates parameter headers against the name on the wire.
+      tools = if canonical == params, do: tools, else: ToolNames.advertise(tools, true)
       frame = Enum.reduce(tools, frame, &register_tool/2)
 
       {:ok, frame}
@@ -47,8 +61,8 @@ defmodule Backplane.MCP.ModernServer do
   end
 
   @impl true
-  def handle_request(%{"method" => method} = request, frame) do
-    case Dispatch.execute(method, request["params"] || %{}, frame.assigns.dispatch_context) do
+  def handle_request(%{"method" => method}, frame) do
+    case Dispatch.execute(method, frame.assigns.canonical_params, frame.assigns.dispatch_context) do
       {:ok, result} -> {:reply, result, frame}
       {:error, kind, message} -> {:error, modern_error(kind, message), frame}
     end

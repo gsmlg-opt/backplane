@@ -19,6 +19,7 @@ defmodule Backplane.Transport.McpHandler do
 
   alias Backplane.Clients
   alias Backplane.MCP.{Dispatch, Info, JsonRpc, ObservabilityContext}
+  alias Backplane.McpProtocol.ToolNames
   alias Backplane.Registry.{InputValidator, ToolRegistry}
   alias Backplane.Telemetry
   alias Backplane.Transport.{Extensions, Session, SSE, TaskManager}
@@ -63,8 +64,11 @@ defmodule Backplane.Transport.McpHandler do
   end
 
   defp server_instructions do
-    "Backplane is an MCP hub. Tools are namespaced as prefix::tool_name. " <>
-      "Use tools/list to discover available tools."
+    ToolNames.display(
+      "Backplane is an MCP hub. Tools are namespaced as prefix::tool_name. " <>
+        "Use tools/list to discover available tools.",
+      ToolRegistry.tool_name_compatibility?()
+    )
   end
 
   @spec handle(Plug.Conn.t()) :: Plug.Conn.t()
@@ -84,7 +88,14 @@ defmodule Backplane.Transport.McpHandler do
     cond do
       request?(params) ->
         Telemetry.emit_mcp_request(method)
-        dispatch(conn, method, params["id"], params["params"])
+
+        case canonical_params(conn, params) do
+          {:ok, canonical} ->
+            dispatch(conn, method, params["id"], canonical)
+
+          {:error, _, _} = error ->
+            application_error_response(conn, params["id"], params["params"], error)
+        end
 
       notification?(params) ->
         # Notification (no id) — acknowledge but don't respond with result
@@ -100,6 +111,12 @@ defmodule Backplane.Transport.McpHandler do
 
   defp handle_message(conn, _params), do: json_rpc_error(conn, nil, -32_600, "Invalid Request")
 
+  defp canonical_params(conn, request) do
+    Dispatch.canonical_params(request["method"], request["params"], fn ->
+      Dispatch.visible_tools(application_context(conn))
+    end)
+  end
+
   defp handle_batch(conn, []) do
     json_rpc_error(conn, nil, -32_600, "Invalid Request: empty batch")
   end
@@ -114,8 +131,16 @@ defmodule Backplane.Transport.McpHandler do
       Enum.reduce(requests, {[], 0}, fn request, {items, notif_count} ->
         cond do
           request?(request) ->
-            {[{:request, request["method"], request["id"], request["params"]} | items],
-             notif_count}
+            item =
+              case canonical_params(conn, request) do
+                {:ok, params} ->
+                  {:request, request["method"], request["id"], params}
+
+                {:error, _, _} = error ->
+                  {:invalid, application_json_rpc_response(error, request["id"])}
+              end
+
+            {[item | items], notif_count}
 
           notification?(request) ->
             {items, notif_count + 1}
@@ -626,7 +651,7 @@ defmodule Backplane.Transport.McpHandler do
     %{
       id: task.id,
       status: to_string(task.status),
-      toolName: task.tool_name
+      toolName: ToolNames.display(task.tool_name, ToolRegistry.tool_name_compatibility?())
     }
     |> maybe_put(:createdAt, task[:created_at])
     |> maybe_put(:updatedAt, task[:updated_at])

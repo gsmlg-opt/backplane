@@ -150,6 +150,32 @@ defmodule Backplane.Api.EndpointsMcpTest do
     assert "day::echo" in names(root, "tools")
   end
 
+  test "compatibility mode preserves endpoint restrictions in both MCP versions", %{token: token} do
+    key = "mcp.tool_name_compatibility.enabled"
+    previous = :ets.lookup(:backplane_settings, key)
+    :ets.insert(:backplane_settings, {key, true})
+
+    on_exit(fn ->
+      :ets.delete(:backplane_settings, key)
+      :ets.insert(:backplane_settings, previous)
+    end)
+
+    path = "/endpoints/chatgpt/mcp"
+
+    for request <- [&rpc/5, &modern/5] do
+      tools = request.(build_conn(), path, token, "tools/list", %{}) |> names("tools")
+      assert "day__echo" in tools
+      assert Enum.all?(tools, &String.starts_with?(&1, "day__"))
+
+      allowed = request.(build_conn(), path, token, "tools/call", %{"name" => "day__echo"})
+      assert %{"result" => %{"content" => [%{"text" => text}]}} = tool_reply(allowed)
+      assert Formata.JSON.decode!(text) == %{"ok" => true}
+
+      denied = request.(build_conn(), path, token, "tools/call", %{"name" => "web__echo"})
+      assert json_response(denied, 200)["error"]["code"] in [-32_001, -32_000]
+    end
+  end
+
   test "diagnostic evidence requires an exact grant on the main resource in both MCP versions", %{
     conn: conn,
     token: wildcard

@@ -1,6 +1,7 @@
 defmodule Backplane.HostAgent.MemoryRouterTest do
   use ExUnit.Case, async: false
 
+  alias Backplane.HostAgent.ConfiguredMCP
   alias Backplane.HostAgent.Memory.{Local, Migrator, Store}
   alias Backplane.HostAgent.Memory.Spool.Turso, as: Spool
   alias Backplane.HostAgent.MemoryProxy
@@ -195,6 +196,41 @@ defmodule Backplane.HostAgent.MemoryRouterTest do
       assert Map.has_key?(tools, "host_agent::install_plugin")
       assert Map.has_key?(tools, "hub::remote")
     end
+  end
+
+  test "desired compatibility mode aliases local and hub tools only at the MCP boundary" do
+    Application.put_env(:backplane_host_agent, :hub_proxy_module, StubHubProxy)
+    desired = %{"native_mcp_prefixes" => ~w(cdp day math host_agent), "mcp_servers" => []}
+    on_exit(fn -> ConfiguredMCP.apply_desired(desired) end)
+
+    assert :ok =
+             ConfiguredMCP.apply_desired(Map.put(desired, "mcp_tool_name_compatibility", true))
+
+    tools = mcp_tools("/memory/a1/mcp")
+    assert tools["memory__search"]["inputSchema"]["x-hub"]
+    assert tools["host_agent__install_plugin"]
+    assert tools["hub__remote"]
+    refute tools["memory::search"]
+    assert_received :list_tools
+
+    init = jsonrpc("/mcp", %{"id" => 1, "method" => "initialize"})
+    assert init["result"]["instructions"] =~ "memory__search"
+
+    tools_call("/memory/a1/mcp", "memory__remember", %{"content" => "keep::this"})
+
+    assert_received {:call_tool, "memory::remember",
+                     %{"content" => "keep::this", "agent" => "a1"}}
+
+    tools_call("/mcp", "hub__remote", %{})
+    assert_received {:call_tool, "hub::remote", %{}}
+
+    Application.put_env(:backplane_host_agent, :local_services, [ContextProbeService])
+    tools_call("/a1/mcp", "probe__context", %{})
+    assert_received {:probe_context, %{agent_id: "a1"}}
+    refute_received :list_tools
+
+    assert :ok = ConfiguredMCP.apply_desired(desired)
+    assert mcp_tools("/mcp")["memory::search"]
   end
 
   describe "POST /memory/:agent_id/mcp tools/call" do

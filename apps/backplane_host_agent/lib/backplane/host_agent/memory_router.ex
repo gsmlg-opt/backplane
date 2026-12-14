@@ -30,6 +30,7 @@ defmodule Backplane.HostAgent.MemoryRouter do
   alias Backplane.HostAgent.Memory.UUID7
   alias Backplane.HostAgent.Services
   alias Backplane.HostAgent.Trace
+  alias Backplane.McpProtocol.ToolNames
   alias Backplane.MemoryToolContract
 
   @mcp_protocol_version "2025-11-25"
@@ -536,18 +537,38 @@ defmodule Backplane.HostAgent.MemoryRouter do
     ctx = trace_context(conn)
 
     Trace.with_ctx(ctx, fn ->
-      span_mcp_request(conn, agent_id, body, fn ->
-        handle_jsonrpc(conn, agent_id, body)
-      end)
+      case canonical_request(body) do
+        {:ok, request} ->
+          span_mcp_request(conn, agent_id, request, fn ->
+            handle_jsonrpc(conn, agent_id, request)
+          end)
+
+        :error ->
+          send_json(conn, 200, jsonrpc_error(body["id"], -32_602, "Unknown or ambiguous tool"))
+      end
     end)
   end
+
+  defp canonical_request(
+         %{"jsonrpc" => "2.0", "id" => _, "method" => "tools/call", "params" => %{"name" => name}} =
+           body
+       )
+       when is_binary(name) do
+    with {:ok, canonical} <-
+           ToolNames.canonical(name, ConfiguredMCP.tool_name_compatibility?(), &list_tools/0) do
+      {:ok, put_in(body, ["params", "name"], canonical)}
+    end
+  end
+
+  defp canonical_request(body), do: {:ok, body}
 
   defp handle_jsonrpc(conn, agent_id, %{"jsonrpc" => "2.0", "id" => id, "method" => method} = req) do
     params = Map.get(req, "params", %{})
 
     case method do
       "tools/list" ->
-        send_json(conn, 200, jsonrpc_result(id, %{"tools" => list_tools()}))
+        tools = ToolNames.advertise(list_tools(), ConfiguredMCP.tool_name_compatibility?())
+        send_json(conn, 200, jsonrpc_result(id, %{"tools" => tools}))
 
       "tools/call" ->
         tool_call(conn, id, agent_id, params)
@@ -566,7 +587,11 @@ defmodule Backplane.HostAgent.MemoryRouter do
               "version" => Backplane.HostAgent.version()
             },
             "capabilities" => %{"tools" => %{}},
-            "instructions" => Backplane.MemoryToolContract.instructions()
+            "instructions" =>
+              ToolNames.display(
+                MemoryToolContract.instructions(),
+                ConfiguredMCP.tool_name_compatibility?()
+              )
           })
         )
 

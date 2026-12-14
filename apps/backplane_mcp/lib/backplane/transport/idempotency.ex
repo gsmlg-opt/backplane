@@ -10,6 +10,7 @@ defmodule Backplane.Transport.Idempotency do
 
   import Plug.Conn
   alias Backplane.MCP.{Info, ModernServer}
+  alias Backplane.Registry.ToolRegistry
 
   @behaviour Plug
 
@@ -77,6 +78,7 @@ defmodule Backplane.Transport.Idempotency do
         auth,
         era,
         message["method"],
+        discovery_mode(message),
         request_name(message),
         :crypto.hash(:sha256, raw_body),
         header_digest
@@ -97,6 +99,14 @@ defmodule Backplane.Transport.Idempotency do
 
   defp plain_map(value) when is_map(value) and not is_struct(value), do: value
   defp plain_map(_value), do: %{}
+
+  # Refresh discovery after a switch without replaying an already executed tool call.
+  defp discovery_mode(%{"method" => method})
+       when method in ~w(initialize server/discover tools/list completion/complete tasks/get),
+       do: ToolRegistry.tool_name_compatibility?()
+
+  defp discovery_mode(_), do: nil
+
   defp request_name(%{"params" => %{"name" => name}}), do: name
   defp request_name(_message), do: nil
 

@@ -186,6 +186,106 @@ defmodule Backplane.Transport.McpHandlerTest do
     end
   end
 
+  describe "tool name compatibility" do
+    @compatibility_key "mcp.tool_name_compatibility.enabled"
+
+    setup do
+      previous = :ets.lookup(:backplane_settings, @compatibility_key)
+      :ets.insert(:backplane_settings, {@compatibility_key, true})
+
+      on_exit(fn ->
+        :ets.delete(:backplane_settings, @compatibility_key)
+        :ets.insert(:backplane_settings, previous)
+      end)
+    end
+
+    test "discovery and completions advertise aliases, with a distinct ETag" do
+      assert mcp_request("initialize")["result"]["instructions"] =~ "prefix__tool_name"
+      key = "compatibility-#{System.unique_integer([:positive])}"
+
+      discover = fn ->
+        conn(:post, "/", JSON.encode!(%{jsonrpc: "2.0", method: "tools/list", id: 1}))
+        |> put_req_header("content-type", "application/json")
+        |> put_req_header("idempotency-key", key)
+        |> McpPlug.call(McpPlug.init([]))
+      end
+
+      conn = discover.()
+      tools = Formata.JSON.decode!(conn.resp_body)["result"]["tools"]
+      assert Enum.map(tools, & &1["name"]) == ["fixture__search", "public__echo"]
+
+      completion =
+        mcp_request("completion/complete", %{
+          "ref" => %{"type" => "ref/tool", "name" => "fixture__search"},
+          "argument" => %{"name" => "tool_name", "value" => "fixture__"}
+        })
+
+      assert completion["result"]["completion"]["values"] == ["fixture__search"]
+
+      :ets.insert(:backplane_settings, {@compatibility_key, false})
+      original = discover.()
+      assert get_resp_header(original, "etag") != get_resp_header(conn, "etag")
+      assert original.resp_body =~ "fixture::search"
+    end
+
+    test "completions respect the same scopes as discovery" do
+      {_client, token} = Fixtures.insert_client(scopes: ["fixture::search"])
+
+      params = %{
+        "ref" => %{"type" => "ref/tool", "name" => "fixture__search"},
+        "argument" => %{"name" => "tool_name", "value" => ""}
+      }
+
+      response = mcp_request("completion/complete", params, auth_token: token)
+      assert response["result"]["completion"]["values"] == ["fixture__search"]
+    end
+
+    test "batch calls and tasks resolve aliases against canonical scopes without changing arguments" do
+      {_client, token} = Fixtures.insert_client(scopes: ["fixture::search"])
+      args = %{"query" => "public__echo and public::echo"}
+      params = %{"name" => "fixture__search", "arguments" => args}
+
+      batch = [
+        %{"jsonrpc" => "2.0", "method" => "tools/call", "id" => 1, "params" => params},
+        %{"jsonrpc" => "2.0", "method" => "tasks/create", "id" => 2, "params" => params}
+      ]
+
+      [call, task] = raw_mcp_request(batch, auth_token: token)
+      assert Formata.JSON.decode!(hd(call["result"]["content"])["text"]) == args
+      assert %{"result" => %{"id" => id}} = task
+      on_exit(fn -> :ets.delete(:backplane_mcp_tasks, id) end)
+
+      status = mcp_request("tasks/get", %{"id" => id}, auth_token: token)
+      assert status["result"]["toolName"] == "fixture__search"
+      assert [{^id, %{tool_name: "fixture::search"}}] = :ets.lookup(:backplane_mcp_tasks, id)
+    end
+
+    test "ambiguous aliases are neither advertised nor dispatched" do
+      for {prefix, name} <- [{"a__b", "c"}, {"a", "b__c"}] do
+        Backplane.Registry.ToolRegistry.register_managed(prefix, [
+          %{
+            name: "#{prefix}::#{name}",
+            description: "Ambiguous tool",
+            input_schema: %{"type" => "object"},
+            handler: &FixtureTool.call/1
+          }
+        ])
+      end
+
+      tools = mcp_request("tools/list")["result"]["tools"]
+      refute Enum.any?(tools, &(&1["name"] == "a__b__c"))
+
+      for method <- ["tools/call", "tasks/create"] do
+        assert mcp_request(method, %{"name" => "a__b__c"})["error"]["code"] == -32_602
+      end
+    end
+
+    test "image aliases retain the no-store response policy" do
+      conn = mcp_request_conn("tools/call", %{"name" => "image__get_result"})
+      assert get_resp_header(conn, "cache-control") == ["private, no-store"]
+    end
+  end
+
   describe "tools/list ETag" do
     test "includes ETag header in tools/list response" do
       conn = mcp_request_conn("tools/list")

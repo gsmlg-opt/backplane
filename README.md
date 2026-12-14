@@ -254,6 +254,10 @@ Examples:
 
 Upstream tools use their configured prefix. Managed services use fixed prefixes. Clients discover tools with `tools/list`.
 
+For clients such as Antigravity that reject colons, turn on **System → Config → MCP tool names → Compatibility mode**. This global switch defaults to off. The gateway and named endpoints immediately advertise names such as `memory__search`. Updated Host Agents follow on their next configuration sync. Refresh the client's tool list or reconnect after switching.
+
+Canonical calls such as `memory::search` still work. Keep `::` in permissions and internal configuration. If two visible tools would have the same alias, Backplane omits that alias from discovery and rejects calls to it. The switch only replaces `::`. Other client restrictions, including maximum name length, still apply.
+
 ## Managed Services
 
 Managed services are built into Backplane and can be viewed from the admin endpoint at `/mcp/managed`.

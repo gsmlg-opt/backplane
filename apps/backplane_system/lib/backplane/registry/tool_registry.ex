@@ -10,12 +10,17 @@ defmodule Backplane.Registry.ToolRegistry do
   alias Backplane.Registry.{Namespace, Tool}
 
   @table :backplane_tools
+  @compatibility_key "mcp.tool_name_compatibility.enabled"
 
   # Client API
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, [], name: __MODULE__)
   end
+
+  @doc "Whether public MCP clients should see double underscores in tool names."
+  @spec tool_name_compatibility?() :: boolean()
+  def tool_name_compatibility?, do: Backplane.Settings.get(@compatibility_key) == true
 
   @doc "Register tools from an upstream MCP server with a namespace prefix."
   @spec register_upstream(String.t(), pid(), [map()]) :: :ok
@@ -356,7 +361,16 @@ defmodule Backplane.Registry.ToolRegistry do
 
   @impl true
   def init(_opts) do
+    Backplane.Settings.subscribe()
     table = :ets.new(@table, [:named_table, :set, :public, read_concurrency: true])
     {:ok, %{table: table}}
   end
+
+  @impl true
+  def handle_info({:setting_changed, @compatibility_key, _value}, state) do
+    Backplane.PubSubBroadcaster.broadcast_mcp_notification("notifications/tools/list_changed")
+    {:noreply, state}
+  end
+
+  def handle_info({:setting_changed, _key, _value}, state), do: {:noreply, state}
 end

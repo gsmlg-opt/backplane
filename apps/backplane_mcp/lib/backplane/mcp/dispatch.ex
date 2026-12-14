@@ -14,7 +14,7 @@ defmodule Backplane.MCP.Dispatch do
   alias Backplane.DiagnosticsClient.Context, as: DiagnosticsContext
   alias Backplane.DiagnosticsClient.Integrations.Capture
   alias Backplane.MCP.{Info, ObservabilityContext, ToolAccessEvent}
-  alias Backplane.McpProtocol.Protocol
+  alias Backplane.McpProtocol.{Protocol, ToolNames}
   alias Backplane.Proxy.Upstream
   alias Backplane.Registry.{InputValidator, PromptRegistry, Tool, ToolRegistry}
   alias Backplane.Services.Diagnostics
@@ -84,6 +84,17 @@ defmodule Backplane.MCP.Dispatch do
 
   def visible_tools(_context), do: internal_error()
 
+  @doc "Resolve the wire name before scopes, task policy, argument checks and execution."
+  def canonical_params(method, %{"name" => name} = params, tools)
+      when method in ["tools/call", "tasks/create"] and is_binary(name) do
+    case ToolNames.canonical(name, ToolRegistry.tool_name_compatibility?(), tools) do
+      {:ok, canonical} -> {:ok, %{params | "name" => canonical}}
+      :error -> {:error, :invalid_params, "Unknown or ambiguous tool"}
+    end
+  end
+
+  def canonical_params(_method, params, _tools), do: {:ok, params}
+
   @doc "Executes a raw tool call without transport-level scope or argument validation."
   @spec call_tool(String.t(), map(), map(), ObservabilityContext.t() | nil, keyword()) ::
           {:ok, term()} | {:error, term()}
@@ -151,8 +162,12 @@ defmodule Backplane.MCP.Dispatch do
   defp tool_in_scope?("diagnostics::" <> _, %{auth: auth}), do: Diagnostics.allowed?(auth)
   defp tool_in_scope?(name, %{scopes: scopes}), do: Clients.scope_matches?(scopes, name)
 
+  defp advertised_tools(context) do
+    ToolNames.advertise(visible_tools(context), ToolRegistry.tool_name_compatibility?())
+  end
+
   defp do_execute("tools/list", _params, context) do
-    tools = context |> visible_tools() |> Enum.map(&tool_to_json(&1, context.protocol_version))
+    tools = Enum.map(advertised_tools(context), &tool_to_json(&1, context.protocol_version))
     {:ok, %{"tools" => tools}}
   end
 
@@ -189,7 +204,7 @@ defmodule Backplane.MCP.Dispatch do
 
   defp do_execute("completion/complete", %{"ref" => ref, "argument" => argument}, context)
        when is_map(ref) and is_map(argument) do
-    completions = compute_completions(ref, argument, context.auth)
+    completions = compute_completions(ref, argument, context)
 
     {:ok,
      %{
@@ -710,17 +725,16 @@ defmodule Backplane.MCP.Dispatch do
   defp managed_prompt_authorized?(_entry, _auth), do: false
 
   # The global tool list must not leak through a named endpoint.
-  defp compute_completions(ref, argument, auth) do
-    if endpoint_auth?(auth), do: [], else: root_completions(ref, argument, auth)
+  defp compute_completions(ref, argument, context) do
+    if endpoint_auth?(context.auth), do: [], else: root_completions(ref, argument, context)
   end
 
   defp root_completions(
          %{"type" => "ref/tool", "name" => _},
          %{"name" => "tool_name"} = argument,
-         auth
+         context
        ) do
-    ToolRegistry.list_all()
-    |> Enum.filter(&Backplane.Services.Image.visible_tool?(&1, auth))
+    advertised_tools(context)
     |> Enum.map(& &1.name)
     |> filter_by_prefix(argument["value"] || "")
   rescue
@@ -730,7 +744,7 @@ defmodule Backplane.MCP.Dispatch do
   defp root_completions(
          %{"type" => "ref/prompt", "name" => prompt_name},
          %{"name" => _} = argument,
-         _auth
+         _context
        ),
        do: complete_prompt_argument(prompt_name, argument["value"] || "")
 

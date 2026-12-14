@@ -171,6 +171,11 @@ defmodule Backplane.Settings do
       type: "string",
       desc: "Local filesystem root for skill archive blob storage"
     },
+    "mcp.tool_name_compatibility.enabled" => %{
+      value: false,
+      type: "boolean",
+      desc: "Use double underscores instead of double colons in client-facing MCP tool names"
+    },
     "host_agent.mcp.proxied.enabled_sources" => %{
       value: [],
       type: "json",
