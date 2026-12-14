@@ -861,9 +861,11 @@ defmodule Backplane.Admin.SkillLiveTest do
 
   describe "Upstream page" do
     test "/skills/upstream renders the upstream sources page", %{conn: conn} do
-      {:ok, _view, html} = live(conn, "/skills/upstream")
+      {:ok, view, html} = live(conn, "/skills/upstream")
 
       assert html =~ "Upstream Sources"
+      assert has_element?(view, ~s(#skill-upstream-actions a[href="/skills/upstream/new"]))
+      assert has_element?(view, ~s(#skill-upstream-actions button[phx-click="toggle-import"]))
     end
 
     test "keeps upstream identity and actions pinned while repository details scroll", %{
@@ -883,6 +885,11 @@ defmodule Backplane.Admin.SkillLiveTest do
         |> Floki.attribute("#skill-upstream-table-grid", "data-columns")
 
       columns = JSON.decode!(columns_json)
+
+      toolbar = "#skill-upstream-table-grid [data-grid-toolbar]"
+      assert has_element?(view, toolbar <> ~s( a[href="/skills/upstream/new"]))
+      assert has_element?(view, toolbar <> ~s( button[phx-click="sync-all"]))
+      assert has_element?(view, toolbar <> ~s( button[phx-click="toggle-import"]))
 
       assert for(%{"id" => id, "pin" => pin} <- columns, do: {id, pin}) ==
                [{"selection", "left"}, {"name", "left"}, {"actions", "right"}]
@@ -1037,9 +1044,12 @@ defmodule Backplane.Admin.SkillLiveTest do
       {:ok, view, _html} = live(conn, "/skills/upstream")
       assert has_element?(view, "#skill-upstream-actions #delete-selected-sources[disabled]")
       assert has_element?(view, "#skill-upstream-actions #set-selected-source-category[disabled]")
+      assert has_element?(view, ~s(#select-all-upstreams[aria-checked="false"]))
       render_click(element(view, "#select-all-upstreams"))
+      assert has_element?(view, ~s(#select-all-upstreams[aria-checked="true"]))
       assert has_element?(view, "#select-source-#{third.id}[checked]")
       render_click(element(view, "#select-source-#{third.id}"))
+      assert has_element?(view, ~s(#select-all-upstreams[aria-checked="mixed"]))
       assert has_element?(view, ~s(#skill-upstream-table-grid[data-selected-label="2 selected"]))
       render_click(element(view, "#set-selected-source-category"))
       assert has_element?(view, "#upstream-category-modal")

@@ -116,6 +116,8 @@ defmodule Backplane.Admin.UpstreamsLiveTest do
 
     {:ok, view, _html} = live(conn, "/mcp/upstreams")
 
+    assert has_element?(view, ~s(#upstream-mcp-grid [data-grid-toolbar] a[href="/mcp/upstreams/new"]))
+
     view
     |> element("[phx-click='toggle'][phx-value-id='#{upstream.id}']")
     |> render_click()

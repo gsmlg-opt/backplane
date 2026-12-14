@@ -431,7 +431,7 @@ defmodule Backplane.Admin.UpstreamsLive do
         <div class="flex items-center gap-3">
           <h1 class="text-2xl font-bold">{dgettext("admin", "Upstream MCP Servers")}</h1>
         </div>
-        <.dm_btn patch={~p"/mcp/upstreams/new"} variant="primary" size="sm">{dgettext("admin", "New Upstream")}</.dm_btn>
+        <.dm_btn :if={@upstreams == []} patch={~p"/mcp/upstreams/new"} variant="primary" size="sm">{dgettext("admin", "New Upstream")}</.dm_btn>
       </div>
 
       <div :if={@upstreams == []} class="text-on-surface-variant">
@@ -439,6 +439,14 @@ defmodule Backplane.Admin.UpstreamsLive do
       </div>
 
       <.enhance_data_grid id="upstream-mcp-grid" :if={@upstreams != []} class="overflow-x-auto">
+        <:toolbar>
+          <.dm_tooltip :let={attrs} content={dgettext("admin", "New Upstream")} position="bottom">
+            <.dm_btn {attrs} patch={~p"/mcp/upstreams/new"} variant="primary" shape="square" size="xs"
+              aria-label={dgettext("admin", "New Upstream")}>
+              <.dm_mdi name="plus" class="size-4" aria-hidden="true" />
+            </.dm_btn>
+          </.dm_tooltip>
+        </:toolbar>
         <table class="min-w-full text-sm">
           <thead class="bg-surface-container-high text-on-surface">
             <tr>
@@ -461,7 +469,7 @@ defmodule Backplane.Admin.UpstreamsLive do
                 <span class="text-xs text-on-surface-variant font-mono">{upstream.prefix}::</span>
               </td>
               <td class="px-3 py-1.5 align-middle">
-                <.dm_badge variant="info">{upstream.transport}</.dm_badge>
+                <.dm_badge variant="info" soft size="sm">{upstream.transport}</.dm_badge>
               </td>
               <td class="px-3 py-1.5 align-middle max-w-xs truncate">
                 <span :if={upstream.url} class="text-on-surface">{upstream.url}</span>
@@ -491,7 +499,7 @@ defmodule Backplane.Admin.UpstreamsLive do
                         "interestfor" => "upstream-status-#{upstream.id}"
                       })}
                     >
-                      <.dm_badge data-grid-value={rs.status} variant={runtime_badge_color(rs)}>{status_label(rs.status)}</.dm_badge>
+                      <.dm_badge soft size="sm" data-grid-value={rs.status} variant={runtime_badge_color(rs)}>{status_label(rs.status)}</.dm_badge>
                     </button>
                   </:trigger>
                   <dl class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">

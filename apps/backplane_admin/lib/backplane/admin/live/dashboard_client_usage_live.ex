@@ -268,8 +268,7 @@ defmodule Backplane.Admin.DashboardClientUsageLive do
       searchable: true,
       filter: %{control: "text", operators: ["contains", "eq"]},
       sort: %{},
-      renderer: renderer,
-      width: 200
+      renderer: renderer
     }
   end
 

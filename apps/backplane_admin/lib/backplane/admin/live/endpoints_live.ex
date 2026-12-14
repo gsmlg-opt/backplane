@@ -273,26 +273,33 @@ defmodule Backplane.Admin.EndpointsLive do
             )}
           </p>
         </div>
-        <.dm_btn id="add-endpoint" type="button" variant="primary" phx-click={JS.push("add") |> JS.push_focus()}>
+        <.dm_btn :if={@endpoints == []} id="add-endpoint" type="button" variant="primary" phx-click={JS.push("add") |> JS.push_focus()}>
           {dgettext("common", "Add")}
         </.dm_btn>
       </div>
 
-      <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "Configured endpoints")}</:title>
+      <section aria-label={dgettext("admin", "Configured endpoints")}>
         <p :if={@endpoints == []} id="endpoints-empty" class="text-sm text-on-surface-variant">
           {dgettext("admin", "No endpoints configured yet. Click Add to create one.")}
         </p>
         <div :if={@endpoints != []} class="overflow-x-auto">
           <.admin_data_grid style="min-width: 56rem" id="endpoints-table" data={@endpoints} hover zebra>
+            <:toolbar>
+              <.dm_tooltip :let={attrs} content={dgettext("common", "Add")} position="bottom">
+                <.dm_btn {attrs} id="add-endpoint" type="button" variant="primary" shape="square" size="xs"
+                  aria-label={dgettext("admin", "Add endpoint")} phx-click={JS.push("add") |> JS.push_focus()}>
+                  <.dm_mdi name="plus" class="size-4" aria-hidden="true" />
+                </.dm_btn>
+              </.dm_tooltip>
+            </:toolbar>
             <:col :let={endpoint} id="name" label={dgettext("common", "Name")} pin="left" width={128}>
               <div class="break-words font-medium">{endpoint.name}</div>
               <p :if={endpoint.description} class="text-xs text-on-surface-variant">{endpoint.description}</p>
             </:col>
             <:col :let={endpoint} label={dgettext("admin", "Features")}>
               <div class="flex flex-wrap gap-1">
-                <.dm_badge :if={endpoint.mcp_enabled} variant="info">MCP</.dm_badge>
-                <.dm_badge :if={endpoint.llm_enabled} variant="info">LLM</.dm_badge>
+                <.dm_badge :if={endpoint.mcp_enabled} variant="info" size="sm" soft>MCP</.dm_badge>
+                <.dm_badge :if={endpoint.llm_enabled} variant="info" size="sm" soft>LLM</.dm_badge>
                 <span :if={not endpoint.mcp_enabled and not endpoint.llm_enabled} class="text-xs text-on-surface-variant">
                   {dgettext("admin", "None")}
                 </span>
@@ -312,7 +319,7 @@ defmodule Backplane.Admin.EndpointsLive do
               {client_count(endpoint)}
             </:col>
             <:col :let={endpoint} label={dgettext("common", "Status")} filter_options={enum_options(:enabled)}>
-              <.dm_badge data-grid-value={to_string(endpoint.enabled)} variant={if endpoint.enabled, do: "success", else: "neutral"}>
+              <.dm_badge soft size="sm" data-grid-value={to_string(endpoint.enabled)} variant={if endpoint.enabled, do: "success", else: "neutral"}>
                 {if endpoint.enabled,
                   do: dgettext("common", "Enabled"),
                   else: dgettext("common", "Disabled")}
@@ -387,7 +394,7 @@ defmodule Backplane.Admin.EndpointsLive do
             </:col>
           </.admin_data_grid>
         </div>
-      </.dm_card>
+      </section>
 
       <.dm_modal
         :if={@modal_open}

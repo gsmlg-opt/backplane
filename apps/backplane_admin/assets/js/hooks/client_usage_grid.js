@@ -29,7 +29,7 @@ const usageGrid = createDuskmoonDataGrid({
         value,
         row.client_status && createElement(
           "span",
-          {className: "badge badge-neutral badge-sm"},
+          {className: "badge badge-neutral badge-soft badge-sm"},
           row.client_status
         )
       )

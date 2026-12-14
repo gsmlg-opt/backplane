@@ -49,6 +49,7 @@ defmodule Backplane.Admin.EndpointsLiveTest do
     endpoint = Endpoints.get_by_name("chatgpt")
     assert endpoint.enabled
     assert endpoint.mcp_prefixes == ["day"]
+    assert has_element?(view, "#endpoints-table-grid [data-grid-toolbar] #add-endpoint[aria-label]")
     assert has_element?(view, "#endpoints-table", "chatgpt")
     assert has_element?(view, "#endpoints-table", "Enabled")
     assert has_element?(view, "#endpoints-table", "All clients")

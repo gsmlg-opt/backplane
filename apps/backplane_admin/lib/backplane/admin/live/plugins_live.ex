@@ -988,7 +988,7 @@ defmodule Backplane.Admin.PluginsLive do
             </:col>
             <:col :let={plugin} label={dgettext("admin", "Status")} filter_field="status"
               filter_options={enum_options(:enabled)}>
-              <.dm_badge variant={if plugin.enabled, do: "success", else: "neutral"}>{catalog_status(plugin.enabled)}</.dm_badge></:col>
+              <.dm_badge soft size="sm" variant={if plugin.enabled, do: "success", else: "neutral"}>{catalog_status(plugin.enabled)}</.dm_badge></:col>
           </.admin_data_grid>
         </div>
         <p :if={@plugins != [] and @list_page.rows == []} class="text-on-surface-variant">{dgettext("admin", "No plugins match the current filters.")}</p>
@@ -1081,11 +1081,11 @@ defmodule Backplane.Admin.PluginsLive do
               {upstream_text(row.path)}
             </:col>
             <:col :let={row} label={dgettext("admin", "Status")} class="whitespace-nowrap" filter_field="status" filter_options={enum_options(:enabled)}>
-              <.dm_badge variant={if row.enabled, do: "success", else: "neutral"}>{if row.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}</.dm_badge>
+              <.dm_badge soft size="sm" variant={if row.enabled, do: "success", else: "neutral"}>{if row.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}</.dm_badge>
             </:col>
             <:col :let={row} label={dgettext("admin", "Sync")} class="whitespace-nowrap" filter_field="sync" filter_options={sync_options(@sources)}>
               <% {sync_variant, sync_label} = PluginDiagnostics.sync_status_badge(row.status, row.persisted) %>
-              <.dm_badge variant={sync_variant} size="sm">{sync_label}</.dm_badge>
+              <.dm_badge variant={sync_variant} soft size="sm">{sync_label}</.dm_badge>
             </:col>
             <:col :let={row} label={dgettext("admin", "Priority")} class="whitespace-nowrap">
               {if row.persisted, do: row.priority, else: "—"}

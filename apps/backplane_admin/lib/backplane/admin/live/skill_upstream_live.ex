@@ -563,6 +563,57 @@ defmodule Backplane.Admin.SkillUpstreamLive do
     """
   end
 
+  defp source_tools(assigns) do
+    ~H"""
+    <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Export")} position="bottom">
+      <.dm_btn {tooltip_attrs}
+        variant="ghost"
+        size="xs"
+        shape="square"
+        aria-label={dgettext("admin", "Export skill sources")}
+        phx-click="export-sources"
+        disabled={@sources == []}
+      >
+        <.dm_mdi name="export" class="w-4 h-4" />
+      </.dm_btn>
+    </.dm_tooltip>
+    <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Import")} position="bottom">
+      <.dm_btn {tooltip_attrs}
+        variant="ghost"
+        size="xs"
+        shape="square"
+        aria-label={dgettext("admin", "Import skill sources")}
+        phx-click="toggle-import"
+      >
+        <.dm_mdi name="import" class="w-4 h-4" />
+      </.dm_btn>
+    </.dm_tooltip>
+    <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Sync all")} position="bottom">
+      <.dm_btn {tooltip_attrs}
+        variant="ghost"
+        size="xs"
+        shape="square"
+        aria-label={dgettext("admin", "Sync all skill sources")}
+        phx-click="sync-all"
+        disabled={@sources == [] or @syncing_id != nil}
+      >
+        <.dm_mdi name="sync" class={["w-4 h-4", @syncing_id == :all && "animate-spin"]} />
+      </.dm_btn>
+    </.dm_tooltip>
+    <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Add source")} position="bottom">
+      <.dm_btn {tooltip_attrs}
+        navigate={~p"/skills/upstream/new"}
+        variant="primary"
+        size="xs"
+        shape="square"
+        aria-label={dgettext("admin", "Add skill source")}
+      >
+        <.dm_mdi name="plus" class="w-4 h-4" />
+      </.dm_btn>
+    </.dm_tooltip>
+    """
+  end
+
   defp render_index(assigns) do
     ~H"""
     <header class="mb-6 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1">
@@ -573,9 +624,9 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             id="set-selected-source-category"
             type="button"
             size="xs"
-            shape="circle"
+            shape="square"
             disabled={MapSet.size(@selected) == 0}
-            variant="outline"
+            variant="ghost"
             aria-label={dgettext("admin", "Set category on selected sources")}
             aria-haspopup="dialog"
             phx-click={JS.push("open-bulk-category") |> JS.push_focus()}
@@ -588,9 +639,10 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             id="delete-selected-sources"
             type="button"
             size="xs"
-            shape="circle"
+            shape="square"
             disabled={MapSet.size(@selected) == 0}
             variant="error"
+            class="btn-ghost btn-error"
             aria-label={dgettext("admin", "Delete selected sources")}
             confirm_title={dgettext("admin", "Delete selected sources")}
             confirm={dgettext("admin", "Delete the selected upstream sources and all skills managed by them?")}
@@ -603,49 +655,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             <.dm_mdi name="delete" class="w-4 h-4" aria-hidden="true" />
           </.dm_btn>
         </.dm_tooltip>
-        <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Export")} position="bottom">
-          <.dm_btn {tooltip_attrs}
-            size="sm"
-            shape="circle"
-            aria-label={dgettext("admin", "Export skill sources")}
-            phx-click="export-sources"
-            disabled={@sources == []}
-          >
-            <.dm_mdi name="export" class="w-5 h-5" />
-          </.dm_btn>
-        </.dm_tooltip>
-        <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Import")} position="bottom">
-          <.dm_btn {tooltip_attrs}
-            size="sm"
-            shape="circle"
-            aria-label={dgettext("admin", "Import skill sources")}
-            phx-click="toggle-import"
-          >
-            <.dm_mdi name="import" class="w-5 h-5" />
-          </.dm_btn>
-        </.dm_tooltip>
-        <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Sync all")} position="bottom">
-          <.dm_btn {tooltip_attrs}
-            size="sm"
-            shape="circle"
-            aria-label={dgettext("admin", "Sync all skill sources")}
-            phx-click="sync-all"
-            disabled={@sources == [] or @syncing_id != nil}
-          >
-            <.dm_mdi name="sync" class={["w-5 h-5", @syncing_id == :all && "animate-spin"]} />
-          </.dm_btn>
-        </.dm_tooltip>
-        <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Add source")} position="bottom">
-          <.dm_btn {tooltip_attrs}
-            navigate={~p"/skills/upstream/new"}
-            variant="primary"
-            size="sm"
-            shape="circle"
-            aria-label={dgettext("admin", "Add skill source")}
-          >
-            <.dm_mdi name="plus" class="w-5 h-5" />
-          </.dm_btn>
-        </.dm_tooltip>
+        <.source_tools :if={@sources == []} sources={@sources} syncing_id={@syncing_id} />
       </div>
       <p class="col-span-full text-sm text-on-surface-variant">
         {dgettext("admin", "Configure GitHub repositories to sync skills from.")}
@@ -720,7 +730,8 @@ defmodule Backplane.Admin.SkillUpstreamLive do
       tabindex="0"
     >
       <.admin_data_grid id="skill-upstream-table" data={@sources} selected_count={MapSet.size(@selected)} style="min-width: 55rem" compact hover zebra>
-        <:col :let={source} id="selection" label={dgettext("admin", "Select")} header={select_sources_header(assigns)} pin="left" width={44} class="w-px">
+        <:toolbar><.source_tools sources={@sources} syncing_id={@syncing_id} /></:toolbar>
+        <:col :let={source} id="selection" label={dgettext("admin", "Select")} header={select_sources_header(assigns)} pin="left" width={40} class="w-px">
           <input
             id={"select-source-#{source.id}"}
             data-grid-row-id={source.id}
@@ -736,30 +747,32 @@ defmodule Backplane.Admin.SkillUpstreamLive do
           <span class="font-medium wrap-anywhere">{source.name}</span>
         </:col>
         <:col :let={source} id="repository" label={dgettext("admin", "Repository URL")}>
-          <a href={source.url} target="_blank" rel="noopener noreferrer" class="break-all text-sm text-primary hover:underline">
-            {source.url}
-          </a>
-          <.dm_badge variant="ghost" size="sm">{source.source_type}</.dm_badge>
-        </:col>
-        <:col :let={source} id="branch_path" label={dgettext("admin", "Branch / path")} width={128}>
-          <div class="break-all font-mono text-sm">{source.branch}</div>
-          <div :if={source.path_prefix not in [nil, ""]} class="break-all font-mono text-xs text-on-surface-variant">
-            {source.path_prefix}
+          <div class="flex min-w-0 items-center gap-1">
+            <a href={source.url} title={source.url} target="_blank" rel="noopener noreferrer" class="truncate underline decoration-outline-variant underline-offset-2 hover:decoration-current">
+              {source.url}
+            </a>
+            <.dm_badge variant="neutral" soft size="sm" class="shrink-0">{source.source_type}</.dm_badge>
           </div>
         </:col>
-        <:col :let={source} id="sync_tags" label={dgettext("admin", "Sync Tags")} width={128} class="break-words">
+        <:col :let={source} id="branch_path" label={dgettext("admin", "Branch / path")} width={128}>
+          <code class="text-xs">
+            {source.branch}
+            <span :if={source.path_prefix not in [nil, ""]} class="text-on-surface-variant">{source.path_prefix}</span>
+          </code>
+        </:col>
+        <:col :let={source} id="sync_tags" label={dgettext("admin", "Sync Tags")} width={92} class="break-words">
           {if source.sync_tags in [nil, []], do: "—", else: tags_to_string(source.sync_tags)}
         </:col>
-        <:col :let={source} id="category" label={dgettext("admin", "Category")} width={136} sort={%{}} class="wrap-anywhere"
+        <:col :let={source} id="category" label={dgettext("admin", "Category")} width={100} sort={%{}} class="wrap-anywhere"
           filter_options={source_filter_options(Enum.map(@sources, & &1.category))}>
           <span data-grid-value={source.category || ""}>{source.category || "—"}</span>
         </:col>
-        <:col :let={source} id="last_synced_at" label={dgettext("admin", "Last synced")} width={184} value_type="timestamp" filter_operators={~w(range isNull isNotNull)} sort={%{}} class="whitespace-nowrap">
+        <:col :let={source} id="last_synced_at" label={dgettext("admin", "Last synced")} width={156} value_type="timestamp" filter_operators={~w(range isNull isNotNull)} sort={%{}} class="whitespace-nowrap">
           {format_dt(source.last_synced_at)}
         </:col>
-        <:col :let={source} id="status" label={dgettext("common", "Status")} width={160} sort={%{}}
+        <:col :let={source} id="status" label={dgettext("common", "Status")} width={108} sort={%{}}
           filter_options={source_filter_options(~w(success partial failed) ++ Enum.map(@sources, & &1.last_sync_status))}>
-          <.dm_badge :if={source.last_sync_status} data-grid-value={source.last_sync_status} variant={status_variant(source.last_sync_status)} size="sm">
+          <.dm_badge :if={source.last_sync_status} data-grid-value={source.last_sync_status} variant={status_variant(source.last_sync_status)} soft size="sm">
             {source.last_sync_status}
           </.dm_badge>
           <span :if={!source.last_sync_status} data-grid-value="">—</span>
@@ -768,7 +781,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             <p class="mt-1 break-all">{source.last_sync_error}</p>
           </details>
         </:col>
-        <:col :let={source} id="actions" label={dgettext("common", "Actions")} pin="right" width={88}>
+        <:col :let={source} id="actions" label={dgettext("common", "Actions")} pin="right" width={72}>
           <div class="flex items-center gap-1">
             <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Edit")} position="bottom">
               <.dm_btn {tooltip_attrs}
@@ -805,12 +818,16 @@ defmodule Backplane.Admin.SkillUpstreamLive do
   end
 
   defp select_sources_header(assigns) do
+    assigns = assign(assigns, :all_selected, assigns.selected == source_ids(assigns.sources))
+
     ~H"""
     <input
       id="select-all-upstreams"
+      phx-hook="SkillConfigSelection"
+      aria-checked={if not @all_selected and MapSet.size(@selected) > 0, do: "mixed", else: to_string(@all_selected)}
       type="checkbox"
       class="checkbox checkbox-sm"
-      checked={@selected == source_ids(@sources)}
+      checked={@all_selected}
       aria-label={dgettext("admin", "Select all upstream sources")}
       phx-click="toggle-all-sources"
     />

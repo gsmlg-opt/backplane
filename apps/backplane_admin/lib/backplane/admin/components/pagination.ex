@@ -46,7 +46,7 @@ defmodule Backplane.Admin.Components.Pagination do
             id={@id <> "-refresh"}
             class="admin-pagination-refresh"
             type="button"
-            size="sm"
+            size="xs"
             variant="outline"
             aria-label={dgettext("common", "Refresh")}
             phx-click={@refresh_event || @event}
@@ -75,7 +75,7 @@ defmodule Backplane.Admin.Components.Pagination do
           prev_page_label={dgettext("common", "Previous page")}
           next_page_label={dgettext("common", "Next page")}
           page_button_label={dgettext("common", "Page %{page}", page: "{page}")}
-          el_size="sm"
+          el_size="xs"
           class="admin-pagination-controls"
         />
       </div>

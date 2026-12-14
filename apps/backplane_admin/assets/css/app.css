@@ -307,8 +307,93 @@
   }
 }
 
-.admin-grid-row-actions > :is(.flex, .inline-flex, .join) {
+/* Native LiveView controls share the React grid's toolbar and row sizing. */
+.data-grid[data-grid-id] > .data-grid-toolbar {
+  column-gap: 0.5rem;
+}
+
+.data-grid-toolbar:not(:has(.admin-grid-tools)) .data-grid-toolbar-query {
+  flex-basis: 0;
+}
+
+.data-grid-toolbar-extra:has(.admin-grid-tools) {
+  margin-inline-start: auto;
+}
+
+.data-grid-toolbar-extra:has(.admin-grid-tools) + .data-grid-toolbar-settings {
+  margin-inline-start: 0;
+  padding-inline-start: 0.5rem;
+  border-inline-start: 1px solid var(--color-outline-variant);
+}
+
+.admin-grid-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.125rem;
   flex-wrap: wrap;
+}
+
+.data-grid > .data-grid-viewport {
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
+}
+
+.data-grid-viewport .checkbox {
+  vertical-align: middle;
+}
+
+.data-grid-viewport :is(th:has(.admin-grid-actions-heading), td:has(.admin-grid-row-actions)) {
+  border-inline-start: 1px solid var(--color-outline-variant);
+}
+
+.admin-grid-row-actions,
+.admin-grid-row-actions > :is(.flex, .inline-flex, .join) {
+  display: flex;
+  align-items: center;
+  max-inline-size: 100%;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.25rem;
+}
+
+.admin-grid-row-actions .btn:is(.btn-circle, .btn-square) {
+  /* dm_btn maps semantic variants to a local --color-primary on the button. */
+  --color-error: var(--color-on-error-container);
+  --color-primary: var(--color-on-surface);
+  inline-size: var(--dm-table-control-size, 1.75rem);
+  block-size: var(--dm-table-control-size, 1.75rem);
+  min-block-size: 0;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  border-radius: var(--radius-sm);
+  color: var(--color-primary);
+  box-shadow: none;
+}
+
+.admin-grid-row-actions .btn:is(.btn-circle, .btn-square):is(:hover, :focus-visible) {
+  background: color-mix(in oklch, currentColor 12%, var(--color-surface));
+}
+
+.table-compact .admin-grid-row-actions .btn > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.data-grid .data-grid-filter-value select[multiple] {
+  background-image: none;
+  padding-inline: 0;
+}
+
+.data-grid .data-grid-filter-value select[multiple] option {
+  padding: 0.2rem 0.5rem;
+  border-radius: var(--radius-sm);
+}
+
+.data-grid .data-grid-filter-value select[multiple] option:checked {
+  background: var(--color-primary-container);
+  color: var(--color-on-primary-container);
 }
 
 #admin-main[data-admin-pagination-active] {
@@ -357,8 +442,13 @@
 
 .admin-pagination-refresh {
   padding-inline: 0;
-  width: 2rem;
-  height: 2rem;
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.admin-pagination-controls .pagination :is(.pagination-prev, .pagination-next) > svg {
+  width: 0.875rem;
+  height: 0.875rem;
 }
 
 .admin-pagination-summary {
@@ -370,7 +460,7 @@
   gap: 0.375rem;
   text-align: start;
   color: var(--color-on-surface-variant);
-  font-size: 0.875rem;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
 

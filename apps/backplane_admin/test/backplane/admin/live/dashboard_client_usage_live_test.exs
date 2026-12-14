@@ -46,6 +46,7 @@ defmodule Backplane.Admin.DashboardClientUsageLiveTest do
 
     refute Map.has_key?(row, "client")
     assert [%{"field" => "client_name", "pin" => "left", "width" => 128} | _] = columns
+    refute Map.has_key?(Enum.find(columns, &(&1["field"] == "model")), "width")
     refute Enum.any?(columns, &(&1["field"] == "cached_tokens"))
     assert Enum.any?(columns, &(&1["field"] == "input_tokens" and &1["valueType"] == "number"))
 

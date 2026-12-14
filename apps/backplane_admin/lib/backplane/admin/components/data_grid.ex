@@ -52,6 +52,8 @@ defmodule Backplane.Admin.Components.DataGrid do
   attr(:keyword_field, :string, default: nil)
   attr(:rest, :global)
 
+  slot(:toolbar)
+
   slot :caption do
     attr(:id, :any)
     attr(:class, :any)
@@ -78,6 +80,7 @@ defmodule Backplane.Admin.Components.DataGrid do
     table =
       assigns
       |> Map.drop([
+        :toolbar,
         :server_page,
         :pagination,
         :selected_count,
@@ -128,6 +131,7 @@ defmodule Backplane.Admin.Components.DataGrid do
       filter_target={@filter_target}
       keyword_field={@keyword_field}
     >
+      <:toolbar :if={@toolbar != []}>{render_slot(@toolbar)}</:toolbar>
       {Table.dm_table(@table)}
     </.enhance_data_grid>
     """
@@ -145,6 +149,7 @@ defmodule Backplane.Admin.Components.DataGrid do
   attr(:filter_event, :string, default: "grid_filter_logs")
   attr(:filter_target, :any, default: nil)
   attr(:keyword_field, :string, default: nil)
+  slot(:toolbar)
   slot(:inner_block, required: true)
 
   def enhance_data_grid(assigns) do
@@ -157,6 +162,7 @@ defmodule Backplane.Admin.Components.DataGrid do
       data-density={if @compact, do: "compact", else: "default"}
       data-actions-label={dgettext("common", "Actions")}
       data-search-label={if @keyword_field, do: dgettext("common", "Search"), else: dgettext("admin", "Search loaded rows")}
+      data-search-placeholder={dgettext("common", "Search")}
       data-server-page={to_string(@server_page)}
       data-pagination={to_string(@pagination and not @server_page)}
       {pagination_attrs(@selected_count)}
@@ -166,7 +172,12 @@ defmodule Backplane.Admin.Components.DataGrid do
       data-filter-event={@filter_event}
       data-keyword-field={@keyword_field}
     >
-      <div data-grid-source>{render_slot(@inner_block)}</div>
+      <div data-grid-source>
+        <div :if={@toolbar != []} data-grid-toolbar class="mb-2 flex items-center justify-end gap-1">
+          {render_slot(@toolbar)}
+        </div>
+        {render_slot(@inner_block)}
+      </div>
       <div id={@id <> "-display"} data-grid-display phx-update="ignore" hidden></div>
     </div>
     """

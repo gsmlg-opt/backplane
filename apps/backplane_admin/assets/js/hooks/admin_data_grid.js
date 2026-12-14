@@ -18,7 +18,7 @@ function moveChildren(from, to) {
   }
 }
 
-function NativeCell({cell, grid, actions = false}) {
+function NativeCell({cell, grid, className = "min-w-0 [overflow-wrap:anywhere]"}) {
   const target = useRef(null)
 
   useLayoutEffect(() => {
@@ -32,7 +32,6 @@ function NativeCell({cell, grid, actions = false}) {
     }
   }, [cell, grid])
 
-  const className = actions ? "admin-grid-row-actions min-w-0" : "min-w-0 [overflow-wrap:anywhere]"
   return createElement("div", {ref: target, className})
 }
 
@@ -160,6 +159,7 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
 
     render() {
       const table = source.querySelector("table")
+      const toolbar = source.querySelector("[data-grid-toolbar]")
       const headers = Array.from(table?.tHead?.rows[0]?.cells || [])
       const sourceRows = Array.from(table?.tBodies || []).flatMap(body => Array.from(body.rows))
       const metadata = JSON.parse(element.dataset.columns)
@@ -181,6 +181,9 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
 
       const roles = headers.map((header, index) =>
         columnRole(header, index, metadata[index], sourceRows, element.dataset.actionsLabel))
+      // The catalog shares its first column between the selection checkbox and name.
+      const selectionIndex = headers.findIndex((header, index) =>
+        roles[index] === "selection" || (index === 0 && header.querySelector('input[type="checkbox"]')))
       const firstVisibleData = headers.findIndex((_header, index) =>
         roles[index] === "data" && !metadata[index]?.hidden)
       const pinnedIdentity = metadata.findIndex((meta, index) =>
@@ -199,13 +202,13 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
         const label = columnLabel || searchText(header) ||
           header.querySelector("[aria-label]")?.getAttribute("aria-label") || id
         const buttons = sourceRows.reduce((count, row) =>
-          Math.max(count, row.cells[index].querySelectorAll("button.btn, a.btn").length), 0)
+          Math.max(count, row.cells[index].querySelectorAll(":is(button, a).btn:not(:scope dialog *)").length), 0)
         const narrow = header.classList.contains("w-px") || sourceRows[0]?.cells[index].classList.contains("w-px")
         let width = columnWidth
         if (width == null) {
-          if (selection) width = 44
+          if (selection) width = header.querySelector('input[type="checkbox"]') ? 40 : 72
           else if (identity) width = 128
-          else if (actions) width = Math.min(roles.includes("selection") ? 88 : 128, Math.max(72, 24 + buttons * 32))
+          else if (actions) width = Math.min(selectionIndex >= 0 ? 96 : 128, Math.max(72, 24 + buttons * 24))
           else if (buttons > 0) width = Math.max(96, buttons * 42 + 28)
           else if (narrow) width = 64
         }
@@ -220,14 +223,17 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
         const localIdentitySort = identity && localFilter && valueType === "text" && element.dataset.pagination === "true"
 
         return {
-          id, field: id, label: filterLabel || label, valueType, searchable: true,
+          id, field: id, label: filterLabel || label, valueType, searchable: !actions && !selection,
+          align: actions || selection ? "center" : valueType === "number" ? "right" : undefined,
           filter, sort: sort ?? (localIdentitySort ? {} : undefined), serverFilter: Boolean(filterField),
           pin: pin ?? (actions ? "right" : selection || identity ? "left" : undefined),
           width, wrap: true, hidden, hideable: !actions && !selection && buttons === 0 && !header.querySelector("input, button, select"),
-          renderHeader: header.childElementCount || (filterLabel && filterLabel !== label) ?
-            () => createElement(NativeCell, {cell: header, grid: this}) : undefined,
+          renderHeader: actions || header.childElementCount || (filterLabel && filterLabel !== label) ?
+            () => createElement(NativeCell, {cell: header, grid: this,
+              className: actions ? "admin-grid-actions-heading" : undefined}) : undefined,
           renderCell: (_value, row) =>
-            createElement(NativeCell, {cell: row.cells[index], grid: this, actions})
+            createElement(NativeCell, {cell: row.cells[index], grid: this,
+              className: actions ? "admin-grid-row-actions" : undefined})
         }
       })
       const rows = sourceRows.map(row => {
@@ -271,6 +277,10 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
         gridId: element.id,
         columns,
         rows,
+        toolbar: toolbar && createElement(NativeCell, {cell: toolbar, grid: this, className: "admin-grid-tools"}),
+        // Keep selection in LiveView, and let Duskmoon style the whole row including pinned cells.
+        selection: {rowIds: rows.filter(row =>
+          row.cells[selectionIndex]?.querySelector('input[type="checkbox"]:checked')).map(row => row.id)},
         getRowId: row => row.id,
         defaultView: this.view || {density: element.dataset.density, fontSize: 13},
         onViewChange: view => { this.view = view },
@@ -294,7 +304,7 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
               JSON.stringify(filters[field] ?? "") !== JSON.stringify(accepted[field] ?? ""))) updateFilters(filters)
           }
         }),
-        search: {label: element.dataset.searchLabel},
+        search: {label: element.dataset.searchLabel, placeholder: element.dataset.searchPlaceholder},
         pagination: element.dataset.pagination === "true",
         selectable: false,
         "aria-label": table.getAttribute("aria-label") || undefined,
