@@ -325,7 +325,14 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     }
 
     :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
-    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/skills")
+    conn = get(conn, "/system/host-agents/#{host.id}/skills")
+    skills = "#host-skills-#{host.id}"
+    document = conn |> html_response(200) |> Floki.parse_document!()
+    assert [inventory_table] = Floki.find(document, skills <> "[inert] #host-installed-skills")
+    assert Floki.text(inventory_table) =~ "entry-1"
+
+    {:ok, view, _} = live(conn)
+    assert has_element?(view, skills <> ":not([inert]) #host-skill-select-page")
     header = "#host-installed-skills thead tr th:first-child #host-skill-select-page"
     assert has_element?(view, header <> "[aria-checked=false]")
     view |> element("#host-skill-select-page") |> render_click()

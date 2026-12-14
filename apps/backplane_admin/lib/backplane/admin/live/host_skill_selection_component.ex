@@ -262,7 +262,7 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
   @impl true
   def render(assigns) do
     ~H"""
-    <div id={@id}>
+    <div id={@id} inert={!connected?(@socket)} class="inert:opacity-50">
       <section id="host-skill-inventory" class="space-y-3" aria-labelledby="host-skill-inventory-heading">
         <.live_component
           module={Backplane.Admin.HostSkillInventoryComponent}
