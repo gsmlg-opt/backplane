@@ -1,10 +1,10 @@
 {
   "dependencies": {
-    "@duskmoon-dev/components": "2.6.0",
-    "@duskmoon-dev/core": "2.6.0",
-    "@duskmoon-dev/data-grid-core": "2.6.0",
-    "@duskmoon-dev/el-alert": "2.6.0",
-    "duskmoon_phoenix": "2.6.0",
+    "@duskmoon-dev/components": "2.6.1",
+    "@duskmoon-dev/core": "2.6.1",
+    "@duskmoon-dev/data-grid-core": "2.6.1",
+    "@duskmoon-dev/el-alert": "2.6.1",
+    "duskmoon_phoenix": "2.6.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tailwindcss": "4.3.5"
