@@ -1,7 +1,7 @@
 defmodule Backplane.MemoryContract.MixProject do
   use Mix.Project
 
-  @version "1.10.133"
+  @version "1.10.134"
 
   def project do
     [
