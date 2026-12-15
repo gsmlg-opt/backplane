@@ -25,11 +25,13 @@ defmodule Backplane.Repo.Migrations.ScopeAgentMcpServersToHosts do
 
     create unique_index(:agent_mcp_server_hosts, [:host_id, :prefix])
 
-    execute "UPDATE agent_mcp_servers SET global = true WHERE host_id IS NULL"
+    servers = qualified("agent_mcp_servers")
+    hosts = qualified("agent_mcp_server_hosts")
+    execute "UPDATE #{servers} SET global = true WHERE host_id IS NULL"
 
     execute """
-    INSERT INTO agent_mcp_server_hosts (server_id, prefix, host_id)
-    SELECT id, prefix, host_id FROM agent_mcp_servers WHERE host_id IS NOT NULL
+    INSERT INTO #{hosts} (server_id, prefix, host_id)
+    SELECT id, prefix, host_id FROM #{servers} WHERE host_id IS NOT NULL
     """
 
     alter table(:agent_mcp_servers) do
@@ -38,12 +40,15 @@ defmodule Backplane.Repo.Migrations.ScopeAgentMcpServersToHosts do
   end
 
   def down do
+    servers = qualified("agent_mcp_servers")
+    hosts = qualified("agent_mcp_server_hosts")
+
     # Never broaden a restricted server when the old schema cannot represent its scope.
     execute """
     DO $$ BEGIN
       IF EXISTS (
-        SELECT 1 FROM agent_mcp_servers s
-        WHERE NOT s.global AND (SELECT count(*) FROM agent_mcp_server_hosts h WHERE h.server_id = s.id) <> 1
+        SELECT 1 FROM #{servers} s
+        WHERE NOT s.global AND (SELECT count(*) FROM #{hosts} h WHERE h.server_id = s.id) <> 1
       ) THEN
         RAISE EXCEPTION 'Assign exactly one host to each restricted MCP server before rollback';
       END IF;
@@ -55,8 +60,8 @@ defmodule Backplane.Repo.Migrations.ScopeAgentMcpServersToHosts do
     end
 
     execute """
-    UPDATE agent_mcp_servers s SET host_id = h.host_id
-    FROM agent_mcp_server_hosts h WHERE s.id = h.server_id
+    UPDATE #{servers} s SET host_id = h.host_id
+    FROM #{hosts} h WHERE s.id = h.server_id
     """
 
     create unique_index(:agent_mcp_servers, [:host_id, :prefix],
@@ -70,5 +75,13 @@ defmodule Backplane.Repo.Migrations.ScopeAgentMcpServersToHosts do
     alter table(:agent_mcp_servers) do
       remove :global
     end
+  end
+
+  defp qualified(name) do
+    [prefix(), name]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map_join(".", fn identifier ->
+      ~s("#{String.replace(identifier, "\"", "\"\"")}")
+    end)
   end
 end
