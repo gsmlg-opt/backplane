@@ -1,0 +1,7 @@
+{
+  "packageRoots": [
+    "apps/backplane_admin",
+    "apps/backplane_api"
+  ],
+  "scope": "Admin shared navigation, public home, and shared pagination refresh"
+}

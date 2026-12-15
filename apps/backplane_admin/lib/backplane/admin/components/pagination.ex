@@ -55,7 +55,7 @@ defmodule Backplane.Admin.Components.Pagination do
             phx-value-refresh="true"
             disabled={@refresh_disabled}
           >
-            <.dm_mdi name="refresh" class="size-4" aria-hidden="true" />
+            <.dm_icon name="action.refresh" class="size-4" aria-hidden="true" />
           </.dm_btn>
         </.dm_tooltip>
         <.dm_pagination

@@ -1,3 +1,5 @@
+Code.require_file("scripts/icons/local_candidate.exs", __DIR__)
+
 defmodule Backplane.Umbrella.MixProject do
   use Mix.Project
 
@@ -9,7 +11,7 @@ defmodule Backplane.Umbrella.MixProject do
       version: @version,
       start_permanent: Mix.env() == :prod,
       listeners: [Phoenix.CodeReloader],
-      deps: deps(),
+      deps: deps() ++ DuskmoonIconsCandidate.deps(),
       releases: releases(),
       aliases: aliases(),
       dialyzer: [
