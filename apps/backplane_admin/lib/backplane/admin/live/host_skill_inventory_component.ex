@@ -19,6 +19,8 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
        page_size: @per_page,
        query: "",
        statuses: [],
+       scope: "all",
+       refresh_requested: false,
        selected: MapSet.new(),
        confirmation: nil,
        operation: nil,
@@ -54,12 +56,37 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
       )
       |> load_page()
 
-    if selected == current_selection and available?(assigns),
-      do: {:ok, socket},
-      else: {:ok, assign(socket, :confirmation, nil)}
+    socket =
+      if selected == current_selection and available?(assigns),
+        do: socket,
+        else: assign(socket, :confirmation, nil)
+
+    cond do
+      not assigns.online or not assigns.controls_supported ->
+        {:ok, assign(socket, refresh_requested: false)}
+
+      connected?(socket) and not socket.assigns.refresh_requested and
+          is_nil(socket.assigns.operation) ->
+        {:ok, socket |> assign(refresh_requested: true) |> start_control(:refresh)}
+
+      true ->
+        {:ok, socket}
+    end
   end
 
   @impl true
+  def handle_event("scope", %{"scope" => scope}, socket)
+      when scope in ["all", "local", "synced"] do
+    if socket.assigns.operation || socket.assigns.confirmation do
+      {:noreply, socket}
+    else
+      {:noreply,
+       socket
+       |> assign(scope: scope, statuses: [], selected: MapSet.new(), page: 1)
+       |> load_page()}
+    end
+  end
+
   def handle_event("filter", %{"query" => query} = params, socket) when is_binary(query) do
     statuses = Enum.filter(GridQuery.enum_values(params["status"]), &(&1 in ~w(synced local)))
     {:noreply, socket |> assign(query: query, statuses: statuses, page: 1) |> load_page()}
@@ -91,7 +118,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
         _,
         %{assigns: %{operation: operation, confirmation: confirmation}} = socket
       )
-      when event in ["toggle-entry", "toggle-page", "clear-selection"] and
+      when event in ["toggle-entry", "toggle-page", "toggle-all", "clear-selection"] and
              (not is_nil(operation) or not is_nil(confirmation)),
       do: {:noreply, socket}
 
@@ -111,6 +138,11 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
      assign(socket, :selected, toggle_set(socket.assigns.selected, socket.assigns.page_entries))}
   end
 
+  def handle_event("toggle-all", _, socket) do
+    {:noreply,
+     assign(socket, :selected, toggle_set(socket.assigns.selected, socket.assigns.matches))}
+  end
+
   def handle_event("clear-selection", _, socket),
     do: {:noreply, assign(socket, :selected, MapSet.new())}
 
@@ -123,18 +155,23 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
           socket
       )
       when event in ["refresh", "sync"] do
-    host_id = socket.assigns.host.id
-    action = if event == "refresh", do: :refresh, else: :sync
-
-    {:noreply,
-     socket
-     |> assign(operation: action, control_result: nil, result: nil)
-     |> start_async({:control, action}, fn ->
-       AgentManage.skill_action_request(host_id, %{"operation" => event})
-     end)}
+    {:noreply, start_control(socket, if(event == "refresh", do: :refresh, else: :sync))}
   end
 
-  def handle_event(event, _, socket) when event in ["refresh", "sync"], do: {:noreply, socket}
+  def handle_event("prepare-reset", _, socket) do
+    if reset_available?(socket.assigns) and is_nil(socket.assigns.confirmation),
+      do: {:noreply, start_control(socket, :prepare_reset)},
+      else: {:noreply, socket}
+  end
+
+  def handle_event("confirm-reset", _, %{assigns: %{confirmation: {:reset, entries}}} = socket) do
+    if reset_available?(socket.assigns),
+      do: {:noreply, start_control(socket, :reset, entries)},
+      else: {:noreply, socket}
+  end
+
+  def handle_event(event, _, socket) when event in ["refresh", "sync", "confirm-reset"],
+    do: {:noreply, socket}
 
   def handle_event(event, _, socket) when event in ["upload", "delete", "confirm-delete"] do
     %{confirmation: confirmation, selected: selected} = socket.assigns
@@ -158,6 +195,29 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
     end
   end
 
+  defp reset_available?(assigns),
+    do: available?(assigns) and assigns.controls_supported and is_nil(assigns.operation)
+
+  defp start_control(socket, action, entries \\ []) do
+    host_id = socket.assigns.host.id
+
+    socket
+    |> assign(operation: action, confirmation: nil, control_result: nil, result: nil)
+    |> start_async({:control, action}, fn ->
+      case action do
+        :prepare_reset ->
+          HostSkillActions.prepare_reset(host_id)
+
+        :reset ->
+          Audit.record("host_agent.skills.reset_requested", "host_agent", host_id)
+          HostSkillActions.reset(host_id, entries)
+
+        _ ->
+          AgentManage.skill_action_request(host_id, %{"operation" => Atom.to_string(action)})
+      end
+    end)
+  end
+
   defp start_action(socket, action, entries) do
     host_id = socket.assigns.host.id
 
@@ -174,6 +234,10 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
   end
 
   @impl true
+  def handle_async({:control, :prepare_reset}, {:ok, {:ok, entries}}, socket) do
+    {:noreply, assign(socket, operation: nil, confirmation: {:reset, entries})}
+  end
+
   def handle_async({:control, action}, {:ok, outcome}, socket) do
     {:noreply, assign(socket, operation: nil, control_result: {action, outcome})}
   end
@@ -212,17 +276,19 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
         not is_nil(assigns.inventory)
 
   defp load_page(socket) do
-    %{query: query, statuses: statuses, page_size: page_size} = socket.assigns
+    %{query: query, statuses: statuses, page_size: page_size, scope: scope} = socket.assigns
     query = query |> String.trim() |> String.downcase()
     managed_values = Enum.map(statuses, &(&1 == "synced"))
 
     rows =
       for skill <- socket.assigns.all_rows,
+          scope == "all" or skill["managed"] == (scope == "synced"),
           statuses == [] or skill["managed"] in managed_values,
           String.contains?(String.downcase(skill["name"]), query) or
             String.contains?(String.downcase(skill["path"]), query),
           do: skill
 
+    matches = MapSet.new(rows, &entry/1)
     total = length(rows)
     last_page = pages(total, page_size)
     page = min(socket.assigns.page, last_page)
@@ -233,6 +299,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
       pages: last_page,
       total: total,
       rows: rows,
+      matches: matches,
       page_entries: MapSet.new(rows, &entry/1)
     )
   end
@@ -246,6 +313,21 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
     key = :erlang.term_to_binary({skill["path"], skill["name"]})
     "host-skill-select-" <> Base.url_encode64(:crypto.hash(:sha256, key), padding: false)
   end
+
+  defp failure_message(:inventory_changed),
+    do: dgettext("errors", "The inventory changed. Review the list again.")
+
+  defp failure_message(:no_deployment_directory),
+    do: dgettext("errors", "Configure a deployment directory before initializing skills.")
+
+  defp failure_message(:incomplete_inventory),
+    do: dgettext("errors", "A complete inventory and a deployment directory are required.")
+
+  defp failure_message(:delete_failed),
+    do: dgettext("errors", "Some skills could not be deleted. Sync did not start.")
+
+  defp failure_message(:sync_failed),
+    do: dgettext("errors", "Sync failed. Check the inventory and retry sync.")
 
   defp failure_message(reason) when reason in [:not_connected, :disconnected, :offline],
     do: dgettext("errors", "The Host Agent disconnected.")
@@ -298,6 +380,9 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
     assigns =
       assign(assigns,
         count: count,
+        local_count: Enum.count(assigns.all_rows, &(!&1["managed"])),
+        all_selected: MapSet.subset?(assigns.matches, assigns.selected),
+        reset_available: reset_available?(assigns),
         selection_state: selection_state,
         locked: assigns.operation != nil or assigns.confirmation != nil,
         available: available?(assigns)
@@ -305,43 +390,16 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
 
     ~H"""
     <div id={@id} class="space-y-3">
-      <header class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+      <header class="flex flex-wrap items-center justify-between gap-2">
         <h2 id="host-skill-inventory-heading" class="text-xl font-semibold">{dgettext("admin", "Installed on this host")}</h2>
         <.dm_btn id="configure-host-skills" type="button" variant="primary" aria-haspopup="dialog"
-          class="col-span-2 row-start-2 justify-self-end sm:col-span-1 sm:col-start-2 sm:row-start-1"
+          size="sm"
           phx-click={JS.push("configure", target: @configure_target) |> JS.push_focus()}>
           <.dm_mdi name="cog-outline" class="size-4" aria-hidden="true" />
           {dgettext("admin", "Configure deployment")}
         </.dm_btn>
-        <div class="col-start-2 row-start-1 flex items-center justify-end gap-2 sm:col-start-3">
-          <.dm_tooltip :let={attrs} id="host-skill-clear-selection-tip" content={dgettext("admin", "Clear selection")} position="bottom">
-            <.dm_btn {attrs} id="host-skill-clear-selection" type="button" size="xs" shape="circle" variant="ghost"
-              aria-label={dgettext("admin", "Clear skill selection")} disabled={@locked or @count == 0}
-              phx-target={@myself} phx-click="clear-selection">
-              <.dm_mdi name="close" class="size-4" aria-hidden="true" />
-            </.dm_btn>
-          </.dm_tooltip>
-          <.dm_tooltip :let={attrs} id="host-skill-upload-selected-tip" content={dgettext("admin", "Upload selected skills")} position="bottom">
-            <.dm_btn {attrs} id="host-skill-upload-selected" type="button" size="xs" shape="circle" variant="outline"
-              aria-label={dgettext("admin", "Upload selected skills")} disabled={not @available or @locked or @count == 0}
-              phx-target={@myself} phx-click="upload">
-              <.dm_mdi name="upload" class="size-4" aria-hidden="true" />
-            </.dm_btn>
-          </.dm_tooltip>
-          <.dm_tooltip :let={attrs} id="host-skill-delete-selected-tip" content={dgettext("admin", "Delete selected skills")} position="bottom">
-            <.dm_btn {attrs} id="host-skill-delete-selected" type="button" size="xs" shape="circle" variant="error"
-              aria-label={dgettext("admin", "Delete selected skills")} aria-haspopup="dialog"
-              disabled={not @available or @locked or @count == 0} phx-click={JS.push("delete", target: @myself) |> JS.push_focus()}>
-              <.dm_mdi name="delete" class="size-4" aria-hidden="true" />
-            </.dm_btn>
-          </.dm_tooltip>
-        </div>
       </header>
       <.dm_alert :if={@notice} variant="success" role="status" compact>{@notice}</.dm_alert>
-      <div class="flex flex-wrap gap-2">
-        <.dm_btn id="sync-host-skills" type="button" size="sm" variant="outline" disabled={not @online or not @controls_supported or @locked}
-          phx-target={@myself} phx-click="sync">{dgettext("admin", "Sync from cloud")}</.dm_btn>
-      </div>
       <p :if={not @online or not @controls_supported} class="text-sm text-on-surface-variant">
         {if @online, do: dgettext("admin", "Update this Host Agent to refresh or sync skills on demand."),
           else: dgettext("admin", "Connect this Host Agent to refresh or sync skills.")}
@@ -367,6 +425,8 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
       <p :if={@operation} role="status" class="text-sm">
         <%= case @operation do %>
           <% :refresh -> %>{dgettext("admin", "Refreshing installed skills…")}
+          <% :prepare_reset -> %>{dgettext("admin", "Checking all skill directories…")}
+          <% :reset -> %>{dgettext("admin", "Removing installed skills and syncing from Backplane…")}
           <% :sync -> %>{dgettext("admin", "Syncing skills from cloud…")}
           <% :delete -> %>{dgettext("admin", "Deleting %{count} selected skills…", count: @count)}
           <% :upload -> %>{dgettext("admin", "Uploading %{count} selected skills…", count: @count)}
@@ -375,9 +435,59 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
       <.action_result :if={@result} result={@result} />
       <.control_feedback :if={@control_result} result={@control_result} />
 
+      <div class="flex flex-wrap items-center gap-2">
+        <.dm_btn :for={{scope, label, count} <- [
+          {"all", dgettext("admin", "All"), length(@all_rows)},
+          {"local", dgettext("admin", "Local"), @local_count},
+          {"synced", dgettext("admin", "Synced"), length(@all_rows) - @local_count}
+        ]} type="button" id={"host-skills-#{scope}"} variant={if @scope == scope, do: "primary", else: "ghost"}
+          aria-pressed={to_string(@scope == scope)} size="sm" disabled={@locked}
+          phx-target={@myself} phx-click="scope" phx-value-scope={scope}>{label} ({count})</.dm_btn>
+        <.dm_btn id="host-skill-select-all" type="button" size="sm" variant="ghost" disabled={@locked or @total == 0}
+          phx-target={@myself} phx-click="toggle-all">
+          {if @all_selected and @total > 0, do: dgettext("admin", "Deselect all matches"), else: dgettext("admin", "Select all %{count}", count: @total)}
+        </.dm_btn>
+      </div>
+      <p :if={@scope == "local"} class="text-sm text-on-surface-variant">
+        {dgettext("admin", "These skills are not managed by Backplane. Upload selected skills to add them to")}
+        <.link navigate={~p"/skills/upload"} class="link">{dgettext("admin", "Upload Skills")}</.link>.
+      </p>
       <div class="overflow-x-auto" role="region" aria-labelledby="host-skill-inventory-heading" tabindex="0">
-        <.admin_data_grid id="host-installed-skills" data={@rows} class="w-full" aria-labelledby="host-skill-inventory-heading" compact hover server_page keyword_field="query" filter_event="filter" filter_target={@myself}
+        <.admin_data_grid id="host-installed-skills" show_empty data={@rows} class="w-full" aria-labelledby="host-skill-inventory-heading" compact hover server_page keyword_field="query" filter_event="filter" filter_target={@myself}
           filter_values={%{"query" => @query, "status" => @statuses}}>
+          <:toolbar>
+            <.dm_tooltip :for={{id, event, icon, label, disabled} <- [
+              {"refresh-host-skills", "refresh", "refresh", dgettext("admin", "Refresh from agent"), not @online or not @controls_supported},
+              {"sync-host-skills", "sync", "sync", dgettext("admin", "Sync all configured skills from Backplane"), not @online or not @controls_supported},
+              {"init-host-skills", "prepare-reset", "restore", dgettext("admin", "Initialize skills"), not @reset_available}
+            ]} :let={attrs} content={label} position="bottom">
+              <.dm_btn {attrs} id={id} type="button" variant="ghost" size="xs" shape="circle" aria-label={label}
+                disabled={disabled or @locked} phx-target={@myself} phx-click={event}>
+                <.dm_mdi name={icon} class="size-4" aria-hidden="true" />
+              </.dm_btn>
+            </.dm_tooltip>
+            <.dm_tooltip :let={attrs} id="host-skill-clear-selection-tip" content={dgettext("admin", "Clear selection")} position="bottom">
+              <.dm_btn {attrs} id="host-skill-clear-selection" type="button" size="xs" shape="circle" variant="ghost"
+                aria-label={dgettext("admin", "Clear skill selection")} disabled={@locked or @count == 0}
+                phx-target={@myself} phx-click="clear-selection">
+                <.dm_mdi name="close" class="size-4" aria-hidden="true" />
+              </.dm_btn>
+            </.dm_tooltip>
+            <.dm_tooltip :let={attrs} id="host-skill-upload-selected-tip" content={dgettext("admin", "Upload selected skills")} position="bottom">
+              <.dm_btn {attrs} id="host-skill-upload-selected" type="button" size="xs" shape="circle" variant="outline"
+                aria-label={dgettext("admin", "Upload selected skills")} disabled={not @available or @locked or @count == 0}
+                phx-target={@myself} phx-click="upload">
+                <.dm_mdi name="upload" class="size-4" aria-hidden="true" />
+              </.dm_btn>
+            </.dm_tooltip>
+            <.dm_tooltip :let={attrs} id="host-skill-delete-selected-tip" content={dgettext("admin", "Delete selected skills")} position="bottom">
+              <.dm_btn {attrs} id="host-skill-delete-selected" type="button" size="xs" shape="circle" variant="error"
+                aria-label={dgettext("admin", "Delete selected skills")} aria-haspopup="dialog"
+                disabled={not @available or @locked or @count == 0} phx-click={JS.push("delete", target: @myself) |> JS.push_focus()}>
+                <.dm_mdi name="delete" class="size-4" aria-hidden="true" />
+              </.dm_btn>
+            </.dm_tooltip>
+          </:toolbar>
           <:col :let={skill} label={dgettext("admin", "Select")} header={selection_header(assigns)} class="w-px">
             <input id={checkbox_id(skill)} type="checkbox" class="checkbox checkbox-sm"
               aria-label={dgettext("admin", "Select %{name} in %{path}", name: skill["name"], path: skill["path"])}
@@ -386,12 +496,18 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
           </:col>
           <:col :let={skill} label={dgettext("admin", "Skill")} class="min-w-28 wrap-anywhere">
             {skill["name"]}
-            <Backplane.Admin.SkillComponents.manual_only_badge :if={skill["disable_model_invocation"] == true} />
           </:col>
           <:col :let={skill} label={dgettext("admin", "Directory")} class="min-w-36 wrap-anywhere"><code>{skill["path"]}</code></:col>
           <:col :let={skill} label={dgettext("admin", "Sync status")} filter_field="status"
             filter_options={[%{value: "synced", label: dgettext("admin", "Synced")}, %{value: "local", label: dgettext("admin", "Local")}]}>
             {if skill["managed"], do: dgettext("admin", "Synced"), else: dgettext("admin", "Local")}
+          </:col>
+          <:col :let={skill} label={dgettext("admin", "Disable model invocation")} width={196}>
+            {case skill["disable_model_invocation"] do
+              true -> dgettext("common", "Yes")
+              false -> dgettext("common", "No")
+              nil -> "—"
+            end}
           </:col>
         </.admin_data_grid>
         <p :if={@rows == []} role="status" class="p-3 text-sm text-on-surface-variant">
@@ -404,7 +520,22 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
         </p>
       </div>
       <.pagination id="host-skill-inventory-pages" refresh_event="refresh" refresh_disabled={not @online or not @controls_supported or @locked} selected_count={@count} page={@page} page_size={@page_size} total={@total} target={@myself} />
-      <.dm_modal :if={@confirmation} id="host-skill-delete-modal" phx-hook="OpenAIServiceModal"
+      <.dm_modal :if={match?({:reset, _}, @confirmation)} id="host-skill-reset-modal" phx-hook="OpenAIServiceModal" phx-target={@myself}>
+        <:title>{dgettext("admin", "Initialize skills on %{host}", host: @host.name)}</:title>
+        <:body class="space-y-3">
+          <p>{dgettext("admin", "Permanently delete all %{count} reported skill directories, including local skills, then sync all configured skills from Backplane?", count: length(elem(@confirmation, 1)))}</p>
+          <p class="text-error">{dgettext("admin", "This includes all pages and directories, regardless of filters. Upload local skills you want to keep before continuing.")}</p>
+          <ul class="max-h-60 overflow-y-auto">
+            <li :for={entry <- elem(@confirmation, 1)}><code class="wrap-anywhere">{Path.join(entry["path"], entry["name"])}</code></li>
+          </ul>
+        </:body>
+        <:footer>
+          <.dm_btn type="button" variant="ghost" autofocus phx-target={@myself} phx-click="cancel">{dgettext("common", "Cancel")}</.dm_btn>
+          <.dm_btn type="button" id="confirm-host-skill-reset" variant="error" disabled={not @reset_available}
+            phx-target={@myself} phx-click="confirm-reset">{dgettext("admin", "Delete all and sync")}</.dm_btn>
+        </:footer>
+      </.dm_modal>
+      <.dm_modal :if={is_list(@confirmation)} id="host-skill-delete-modal" phx-hook="OpenAIServiceModal"
         phx-remove={JS.dispatch("click", to: "#host-skill-delete-modal .dialog-close") |> JS.pop_focus()} close_label={dgettext("common", "Close")}>
         <:title>{dgettext("admin", "Delete installed skills")}</:title>
         <:body class="space-y-3">
@@ -433,7 +564,8 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
     """
   end
 
-  defp control_feedback(%{result: {:sync, {:ok, counts}}} = assigns) do
+  defp control_feedback(%{result: {action, {:ok, counts}}} = assigns)
+       when action in [:sync, :reset] do
     assigns = assign(assigns, :counts, counts)
 
     ~H"""
@@ -457,7 +589,11 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
 
     ~H"""
     <p role="alert" id="host-skill-control-result" class="text-sm text-error">
-      <strong>{if @action == :refresh, do: dgettext("common", "Refresh"), else: dgettext("admin", "Sync from cloud")}</strong> —
+      <strong>{case @action do
+        :refresh -> dgettext("common", "Refresh")
+        :sync -> dgettext("admin", "Sync from cloud")
+        _ -> dgettext("admin", "Initialize skills")
+      end}</strong> —
       {failure_message(@reason)}
     </p>
     """

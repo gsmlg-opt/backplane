@@ -24,6 +24,43 @@ defmodule Backplane.Admin.SkillLiveTest do
     :ok
   end
 
+  test "upload toolbar opens a clean dialog, keeps errors inside and refreshes after success", %{
+    conn: conn,
+    tmp_dir: dir
+  } do
+    {:ok, view, _} = live(conn, "/skills/upload")
+    button = "#upload-skills-table-grid [data-grid-toolbar] #open-skill-upload"
+    assert has_element?(view, button <> "[aria-haspopup=dialog] svg")
+    refute has_element?(view, "#upload-form")
+    view |> element(button) |> render_click()
+    assert has_element?(view, "dialog#skill-upload-modal #upload-form input[type=file]")
+    assert has_element?(view, "#skill-upload-modal button[type=submit][disabled]")
+
+    file = fn name, content ->
+      file_input(view, "#upload-form", :archive, [
+        %{name: name, content: content, type: "application/gzip"}
+      ])
+      |> render_upload(name)
+    end
+
+    file.("broken.tgz", "invalid")
+    view |> form("#upload-form") |> render_submit()
+    assert has_element?(view, "#skill-upload-modal [role=alert]", "Upload failed")
+    file.("cancel.tgz", "cancel")
+    render_click(view, "cancel")
+    refute has_element?(view, "#skill-upload-modal")
+    view |> element(button) |> render_click()
+    refute has_element?(view, "#upload-form", "cancel.tgz")
+    refute has_element?(view, "#upload-form [role=alert]")
+    assert has_element?(view, "#skill-upload-modal button[disabled]")
+    path = create_skill_archive!(dir, "modal-example", name: "Modal Example")
+    file.("modal-example.tar.gz", File.read!(path))
+    view |> form("#upload-form") |> render_submit()
+    refute has_element?(view, "#skill-upload-modal")
+    assert has_element?(view, "#upload-skills-table", "Modal Example")
+    assert has_element?(view, button)
+  end
+
   describe "Overview page" do
     test "/skills renders the overview dashboard", %{conn: conn} do
       {:ok, _view, html} = live(conn, "/skills")

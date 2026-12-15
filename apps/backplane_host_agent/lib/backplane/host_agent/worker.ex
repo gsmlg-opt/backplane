@@ -172,6 +172,20 @@ defmodule Backplane.HostAgent.Worker do
     end
   end
 
+  defp info_worker({:reload_mcp, channel}, %{channel: channel} = state) when is_pid(channel) do
+    case fetch_desired(state) do
+      {:ok, desired} ->
+        :ok = ConfiguredMCP.apply_desired(desired)
+        {:noreply, state}
+
+      {:error, reason} ->
+        {:error, _, updated_state} = fail_run(state, reason)
+        {:noreply, updated_state}
+    end
+  end
+
+  defp info_worker({:reload_mcp, _old_channel}, state), do: {:noreply, state}
+
   defp info_worker({:skill_control, channel, id, op}, state)
        when is_pid(channel) and op in ["refresh", "sync"] do
     response =
@@ -341,7 +355,9 @@ defmodule Backplane.HostAgent.Worker do
 
   defp desired_state(%{desired: desired}) when not is_nil(desired), do: {:ok, desired}
 
-  defp desired_state(%{channel: channel} = state) do
+  defp desired_state(state), do: fetch_desired(state)
+
+  defp fetch_desired(%{channel: channel} = state) do
     channel_module = Map.get(state, :channel_module, Channel)
 
     push(channel_module, channel, "get_desired", %{"skill_directories" => true})

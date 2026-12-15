@@ -8,6 +8,7 @@ defmodule BackplaneSkills.Application do
     children = [
       Backplane.Skills.Registry,
       {Task.Supervisor, name: Backplane.Skills.SyncSupervisor, max_children: 1},
+      {Task.Supervisor, name: Backplane.Skills.HostResetSupervisor},
       {Registry, keys: :unique, name: Backplane.Skills.AgentManage.Registry},
       {DynamicSupervisor,
        strategy: :one_for_one, name: Backplane.Skills.AgentManage.DynamicSupervisor},

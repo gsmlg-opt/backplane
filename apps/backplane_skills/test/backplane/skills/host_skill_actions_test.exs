@@ -14,7 +14,12 @@ defmodule Backplane.Skills.HostSkillActionsTest do
     original = Backplane.Settings.get(@blob_setting)
     :ets.insert(:backplane_settings, {@blob_setting, Path.join(tmp_dir, "blobs")})
     {:ok, host, token, _} = Hosts.create_agent_with_token(%{name: "host-uploads"})
-    :ok = AgentManage.register_connection(host, token, self(), %{skill_actions_supported: true})
+
+    :ok =
+      AgentManage.register_connection(host, token, self(), %{
+        skill_actions_supported: true,
+        skill_controls_supported: true
+      })
 
     on_exit(fn ->
       AgentManage.stop_agent(host.id)
@@ -76,6 +81,141 @@ defmodule Backplane.Skills.HostSkillActionsTest do
              AgentManage.get_agent(host.id)
 
     assert Enum.all?(directories, &(&1["skills"] == []))
+  end
+
+  test "reset previews all local and managed skills and deletes only the confirmed set before sync",
+       %{host: host} do
+    entries = [%{"path" => "/a", "name" => "local"}, %{"path" => "/b", "name" => "managed"}]
+    inventory = reset_inventory()
+
+    preview = Task.async(fn -> HostSkillActions.prepare_reset(host.id) end)
+    refresh(host, inventory)
+    assert {:ok, ^entries} = Task.await(preview)
+
+    reset = Task.async(fn -> HostSkillActions.reset(host.id, entries) end)
+    refresh(host, inventory)
+
+    for %{"path" => path, "name" => name} <- entries do
+      assert_receive {:agent_push, "skill_action_request",
+                      %{
+                        "operation" => "delete",
+                        "path" => ^path,
+                        "name" => ^name,
+                        "call_id" => id
+                      }}
+
+      reply(host.id, id, %{})
+    end
+
+    assert_receive {:agent_push, "skill_action_request",
+                    %{"operation" => "sync", "call_id" => id}}
+
+    counts = Map.new(~w(installed updated removed unchanged conflicts failed), &{&1, 0})
+    reply(host.id, id, counts)
+    assert {:ok, ^counts} = Task.await(reset)
+  end
+
+  test "a confirmed reset continues to sync when its caller closes", %{host: host} do
+    [root | _] = reset_inventory()["directories"]
+    entries = [%{"path" => "/b", "name" => "managed"}]
+    caller = Task.async(fn -> HostSkillActions.reset(host.id, entries) end)
+    refresh(host, %{reset_inventory() | "directories" => [root]})
+
+    assert_receive {:agent_push, "skill_action_request",
+                    %{"operation" => "delete", "call_id" => id}}
+
+    Task.shutdown(caller, :brutal_kill)
+    reply(host.id, id, %{})
+
+    assert_receive {:agent_push, "skill_action_request",
+                    %{"operation" => "sync", "call_id" => id}}
+
+    reply(
+      host.id,
+      id,
+      Map.new(~w(installed updated removed unchanged conflicts failed), &{&1, 0})
+    )
+  end
+
+  test "reset refuses stale, truncated, unreadable, unconfigured and changed inventories", %{
+    host: host
+  } do
+    good = reset_inventory()
+    :ok = AgentManage.report_skill_inventory(host.id, good, self())
+    [first | rest] = good["directories"]
+
+    for {inventory, reason} <- [
+          {nil, :incomplete_inventory},
+          {%{good | "truncated" => true}, :incomplete_inventory},
+          {%{good | "directories" => [%{first | "status" => "unavailable"} | rest]},
+           :incomplete_inventory},
+          {%{good | "active_directories" => []}, :no_deployment_directory},
+          {good, :inventory_changed}
+        ] do
+      reset = Task.async(fn -> HostSkillActions.reset(host.id, []) end)
+      refresh(host, inventory)
+      assert {:error, ^reason} = Task.await(reset)
+      refute_received {:agent_push, "skill_action_request", _}
+    end
+  end
+
+  test "a protected deletion failure prevents the sync", %{host: host} do
+    [first | _] = reset_inventory()["directories"]
+    entries = [%{"path" => "/b", "name" => "managed"}]
+    reset = Task.async(fn -> HostSkillActions.reset(host.id, entries) end)
+    refresh(host, %{reset_inventory() | "directories" => [first]})
+
+    assert_receive {:agent_push, "skill_action_request",
+                    %{"operation" => "delete", "call_id" => id}}
+
+    :ok =
+      AgentManage.complete_skill_action(host.id, id, %{"ok" => false, "error" => "stale_skill"})
+
+    assert {:error, :delete_failed} = Task.await(reset)
+    refute_received {:agent_push, "skill_action_request", _}
+  end
+
+  test "an empty configured root still runs sync and exposes a sync failure", %{host: host} do
+    root = %{"path" => "/b", "status" => "missing", "skills" => []}
+    reset = Task.async(fn -> HostSkillActions.reset(host.id, []) end)
+    refresh(host, %{reset_inventory() | "directories" => [root]})
+
+    assert_receive {:agent_push, "skill_action_request",
+                    %{"operation" => "sync", "call_id" => id}}
+
+    :ok =
+      AgentManage.complete_skill_action(host.id, id, %{"ok" => false, "error" => "sync_failed"})
+
+    assert {:error, :sync_failed} = Task.await(reset)
+    refute_received {:agent_push, "skill_action_request", _}
+  end
+
+  defp reset_inventory do
+    %{
+      "truncated" => false,
+      "active_directories" => ["/b"],
+      "directories" => [
+        %{
+          "path" => "/b",
+          "status" => "available",
+          "skills" => [%{"name" => "managed", "managed" => true}]
+        },
+        %{
+          "path" => "/a",
+          "status" => "available",
+          "skills" => [%{"name" => "local", "managed" => false}]
+        },
+        %{"path" => "/missing", "status" => "missing", "skills" => []}
+      ]
+    }
+  end
+
+  defp refresh(host, inventory) do
+    assert_receive {:agent_push, "skill_action_request",
+                    %{"operation" => "refresh", "call_id" => id}}
+
+    if inventory, do: :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
+    reply(host.id, id, %{})
   end
 
   defp report(host, entries) do

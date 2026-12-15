@@ -388,6 +388,96 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, "#host-skill-inventory-pages-selected", "0 selected")
   end
 
+  test "local quick filter selects every matching page without including managed skills", %{
+    conn: conn
+  } do
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{name: "local-only"})
+    :ok = AgentManage.register_connection(host, token, self(), %{skill_actions_supported: true})
+    locals = for n <- 1..23, do: %{"name" => "local-#{n}", "managed" => false}
+    rows = [%{"name" => "managed", "managed" => true} | locals]
+
+    inventory = %{
+      "truncated" => false,
+      "directories" => [%{"path" => "/root", "status" => "available", "skills" => rows}]
+    }
+
+    :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/skills")
+    view |> element("#host-skills-local") |> render_click()
+    refute has_element?(view, "input[phx-value-name=managed]")
+    view |> element("#host-skill-select-all") |> render_click()
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "23 selected")
+    refute has_element?(view, "#host-skill-upload-selected[disabled]")
+    view |> element("#host-skills-synced") |> render_click()
+    assert has_element?(view, "input[phx-value-name=managed]")
+    assert has_element?(view, "#host-skill-upload-selected[disabled]")
+  end
+
+  test "initialization previews all paths, cancellation never deletes and confirmation syncs after delete",
+       %{conn: conn} do
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{name: "initialize"})
+
+    :ok =
+      AgentManage.register_connection(host, token, self(), %{
+        skill_actions_supported: true,
+        skill_controls_supported: true
+      })
+
+    inventory = %{
+      "truncated" => false,
+      "active_directories" => ["/skills"],
+      "directories" => [
+        %{
+          "path" => "/skills",
+          "status" => "available",
+          "skills" => [%{"name" => "sample", "managed" => false}]
+        }
+      ]
+    }
+
+    refresh = fn ->
+      assert_receive {:agent_push, "skill_action_request",
+                      %{"operation" => "refresh", "call_id" => id}},
+                     1000
+
+      :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
+      :ok = AgentManage.complete_skill_action(host.id, id, %{"ok" => true, "result" => %{}})
+    end
+
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/skills")
+    refresh.()
+    render_async(view)
+    view |> element("#host-skills-synced") |> render_click()
+
+    for attempt <- [:cancel, :confirm] do
+      view |> element("#init-host-skills") |> render_click()
+      refresh.()
+      render_async(view)
+      assert has_element?(view, "#host-skill-reset-modal", "/skills/sample")
+      refute_received {:agent_push, "skill_action_request", _}
+
+      if attempt == :cancel,
+        do: view |> element("#host-skill-reset-modal button", "Cancel") |> render_click()
+    end
+
+    view |> element("#confirm-host-skill-reset") |> render_click()
+    refresh.()
+
+    assert_receive {:agent_push, "skill_action_request",
+                    %{"operation" => "delete", "name" => "sample", "call_id" => delete}},
+                   1000
+
+    :ok = AgentManage.complete_skill_action(host.id, delete, %{"ok" => true, "result" => %{}})
+
+    assert_receive {:agent_push, "skill_action_request",
+                    %{"operation" => "sync", "call_id" => sync}},
+                   1000
+
+    counts = Map.new(~w(installed updated removed unchanged conflicts failed), &{&1, 0})
+    :ok = AgentManage.complete_skill_action(host.id, sync, %{"ok" => true, "result" => counts})
+    assert render_async(view) =~ "Cloud sync complete."
+  end
+
   test "refresh awaits the first inventory and cloud sync reports conflicts and failures", %{
     conn: conn
   } do
@@ -403,8 +493,11 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, refresh <> "[disabled]")
 
     :ok = AgentManage.register_connection(host, token, self(), %{skill_controls_supported: true})
-    refute has_element?(view, sync <> "[disabled]")
-    view |> element(refresh) |> render_click()
+
+    assert has_element?(
+             view,
+             "#host-installed-skills-grid [data-grid-toolbar] #refresh-host-skills"
+           )
 
     assert_receive {:agent_push, "skill_action_request",
                     %{"operation" => "refresh", "call_id" => id}},
@@ -429,9 +522,17 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     }
 
     :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
-    assert has_element?(view, "#host-installed-skills tbody tr", ~r/manual.*Manual only/s)
-    assert has_element?(view, "#host-installed-skills [title*='disable-model-invocation: true']")
-    refute has_element?(view, "#host-installed-skills tbody tr", ~r/legacy.*Manual only/s)
+    assert has_element?(view, "#host-installed-skills th", "Disable model invocation")
+
+    assert has_element?(
+             view,
+             "#host-installed-skills tbody tr:first-child td:nth-child(2)",
+             "manual"
+           )
+
+    assert has_element?(view, "#host-installed-skills tbody tr:first-child td:last-child", "Yes")
+    assert has_element?(view, "#host-installed-skills tbody tr:last-child td:last-child", "—")
+    refute has_element?(view, "#host-installed-skills tbody", "Manual only")
     :ok = AgentManage.complete_skill_action(host.id, id, %{"ok" => true, "result" => %{}})
     assert render_async(view) =~ "Installed skills refreshed."
 
@@ -491,7 +592,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     for action <- ~w(clear-selection upload-selected delete-selected) do
       assert has_element?(
                view,
-               "#host-skill-inventory header button#host-skill-#{action}[aria-label][disabled] svg"
+               "#host-installed-skills-grid [data-grid-toolbar] button#host-skill-#{action}[aria-label][disabled] svg"
              )
     end
 
@@ -737,6 +838,43 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     })
   end
 
+  test "hosted MCP toolbar opens a form with explicit global or multiple host availability", %{
+    conn: conn
+  } do
+    {:ok, first} = Hosts.create_agent(%{name: "first-node"})
+    {:ok, second} = Hosts.create_agent(%{name: "second-node"})
+    {:ok, view, _} = live(conn, "/mcp/agent")
+
+    assert has_element?(
+             view,
+             "#host-agent-mcp-grid [data-grid-toolbar] #add-host-mcp[aria-label] svg"
+           )
+
+    view |> element("#add-host-mcp") |> render_click()
+    assert_patch(view, "/mcp/agent/new")
+    assert has_element?(view, "#server-global[checked]")
+
+    attrs = %{name: "Shared", prefix: "shared", url: "http://localhost/mcp", global: false}
+    view |> form("#host-mcp-catalog-form", agent_mcp_server: attrs) |> render_change()
+    assert has_element?(view, "#host-mcp-catalog-form", "select at least one host")
+    ids = [first.id, second.id]
+
+    view
+    |> form("#host-mcp-catalog-form", agent_mcp_server: Map.put(attrs, :host_ids, ids))
+    |> render_submit()
+
+    assert_patch(view, "/mcp/agent")
+    [server] = AgentMcpServers.list()
+    assert Enum.sort(server.host_ids) == Enum.sort(ids)
+    assert has_element?(view, "#host-agent-mcp-catalog", "first-node")
+    assert has_element?(view, "#host-agent-mcp-catalog", "second-node")
+    view |> element(~s(a[href="/mcp/agent/#{server.id}/edit"])) |> render_click()
+    for id <- ids, do: assert(has_element?(view, "#server-host-#{id}[checked]"))
+    view |> form("#host-mcp-catalog-form", agent_mcp_server: %{global: true}) |> render_submit()
+    assert_patch(view, "/mcp/agent")
+    assert %{global: true, host_ids: []} = AgentMcpServers.get!(server.id)
+  end
+
   test "the Host Agent MCP catalog and host selection share the same entries", %{conn: conn} do
     {:ok, host} = Hosts.create_agent(%{name: "mcp-host"})
     {:ok, other_host} = Hosts.create_agent(%{name: "other-mcp-host"})
@@ -771,9 +909,14 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, ~s|input[value="#{global.id}"]:not([checked])|)
     refute has_element?(view, ~s(input[value="#{private.id}"]))
 
+    AgentMcpServers.subscribe_reload(host.id)
+    refute has_element?(view, "#host-mcp-selection button[type=submit]")
+
     view
     |> form("#host-mcp-selection", mcp: %{selection: ["builtin:cdp", global.id]})
-    |> render_submit()
+    |> render_change()
+
+    assert_receive :reload_mcp
 
     {:ok, updated} = DesiredState.for_host(Hosts.get_host(host.id))
     assert updated.native_mcp_prefixes == ["cdp"]
@@ -788,7 +931,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     {:ok, reopened, _html} = live(conn, path)
     assert has_element?(reopened, ~s(input[value="#{global.id}"][checked]))
 
-    render_submit(reopened, "save_host_mcp", %{"mcp" => %{"present" => "true"}})
+    render_change(reopened, "save_host_mcp", %{"mcp" => %{"present" => "true"}})
     assert Hosts.get_host(host.id).mcp_selection == []
   end
 
@@ -822,7 +965,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     for operation <- ~w(enable disable) do
       assert has_element?(
                view,
-               "header #proxied-mcp-selection button##{operation}-proxied-selection[aria-label][disabled] svg"
+               "#proxied-mcp-grid [data-grid-toolbar] button##{operation}-proxied-selection[form=proxied-mcp-selection][aria-label][disabled] svg"
              )
     end
 
@@ -847,7 +990,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     for id <- ids, do: view |> element(~s(input[value="#{id}"])) |> render_click()
 
     view
-    |> form("#proxied-mcp-selection", proxied: %{selection: ids})
+    |> form("#proxied-mcp-selection")
     |> put_submitter("#enable-proxied-selection")
     |> render_submit()
 
@@ -861,16 +1004,21 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     {:ok, config, _html} = live(conn, "/system/host-agents/#{host.id}/mcp")
     assert has_element?(config, ~s|input[value="managed:proxy_fixture"]:not([checked])|)
 
+    AgentMcpServers.subscribe_reload(host.id)
+    refute has_element?(config, "#host-proxied-mcp-selection button[type=submit]")
+
     config
     |> form("#host-proxied-mcp-selection", proxy: %{disabled: ["managed:proxy_fixture"]})
-    |> render_submit()
+    |> render_change()
+
+    assert_receive :reload_mcp
 
     assert Hosts.get_host(host.id).mcp_proxy_disabled == ["managed:proxy_fixture"]
     assert Hosts.get_host(other.id).mcp_proxy_disabled == []
     assert has_element?(config, ~s(input[value="managed:proxy_fixture"][checked]))
 
     view
-    |> form("#proxied-mcp-selection", proxied: %{selection: ids})
+    |> form("#proxied-mcp-selection")
     |> put_submitter("#disable-proxied-selection")
     |> render_submit()
 
@@ -879,7 +1027,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     end
 
     assert has_element?(config, ~s(input[value="managed:proxy_fixture"][checked]))
-    render_submit(config, "save_host_proxy_exceptions", %{"proxy" => %{"present" => "true"}})
+    render_change(config, "save_host_proxy_exceptions", %{"proxy" => %{"present" => "true"}})
     assert Hosts.get_host(host.id).mcp_proxy_disabled == []
   end
 
@@ -907,7 +1055,8 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, "#host-agents-table", "offline-host")
     assert html =~ "203.0.113.7"
     assert html =~ "0.1.0"
-    assert html =~ "agents, commands"
+    refute has_element?(view, "#host-agents-table th", "Targets")
+    refute has_element?(view, "#host-agents-table td", "agents, commands")
     assert html =~ ~s(href="/system/host-agents/#{host.id}/overview")
     assert html =~ ~s(href="/system/host-agents/#{offline_host.id}/overview")
     refute html =~ "Agent Auth"
@@ -1180,6 +1329,36 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, "#host-connection-status", "Delayed")
     assert has_element?(view, "#host-channel-rtt", "7 ms")
     assert render(view) =~ "Online"
+  end
+
+  test "Auth opens token creation from the empty grid and keeps duplicate errors in the modal", %{
+    conn: conn
+  } do
+    {:ok, host} = Hosts.create_agent(%{name: "token-grid"})
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/auth")
+    button = "#agent-auth-grid [data-grid-toolbar] #open-agent-token-modal"
+    assert has_element?(view, button <> "[aria-label='Create Token'] svg")
+    assert has_element?(view, "#agent-auth-grid[data-show-empty=true]")
+    refute has_element?(view, "#create-agent-token-form")
+
+    view |> element(button) |> render_click()
+    assert has_element?(view, "#agent-token-modal #token-name[value='token-grid token']")
+    view |> element("#agent-token-modal button", "Cancel") |> render_click()
+    refute has_element?(view, "#agent-token-modal")
+    refute has_element?(view, "#agent-auth-table tbody tr")
+
+    view |> element(button) |> render_click()
+    view |> form("#create-agent-token-form", token: %{name: "custom token"}) |> render_submit()
+    refute has_element?(view, "#agent-token-modal")
+    assert has_element?(view, "#agent-auth-table tbody td", "custom token")
+
+    view |> element(button) |> render_click()
+    view |> form("#create-agent-token-form", token: %{name: "custom token"}) |> render_submit()
+    assert has_element?(view, "#agent-token-modal", "has already been taken")
+    assert has_element?(view, "#token-name[value='custom token']")
+    view |> element("#agent-tab-overview") |> render_click()
+    view |> element("#agent-tab-auth") |> render_click()
+    refute has_element?(view, "#agent-token-modal")
   end
 
   test "detail page manages overview auth config plugin desired status and danger tabs", %{

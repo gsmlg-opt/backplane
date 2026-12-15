@@ -301,7 +301,10 @@ defmodule Backplane.Admin.AgentMcpLive do
   end
 
   defp schema_fields(%struct{} = data),
-    do: Map.new(struct.__schema__(:fields), fn field -> {field, Map.get(data, field)} end)
+    do:
+      Map.new(struct.__schema__(:fields) ++ [:host_ids], fn field ->
+        {field, Map.get(data, field)}
+      end)
 
   defp stringify_keys(params) do
     Map.new(params, fn {key, value} -> {to_string(key), value} end)
@@ -312,16 +315,19 @@ defmodule Backplane.Admin.AgentMcpLive do
 
   defp prepare_params(params) do
     params
-    |> Map.take(~w(name prefix transport host_id url command args env))
+    |> Map.take(~w(name prefix transport global host_ids url command args env))
     |> Map.put("args", parse_args(params["args"]))
     |> Map.put("env", parse_env(params["env"]))
-    |> then(fn p ->
-      case p["host_id"] do
-        "" -> Map.put(p, "host_id", nil)
-        _ -> p
-      end
-    end)
+    |> normalize_scope()
   end
+
+  defp normalize_scope(%{"global" => global} = params) do
+    global = global in [true, "true"]
+    ids = if global, do: [], else: Map.get(params, "host_ids", [])
+    Map.merge(params, %{"global" => global, "host_ids" => ids})
+  end
+
+  defp normalize_scope(params), do: params
 
   defp parse_args(nil), do: []
   defp parse_args(""), do: []
@@ -360,18 +366,11 @@ defmodule Backplane.Admin.AgentMcpLive do
   defp env_display(env) when is_binary(env), do: env
   defp env_display(_), do: ""
 
-  defp host_name_for(nil, _hosts), do: dgettext("admin", "All Agents")
-
   defp host_name_for(host_id, hosts) do
     case Enum.find(hosts, &(&1.id == host_id)) do
       %{name: name} -> name
       _ -> dgettext("common", "Unknown")
     end
-  end
-
-  defp host_options(hosts) do
-    [{"", dgettext("admin", "All Agents (global)")}] ++
-      Enum.map(hosts, fn h -> {h.id, h.name} end)
   end
 
   defp form_error(assigns) do
@@ -399,19 +398,6 @@ defmodule Backplane.Admin.AgentMcpLive do
     <div>
       <header class="mb-6 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1">
         <h1 class="text-3xl font-bold">{dgettext("admin", "Host Agent MCP")}</h1>
-        <.dm_btn :if={@live_action != :proxied} patch={~p"/mcp/agent/new"} variant="primary" size="sm" phx-click={JS.push_focus()}>{dgettext("admin", "Add MCP Server")}</.dm_btn>
-        <.form :if={@live_action == :proxied} for={%{}} as={:proxied} id="proxied-mcp-selection" phx-submit="update_proxied_mcp"
-          class="ms-auto flex items-center justify-end gap-2">
-          <.dm_tooltip :for={{operation, icon, label} <- [
-            {"enable", "play", dgettext("admin", "Enable selected MCP servers")},
-            {"disable", "pause", dgettext("admin", "Disable selected MCP servers")}
-          ]} :let={attrs} id={"#{operation}-proxied-selection-tip"} content={label} position="bottom">
-            <.dm_btn {attrs} id={"#{operation}-proxied-selection"} type="submit" name="proxied[operation]" value={operation}
-              variant="outline" size="xs" shape="circle" aria-label={label} disabled={MapSet.size(@proxied_selection) == 0}>
-              <.dm_mdi name={icon} class="size-4" aria-hidden="true" />
-            </.dm_btn>
-          </.dm_tooltip>
-        </.form>
         <p class="col-span-2 text-sm text-on-surface-variant">
           {dgettext("admin", "Host agents provide selected tools at their /mcp endpoint.")}
           <.link navigate={~p"/system/host-agents"} class="text-primary underline">
@@ -463,7 +449,21 @@ defmodule Backplane.Admin.AgentMcpLive do
       <p :if={@proxied_servers == []} class="text-sm text-on-surface-variant">
         {dgettext("admin", "No Backplane MCP servers are available.")}
       </p>
+      <.form for={%{}} as={:proxied} id="proxied-mcp-selection" phx-submit="update_proxied_mcp" hidden>
+        <input :for={id <- @proxied_selection} type="hidden" name="proxied[selection][]" value={id} />
+      </.form>
       <.enhance_data_grid :if={@proxied_servers != []} id="proxied-mcp-grid" selected_count={MapSet.size(@proxied_selection)} class="overflow-x-auto">
+        <:toolbar>
+          <.dm_tooltip :for={{operation, icon, label} <- [
+            {"enable", "play", dgettext("admin", "Enable selected MCP servers")},
+            {"disable", "pause", dgettext("admin", "Disable selected MCP servers")}
+          ]} :let={attrs} id={"#{operation}-proxied-selection-tip"} content={label} position="bottom">
+            <.dm_btn {attrs} id={"#{operation}-proxied-selection"} type="submit" form="proxied-mcp-selection" name="proxied[operation]" value={operation}
+              variant="ghost" size="xs" shape="circle" aria-label={label} disabled={MapSet.size(@proxied_selection) == 0}>
+              <.dm_mdi name={icon} class="size-4" aria-hidden="true" />
+            </.dm_btn>
+          </.dm_tooltip>
+        </:toolbar>
         <table id="proxied-mcp-catalog" class="min-w-full text-sm">
           <thead class="bg-surface-container-high text-on-surface">
             <tr>
@@ -491,8 +491,6 @@ defmodule Backplane.Admin.AgentMcpLive do
                 <input
                   type="checkbox"
                   class="checkbox checkbox-sm"
-                  name="proxied[selection][]"
-                  form="proxied-mcp-selection"
                   value={server.id}
                   checked={MapSet.member?(@proxied_selection, server.id)}
                   aria-label={dgettext("admin", "Select %{name}", name: server.name)}
@@ -525,7 +523,16 @@ defmodule Backplane.Admin.AgentMcpLive do
     ~H"""
     <div>
       <section class="mb-8">
-        <.enhance_data_grid id="host-agent-mcp-grid" class="overflow-x-auto">
+        <.enhance_data_grid id="host-agent-mcp-grid" class="overflow-x-auto"
+          columns={[%{id: "name"}, %{id: "prefix"}, %{id: "transport"}, %{id: "hosts"}, %{id: "status"}, %{id: "actions", width: 112}]}>
+          <:toolbar>
+            <.dm_tooltip :let={attrs} content={dgettext("admin", "Add MCP Server")} position="bottom">
+              <.dm_btn {attrs} id="add-host-mcp" patch={~p"/mcp/agent/new"} variant="primary" shape="square" size="xs"
+                aria-label={dgettext("admin", "Add MCP Server")} phx-click={JS.push_focus()}>
+                <.dm_mdi name="plus" class="size-4" aria-hidden="true" />
+              </.dm_btn>
+            </.dm_tooltip>
+          </:toolbar>
           <table id="host-agent-mcp-catalog" class="min-w-full text-sm">
             <thead class="bg-surface-container-high text-on-surface">
               <tr>
@@ -534,7 +541,7 @@ defmodule Backplane.Admin.AgentMcpLive do
                 <th data-filter-options={JSON.encode!(enum_options([{"builtin", dgettext("admin", "Built-in")}, "http", "stdio"]))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Transport")}</th>
                 <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Available to")}</th>
                 <th data-filter-options={JSON.encode!(enum_options(:enabled))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
-                <th scope="col" class="px-3 py-2 text-right font-semibold">{dgettext("common", "Actions")}</th>
+                <th scope="col" class="px-3 py-2 text-center font-semibold">{dgettext("common", "Actions")}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-outline-variant">
@@ -550,7 +557,7 @@ defmodule Backplane.Admin.AgentMcpLive do
                     {if server.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
                   </.dm_badge>
                 </td>
-                <td class="px-3 py-1.5 text-right">
+                <td class="px-3 py-1.5 text-center">
                   <.dm_tooltip :let={tooltip_attrs} content={if server.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
                     <.dm_btn
                       {tooltip_attrs}
@@ -580,9 +587,13 @@ defmodule Backplane.Admin.AgentMcpLive do
                   <.dm_badge variant="info">{server.transport}</.dm_badge>
                 </td>
                 <td class="px-3 py-1.5 align-middle">
-                  <.dm_badge variant="neutral" size="sm">
-                    {host_name_for(server.host_id, @hosts)}
-                  </.dm_badge>
+                  <span :if={server.global}>{dgettext("admin", "All Agents")}</span>
+                  <div :if={!server.global} class="flex flex-wrap gap-1">
+                    <span :if={server.host_ids == []}>{dgettext("admin", "No agents")}</span>
+                    <.dm_badge :for={id <- server.host_ids} variant="neutral" size="sm">
+                      {host_name_for(id, @hosts)}
+                    </.dm_badge>
+                  </div>
                 </td>
                 <td class="px-3 py-1.5 align-middle">
                   <.dm_badge
@@ -595,8 +606,8 @@ defmodule Backplane.Admin.AgentMcpLive do
                       else: dgettext("common", "Disabled")}
                   </.dm_badge>
                 </td>
-                <td class="px-3 py-1.5 align-middle text-right">
-                  <div class="flex items-center justify-end gap-1">
+                <td class="px-3 py-1.5 align-middle text-center">
+                  <div class="flex items-center justify-center gap-1">
                     <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Edit")} position="bottom">
                       <.dm_btn {tooltip_attrs}
                         patch={~p"/mcp/agent/#{server.id}/edit"}
@@ -697,16 +708,23 @@ defmodule Backplane.Admin.AgentMcpLive do
               />
               <.form_error field={@form[:transport]} />
             </div>
-            <div>
-              <.dm_select
-                id="server-host"
-                name="agent_mcp_server[host_id]"
-                label={dgettext("admin", "Available to")}
-                options={host_options(@hosts)}
-                value={@form[:host_id].value || ""}
-              />
-              <.form_error field={@form[:host_id]} />
-            </div>
+            <fieldset class="min-w-0 space-y-2">
+              <legend class="text-sm font-medium">{dgettext("admin", "Available to")}</legend>
+              <input type="hidden" name="agent_mcp_server[global]" value="false" />
+              <label class="flex items-center gap-2">
+                <input type="checkbox" class="checkbox checkbox-sm" id="server-global"
+                  name="agent_mcp_server[global]" value="true" checked={@form[:global].value} />
+                {dgettext("admin", "All Agents (global)")}
+              </label>
+              <div :if={!@form[:global].value} class="flex max-h-40 flex-wrap gap-3 overflow-y-auto">
+                <label :for={host <- @hosts} class="flex items-center gap-2">
+                  <input type="checkbox" class="checkbox checkbox-sm" id={"server-host-#{host.id}"}
+                    name="agent_mcp_server[host_ids][]" value={host.id} checked={host.id in @form[:host_ids].value} />
+                  {host.name}
+                </label>
+              </div>
+              <.form_error field={@form[:host_ids]} />
+            </fieldset>
           </div>
 
           <div :if={transport_value(@form) == "http"}>

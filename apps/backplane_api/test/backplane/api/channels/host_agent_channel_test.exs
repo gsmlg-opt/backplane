@@ -14,6 +14,7 @@ defmodule Backplane.Api.HostAgentChannelTest do
   alias Backplane.Memory.Ingest.EventValidator
   alias Backplane.Registry.ToolRegistry
   alias Backplane.Skills
+  alias Backplane.Skills.AgentMcpServers
   alias Backplane.Skills.{AgentManage, AgentPlugins, Assignments, HostStatus, Hosts}
   alias Backplane.Api.HostAgentSocket
 
@@ -51,6 +52,22 @@ defmodule Backplane.Api.HostAgentChannelTest do
 
     assert {:error, %{reason: "unauthorized"}} =
              subscribe_and_join(socket, "host_agent:00000000-0000-0000-0000-000000000000", %{})
+  end
+
+  test "only the assigned active host receives the MCP reload", %{
+    host: host,
+    auth_token: token,
+    socket: socket
+  } do
+    assert {:ok, _, _socket} = subscribe_and_join(socket, "host_agent:#{host.id}", %{})
+    AgentMcpServers.request_reload(Ecto.UUID.generate())
+    refute_push("reload_mcp", _)
+    AgentMcpServers.request_reload(host.id)
+    assert_push("reload_mcp", %{})
+
+    assert {:ok, _} = Hosts.revoke_auth_token_for_agent(host, token.id)
+    AgentMcpServers.request_reload(host.id)
+    refute_push("reload_mcp", _)
   end
 
   test "join reply has no memory partition keys", %{host: host, socket: socket} do
@@ -294,7 +311,7 @@ defmodule Backplane.Api.HostAgentChannelTest do
     })
 
     assert {:ok, _host} =
-             Backplane.Skills.AgentMcpServers.select_for_host(host, ["builtin:cdp"])
+             AgentMcpServers.select_for_host(host, ["builtin:cdp"])
 
     ref = push(socket, "get_desired", %{})
 

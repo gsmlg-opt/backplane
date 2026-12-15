@@ -198,6 +198,8 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
         const selection = roles[index] === "selection"
         const actions = roles[index] === "actions"
         const identity = index === identityIndex
+        // Only unpinned columns without an explicit width can fill the remaining space.
+        const fixedIdentity = identity && !metadata[index]?.expand
         const id = columnId || filterField || String(index)
         const label = columnLabel || searchText(header) ||
           header.querySelector("[aria-label]")?.getAttribute("aria-label") || id
@@ -207,7 +209,7 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
         let width = columnWidth
         if (width == null) {
           if (selection) width = header.querySelector('input[type="checkbox"]') ? 40 : 72
-          else if (identity) width = 128
+          else if (fixedIdentity) width = 128
           else if (actions) width = Math.min(selectionIndex >= 0 ? 96 : 128, Math.max(72, 24 + buttons * 24))
           else if (buttons > 0) width = Math.max(96, buttons * 42 + 28)
           else if (narrow) width = 64
@@ -226,7 +228,7 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
           id, field: id, label: filterLabel || label, valueType, searchable: !actions && !selection,
           align: actions || selection ? "center" : valueType === "number" ? "right" : undefined,
           filter, sort: sort ?? (localIdentitySort ? {} : undefined), serverFilter: Boolean(filterField),
-          pin: pin ?? (actions ? "right" : selection || identity ? "left" : undefined),
+          pin: pin ?? (actions ? "right" : selection || fixedIdentity ? "left" : undefined),
           width, wrap: true, hidden, hideable: !actions && !selection && buttons === 0 && !header.querySelector("input, button, select"),
           renderHeader: actions || header.childElementCount || (filterLabel && filterLabel !== label) ?
             () => createElement(NativeCell, {cell: header, grid: this,

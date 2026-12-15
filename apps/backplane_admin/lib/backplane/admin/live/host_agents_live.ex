@@ -25,6 +25,8 @@ defmodule Backplane.Admin.HostAgentsLive do
      assign(socket,
        current_path: "/system/host-agents",
        agents: [],
+       selected_agents: MapSet.new(),
+       agent_syncs: %{},
        entry: nil,
        active_tab: "overview",
        config_section: "file",
@@ -32,6 +34,7 @@ defmodule Backplane.Admin.HostAgentsLive do
        status_now: DateTime.utc_now(),
        agent_modal_open: false,
        create_error: nil,
+       token_name: nil,
        token_error: nil,
        rename_name: nil,
        rename_error: nil,
@@ -49,6 +52,7 @@ defmodule Backplane.Admin.HostAgentsLive do
   @impl true
   def handle_params(params, _uri, socket) do
     socket = status_clock(socket, params["tab"] in ["status", "sync"])
+    socket = assign(socket, token_name: nil, token_error: nil)
 
     case socket.assigns.live_action do
       :show ->
@@ -142,10 +146,8 @@ defmodule Backplane.Admin.HostAgentsLive do
       {:ok, updated} ->
         Backplane.Admin.Audit.record("host_agent.mcp_proxy.update", "host_agent", updated.id)
 
-        {:noreply,
-         socket
-         |> put_flash(:info, dgettext("admin", "Proxied MCP exceptions saved"))
-         |> load_show(updated.id, "mcp")}
+        AgentMcpServers.request_reload(updated.id)
+        {:noreply, load_show(socket, updated.id, "mcp")}
 
       {:error, _reason} ->
         {:noreply,
@@ -166,13 +168,8 @@ defmodule Backplane.Admin.HostAgentsLive do
       {:ok, host} ->
         Backplane.Admin.Audit.record("host_agent.mcp.update", "host_agent", host.id)
 
-        {:noreply,
-         socket
-         |> put_flash(
-           :info,
-           dgettext("admin", "MCP selection saved. The host will apply it on its next sync.")
-         )
-         |> load_show(host.id, "mcp")}
+        AgentMcpServers.request_reload(host.id)
+        {:noreply, load_show(socket, host.id, "mcp")}
 
       {:error, _reason} ->
         {:noreply,
@@ -216,8 +213,46 @@ defmodule Backplane.Admin.HostAgentsLive do
     end
   end
 
+  def handle_event("select_agents", params, %{assigns: %{live_action: :index}} = socket) do
+    %{selected_agents: selected, eligible_agents: eligible} = socket.assigns
+
+    ids =
+      case params do
+        %{"id" => id} -> MapSet.intersection(eligible, MapSet.new([id]))
+        _ -> eligible
+      end
+
+    if syncing?(socket.assigns.agent_syncs) do
+      {:noreply, socket}
+    else
+      selected =
+        if MapSet.subset?(ids, selected),
+          do: MapSet.difference(selected, ids),
+          else: MapSet.union(selected, ids)
+
+      {:noreply, assign(socket, selected_agents: selected)}
+    end
+  end
+
+  def handle_event("sync_selected_agents", _, %{assigns: %{live_action: :index}} = socket) do
+    ids = socket.assigns.selected_agents
+
+    if syncing?(socket.assigns.agent_syncs) or MapSet.size(ids) == 0 do
+      {:noreply, socket}
+    else
+      socket = assign(socket, agent_syncs: Map.new(ids, &{&1, :pending}))
+
+      {:noreply,
+       Enum.reduce(ids, socket, fn id, socket ->
+         start_async(socket, {:sync_skills, id}, fn ->
+           AgentManage.skill_action_request(id, %{"operation" => "sync"})
+         end)
+       end)}
+    end
+  end
+
   def handle_event("refresh_grid", _params, %{assigns: %{live_action: :index}} = socket),
-    do: {:noreply, assign(socket, agents: AgentManage.list_agents())}
+    do: {:noreply, refresh_agents(socket)}
 
   def handle_event(
         "refresh_grid",
@@ -280,6 +315,9 @@ defmodule Backplane.Admin.HostAgentsLive do
   def handle_event("cancel", _params, %{assigns: %{plugin_modal: :config}} = socket),
     do: {:noreply, assign(socket, :plugin_modal, nil)}
 
+  def handle_event("cancel", _params, %{assigns: %{active_tab: "auth"}} = socket),
+    do: {:noreply, assign(socket, token_name: nil, token_error: nil)}
+
   def handle_event("cancel", _params, socket), do: {:noreply, close_rename(socket)}
 
   def handle_event(
@@ -305,7 +343,19 @@ defmodule Backplane.Admin.HostAgentsLive do
   def handle_event(event, _params, socket) when event in ["open_rename", "rename_agent"],
     do: {:noreply, socket}
 
-  def handle_event("create_token", %{"token" => params}, %{assigns: %{entry: entry}} = socket) do
+  def handle_event(
+        "open_token_modal",
+        _,
+        %{assigns: %{active_tab: "auth", entry: entry}} = socket
+      ) do
+    {:noreply, assign(socket, token_name: default_token_name(entry.host), token_error: nil)}
+  end
+
+  def handle_event(
+        "create_token",
+        %{"token" => params},
+        %{assigns: %{active_tab: "auth", entry: entry}} = socket
+      ) do
     params =
       params
       |> normalize_token_params()
@@ -320,11 +370,16 @@ defmodule Backplane.Admin.HostAgentsLive do
 
         {:noreply,
          socket
-         |> assign(token_error: nil, revealed_token: %{token_id: auth_token.id, value: token})
+         |> assign(
+           token_name: nil,
+           token_error: nil,
+           revealed_token: %{token_id: auth_token.id, value: token}
+         )
          |> load_show(entry.host.id, socket.assigns.active_tab)}
 
       {:error, changeset} ->
-        {:noreply, assign(socket, token_error: changeset_summary(changeset))}
+        {:noreply,
+         assign(socket, token_name: params["name"], token_error: changeset_summary(changeset))}
     end
   end
 
@@ -388,6 +443,34 @@ defmodule Backplane.Admin.HostAgentsLive do
   end
 
   @impl true
+  def handle_async({:sync_skills, id}, result, socket) do
+    outcome =
+      case result do
+        {:ok, {:ok, %{"failed" => 0, "conflicts" => 0}}} -> :success
+        {:ok, {:ok, %{"failed" => 0}}} -> :conflict
+        {:ok, {:error, :busy}} -> :busy
+        _ -> :failed
+      end
+
+    socket = update(socket, :agent_syncs, &Map.put(&1, id, outcome))
+
+    socket =
+      if outcome == :success,
+        do: update(socket, :selected_agents, &MapSet.delete(&1, id)),
+        else: socket
+
+    {:noreply, socket}
+  end
+
+  defp syncing?(syncs), do: Enum.any?(syncs, fn {_, state} -> state == :pending end)
+
+  defp sync_label(:pending), do: dgettext("admin", "Syncing skills from cloud…")
+  defp sync_label(:success), do: dgettext("admin", "Cloud sync complete.")
+  defp sync_label(:conflict), do: dgettext("admin", "Local skills with the same name were kept.")
+  defp sync_label(:busy), do: dgettext("admin", "Agent busy. Try again later.")
+  defp sync_label(:failed), do: dgettext("admin", "Skill sync failed or unconfirmed.")
+
+  @impl true
   def render(%{live_action: :show} = assigns) do
     ~H"""
     <div>
@@ -396,6 +479,7 @@ defmodule Backplane.Admin.HostAgentsLive do
         <.auth_tab
           :if={@active_tab == "auth"}
           entry={@entry}
+          token_name={@token_name}
           error={@token_error}
           revealed_token={@revealed_token}
         />
@@ -442,50 +526,72 @@ defmodule Backplane.Admin.HostAgentsLive do
   end
 
   def render(assigns) do
+    count = MapSet.size(assigns.selected_agents)
+    total = MapSet.size(assigns.eligible_agents)
+
+    state =
+      cond do
+        count == 0 -> "false"
+        count == total -> "true"
+        true -> "mixed"
+      end
+
+    assigns = assign(assigns, syncing: syncing?(assigns.agent_syncs), selection_state: state)
+
     ~H"""
     <div>
-      <div class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h1 class="text-2xl font-bold">{dgettext("navigation", "Host Agent Management")}</h1>
-          <p class="mt-1 text-sm text-on-surface-variant">
-            {dgettext("admin", "Durable host agents, their cached manager state, and the latest live connection metadata.")}
-          </p>
-        </div>
-
-        <.dm_btn
-          id="open-agent-modal"
-          type="button"
-          variant="primary"
-          size="sm"
-          phx-click="open_agent_modal"
-        >
-          {dgettext("admin", "Add Agent")}
-        </.dm_btn>
+      <div class="mb-6">
+        <h1 class="text-2xl font-bold">{dgettext("navigation", "Host Agent Management")}</h1>
+        <p class="mt-1 text-sm text-on-surface-variant">
+          {dgettext("admin", "Durable host agents, their cached manager state, and the latest live connection metadata.")}
+        </p>
       </div>
 
       <.token_notice :if={@generated_token} generated_token={@generated_token} />
 
-      <.enhance_data_grid id="host-agents-grid" class="overflow-x-auto rounded-md border border-outline-variant bg-surface-container">
+      <.enhance_data_grid id="host-agents-grid" class="overflow-x-auto" show_empty selected_count={MapSet.size(@selected_agents)}>
+        <:toolbar>
+          <.dm_tooltip :let={attrs} content={dgettext("admin", "Sync skills from cloud")} position="bottom">
+            <.dm_btn {attrs} id="sync-selected-agents" type="button" variant="ghost" size="xs" shape="circle"
+              aria-label={dgettext("admin", "Sync skills on selected agents")} disabled={@syncing or @selection_state == "false"}
+              phx-click="sync_selected_agents">
+              <.dm_mdi name="sync" class={["size-4", @syncing && "animate-spin"]} aria-hidden="true" />
+            </.dm_btn>
+          </.dm_tooltip>
+          <.dm_tooltip :let={attrs} content={dgettext("admin", "Add Agent")} position="bottom">
+            <.dm_btn {attrs} id="open-agent-modal" type="button" variant="primary" size="xs" shape="square"
+              aria-label={dgettext("admin", "Add Agent")} phx-click="open_agent_modal">
+              <.dm_mdi name="plus" class="size-4" aria-hidden="true" />
+            </.dm_btn>
+          </.dm_tooltip>
+        </:toolbar>
         <table id="host-agents-table" class="min-w-full text-sm">
           <thead class="bg-surface-container-high text-on-surface">
             <tr>
+              <th scope="col" class="px-3 py-2 text-center">
+                <input id="select-all-agents" type="checkbox" class="checkbox checkbox-sm" phx-hook="SkillConfigSelection"
+                  aria-label={dgettext("admin", "Select all agents available for skill sync")} aria-checked={@selection_state}
+                  checked={@selection_state == "true"} disabled={@syncing or MapSet.size(@eligible_agents) == 0}
+                  phx-click="select_agents" />
+              </th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Name")}</th>
               <th data-filter-options={JSON.encode!(enum_options(Enum.map(~w(online offline)a, &{&1, status_label(&1)})))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Connect IP")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Agent Version")}</th>
-              <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Targets")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Last Connected")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Last Sync")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Actions")}</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-outline-variant">
-            <tr :if={@agents == []}>
-              <td colspan="8" class="px-3 py-6 text-center text-on-surface-variant">
-                {dgettext("admin", "No host agents registered.")}
-              </td>
-            </tr>
             <tr :for={entry <- @agents} class="hover:bg-surface-container-high">
+              <td class="px-3 py-2 text-center">
+                <input type="checkbox" class="checkbox checkbox-sm" id={"select-agent-#{entry.host.id}"}
+                  aria-label={dgettext("admin", "Select %{name}", name: entry.host.name)}
+                  disabled={@syncing or not MapSet.member?(@eligible_agents, entry.host.id)}
+                  checked={MapSet.member?(@selected_agents, entry.host.id)}
+                  phx-click="select_agents" phx-value-id={entry.host.id} />
+              </td>
               <td class="px-3 py-2 align-top">
                 <span class="font-medium">{entry.host.name}</span>
               </td>
@@ -496,9 +602,14 @@ defmodule Backplane.Admin.HostAgentsLive do
               </td>
               <td class="px-3 py-2 align-top">{entry.connect_ip || "-"}</td>
               <td class="px-3 py-2 align-top">{agent_version(entry)}</td>
-              <td class="px-3 py-2 align-top">{targets_summary(entry)}</td>
               <td class="px-3 py-2 align-top">{relative_time(entry.connected_at)}</td>
-              <td class="px-3 py-2 align-top">{relative_time(entry.last_sync)}</td>
+              <td class="px-3 py-2 align-top">
+                {relative_time(entry.last_sync)}
+                <div :if={@agent_syncs[entry.host.id]} role="status"
+                  class={["text-xs", @agent_syncs[entry.host.id] in [:failed, :busy, :conflict] && "text-error"]}>
+                  {sync_label(@agent_syncs[entry.host.id])}
+                </div>
+              </td>
               <td class="px-3 py-2 align-top">
                 <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "View")} position="bottom">
                   <.dm_btn
@@ -537,10 +648,24 @@ defmodule Backplane.Admin.HostAgentsLive do
     end
   end
 
-  defp load_index(socket) do
+  defp refresh_agents(socket) do
+    agents = AgentManage.list_agents()
+
+    eligible =
+      for %{status: :online, skill_controls_supported: true, host: host} <- agents,
+          into: MapSet.new(),
+          do: host.id
+
     assign(socket,
+      agents: agents,
+      eligible_agents: eligible,
+      selected_agents: MapSet.intersection(socket.assigns.selected_agents, eligible)
+    )
+  end
+
+  defp load_index(socket) do
+    assign(refresh_agents(socket),
       current_path: "/system/host-agents",
-      agents: AgentManage.list_agents(),
       entry: nil,
       active_tab: "overview",
       agent_modal_open: false,
@@ -725,13 +850,19 @@ defmodule Backplane.Admin.HostAgentsLive do
 
       <.dm_card variant="bordered">
         <:title>{dgettext("user", "Auth Tokens")}</:title>
-        <p :if={@error} class="mb-3 text-sm text-error">{@error}</p>
+        <p :if={@error && is_nil(@token_name)} class="mb-3 text-sm text-error">{@error}</p>
 
-        <div :if={@entry.tokens == []} class="text-sm text-on-surface-variant">
-          {dgettext("user", "No tokens assigned.")}
-        </div>
-
-        <.enhance_data_grid id="agent-auth-grid" :if={@entry.tokens != []} class="overflow-x-auto">
+        <.enhance_data_grid id="agent-auth-grid" show_empty class="overflow-x-auto"
+          columns={[%{id: "name", expand: true}, %{id: "actions"}]}>
+          <:toolbar>
+            <.dm_tooltip :let={attrs} content={dgettext("user", "Create Token")} position="bottom">
+              <.dm_btn {attrs} id="open-agent-token-modal" type="button" variant="primary" shape="square" size="xs"
+                aria-label={dgettext("user", "Create Token")} aria-haspopup="dialog"
+                phx-click={JS.push("open_token_modal") |> JS.push_focus()}>
+                <.dm_mdi name="plus" class="size-4" aria-hidden="true" />
+              </.dm_btn>
+            </.dm_tooltip>
+          </:toolbar>
           <table id="agent-auth-table" class="min-w-full text-sm">
             <thead class="bg-surface-container-high text-on-surface">
               <tr>
@@ -778,20 +909,27 @@ defmodule Backplane.Admin.HostAgentsLive do
             </tbody>
           </table>
         </.enhance_data_grid>
+        <p :if={@entry.tokens == []} class="mt-3 text-sm text-on-surface-variant">
+          {dgettext("user", "No tokens assigned.")}
+        </p>
       </.dm_card>
 
-      <.dm_card variant="bordered">
+      <.dm_modal :if={@token_name} id="agent-token-modal" phx-hook="OpenAIServiceModal"
+        phx-remove={JS.pop_focus()} close_label={dgettext("common", "Close")}>
         <:title>{dgettext("user", "Create Token")}</:title>
-        <form id="create-agent-token-form" phx-submit="create_token" class="space-y-4">
-          <.dm_input
-            id="token-name"
-            name="token[name]"
-            label={dgettext("common", "Name")}
-            value={default_token_name(@entry.host)}
-          />
-          <.dm_btn type="submit" variant="primary" size="sm">{dgettext("user", "Create Token")}</.dm_btn>
-        </form>
-      </.dm_card>
+        <:body>
+          <.form for={%{}} id="create-agent-token-form" phx-submit="create_token">
+            <.dm_input id="token-name" name="token[name]" label={dgettext("common", "Name")}
+              value={@token_name} errors={List.wrap(@error)} autofocus />
+          </.form>
+        </:body>
+        <:footer>
+          <.dm_btn type="button" variant="ghost" phx-click="cancel">{dgettext("common", "Cancel")}</.dm_btn>
+          <.dm_btn type="submit" form="create-agent-token-form" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>
+            {dgettext("user", "Create Token")}
+          </.dm_btn>
+        </:footer>
+      </.dm_modal>
     </div>
     """
   end
@@ -802,10 +940,10 @@ defmodule Backplane.Admin.HostAgentsLive do
       <.dm_card variant="bordered">
         <:title>{dgettext("admin", "Hosted MCP")}</:title>
         <p class="mb-4 text-sm text-on-surface-variant">
-          {dgettext("admin", "Choose which MCP servers this host provides. Chrome DevTools also requires local CDP configuration.")}
+          {dgettext("admin", "Changes save automatically. Connected agents reload MCP settings. Chrome DevTools also requires local CDP configuration.")}
           <.link navigate={~p"/mcp/agent"} class="text-primary underline">{dgettext("admin", "Manage hosted MCP")}</.link>
         </p>
-        <.form for={%{}} as={:mcp} id="host-mcp-selection" phx-submit="save_host_mcp" class="space-y-4">
+        <.form for={%{}} as={:mcp} id="host-mcp-selection" phx-change="save_host_mcp" phx-auto-recover="ignore" class="space-y-4">
           <input type="hidden" name="mcp[present]" value="true" />
           <fieldset class="space-y-2">
             <legend class="sr-only">{dgettext("admin", "MCP servers for this host")}</legend>
@@ -825,22 +963,19 @@ defmodule Backplane.Admin.HostAgentsLive do
               <.dm_badge :if={!server.enabled} variant="warning" size="sm">{dgettext("admin", "Disabled in catalog")}</.dm_badge>
             </div>
           </fieldset>
-          <.dm_btn type="submit" size="sm" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>
-            {dgettext("admin", "Save MCP selection")}
-          </.dm_btn>
         </.form>
       </.dm_card>
 
       <.dm_card variant="bordered">
         <:title>{dgettext("admin", "Proxied MCP")}</:title>
         <p class="mb-4 text-sm text-on-surface-variant">
-          {dgettext("admin", "Check which globally enabled servers to disable on this host.")}
+          {dgettext("admin", "Check a server to disable it on this host. Changes save automatically.")}
           <.link navigate={~p"/mcp/agent/proxied"} class="text-primary underline">{dgettext("admin", "Manage global proxied MCPs")}</.link>
         </p>
         <p :if={@proxy_choices == []} class="text-sm text-on-surface-variant">
           {dgettext("admin", "No proxied MCP servers are enabled globally.")}
         </p>
-        <.form :if={@proxy_choices != []} for={%{}} as={:proxy} id="host-proxied-mcp-selection" phx-submit="save_host_proxy_exceptions" class="space-y-4">
+        <.form :if={@proxy_choices != []} for={%{}} as={:proxy} id="host-proxied-mcp-selection" phx-change="save_host_proxy_exceptions" phx-auto-recover="ignore" class="space-y-4">
           <input type="hidden" name="proxy[present]" value="true" />
           <fieldset class="space-y-2">
             <legend class="sr-only">{dgettext("admin", "Disable proxied MCP servers on this host")}</legend>
@@ -860,9 +995,6 @@ defmodule Backplane.Admin.HostAgentsLive do
               <.dm_badge :if={!server.proxied} variant="neutral" size="sm">{dgettext("admin", "Disabled globally")}</.dm_badge>
             </div>
           </fieldset>
-          <.dm_btn type="submit" size="sm" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>
-            {dgettext("admin", "Save host exceptions")}
-          </.dm_btn>
         </.form>
       </.dm_card>
     </div>

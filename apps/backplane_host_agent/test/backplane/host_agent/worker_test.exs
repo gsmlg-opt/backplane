@@ -1,7 +1,7 @@
 defmodule Backplane.HostAgent.WorkerTest do
   use ExUnit.Case, async: false
 
-  alias Backplane.HostAgent.{AgentChannel, Config, Installer, Manifest, Worker}
+  alias Backplane.HostAgent.{AgentChannel, Config, ConfiguredMCP, Installer, Manifest, Worker}
 
   defmodule FakeChannel do
     def push(_channel, event, payload) do
@@ -1485,6 +1485,32 @@ defmodule Backplane.HostAgent.WorkerTest do
 
     assert %{"ok" => false, "error" => "unavailable"} =
              manual_control(%{worker | channel: nil}, "refresh")
+  end
+
+  @tag :tmp_dir
+  test "reload from the joined channel fetches current MCP policy without syncing skills", %{
+    tmp_dir: tmp_dir
+  } do
+    previous = :sys.get_state(ConfiguredMCP)
+    on_exit(fn -> :sys.replace_state(ConfiguredMCP, fn _ -> previous end) end)
+    channel = %{caller: self(), topic: "host_agent:local"}
+    worker = state(config(tmp_dir))
+    desired = %{"mcp_servers" => [], "native_mcp_prefixes" => ["math"], "skills" => []}
+    Process.put({FakeChannel, "get_desired"}, {:ok, desired})
+
+    assert {:noreply, ^channel} = AgentChannel.handle_message("reload_mcp", %{}, channel)
+    assert_receive {:reload_mcp, _} = message
+    assert {:noreply, _} = Worker.handle_info(message, %{worker | channel: nil})
+    refute_received {:push, _, _}
+    assert {:noreply, ^worker} = Worker.handle_info(message, worker)
+    assert_received {:push, "get_desired", %{"skill_directories" => true}}
+    assert ConfiguredMCP.native_prefixes() == ["math"]
+    refute_received {:push, _, _}
+    refute File.exists?(worker.config.manifest_path)
+
+    Process.put({FakeChannel, "get_desired"}, {:error, :not_connected})
+    assert {:noreply, %{last_error: :not_connected}} = Worker.handle_info(message, worker)
+    assert ConfiguredMCP.native_prefixes() == ["math"]
   end
 
   @tag :tmp_dir

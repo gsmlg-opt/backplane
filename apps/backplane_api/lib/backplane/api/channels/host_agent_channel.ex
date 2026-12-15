@@ -13,7 +13,7 @@ defmodule Backplane.Api.HostAgentChannel do
   alias Backplane.MCP.{Dispatch, HostAgentProxy}
   alias Backplane.PubSubBroadcaster
   alias Backplane.Registry.ToolRegistry
-  alias Backplane.Skills.{AgentManage, DesiredState, Hosts, SyncStatuses}
+  alias Backplane.Skills.{AgentManage, AgentMcpServers, DesiredState, Hosts, SyncStatuses}
   alias Backplane.Transport.McpHandler
 
   @max_memory_event_batch_size 100
@@ -39,6 +39,7 @@ defmodule Backplane.Api.HostAgentChannel do
              })
            ) do
       PubSubBroadcaster.subscribe(PubSubBroadcaster.mcp_notifications_topic())
+      AgentMcpServers.subscribe_reload(host_id)
 
       format =
         if socket.serializer == Backplane.Api.HostETFSerializer, do: "etf_v1", else: "json_v2"
@@ -446,6 +447,11 @@ defmodule Backplane.Api.HostAgentChannel do
 
   def handle_info({:host_api_cancel, id}, socket) do
     Backplane.Api.HostApiChannel.cancel(socket, id)
+  end
+
+  def handle_info(:reload_mcp, socket) do
+    if active_token?(socket), do: push(socket, "reload_mcp", %{})
+    {:noreply, socket}
   end
 
   def handle_info({:mcp_notification, notification}, socket) do

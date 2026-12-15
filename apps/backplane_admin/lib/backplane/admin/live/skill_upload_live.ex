@@ -21,7 +21,7 @@ defmodule Backplane.Admin.SkillUploadLive do
        current_path: "/skills/upload",
        loading: true,
        skills: [],
-       uploading: false,
+       upload_open: false,
        upload_error: nil,
        detail_skill: nil
      )
@@ -64,22 +64,34 @@ defmodule Backplane.Admin.SkillUploadLive do
   @impl true
   def handle_event("refresh_grid", _params, socket), do: {:noreply, load_skills(socket)}
 
+  def handle_event("open-upload", _params, socket) do
+    {:noreply, assign(socket, upload_open: true, upload_error: nil)}
+  end
+
+  def handle_event("cancel", _params, socket) do
+    socket =
+      Enum.reduce(socket.assigns.uploads.archive.entries, socket, fn entry, acc ->
+        cancel_upload(acc, :archive, entry.ref)
+      end)
+
+    {:noreply, assign(socket, upload_open: false, upload_error: nil)}
+  end
+
   def handle_event("validate", _params, socket) do
-    {:noreply, socket}
+    {:noreply, assign(socket, upload_error: nil)}
   end
 
   def handle_event("upload", _params, socket) do
     entries = socket.assigns.uploads.archive.entries
 
     if entries == [] do
-      {:noreply, put_flash(socket, :error, dgettext("errors", "Please select a file to upload"))}
+      {:noreply,
+       assign(socket, :upload_error, dgettext("errors", "Please select a file to upload"))}
     else
       entry = hd(entries)
       filename = entry.client_name
 
       if valid_extension?(filename) do
-        socket = assign(socket, uploading: true, upload_error: nil)
-
         uploaded_files =
           consume_uploaded_entries(socket, :archive, fn %{path: path}, entry ->
             # Copy to a temp file since the upload path is transient
@@ -101,7 +113,7 @@ defmodule Backplane.Admin.SkillUploadLive do
 
                 {:noreply,
                  socket
-                 |> assign(uploading: false)
+                 |> assign(upload_open: false, upload_error: nil)
                  |> put_flash(
                    :info,
                    dngettext(
@@ -119,7 +131,7 @@ defmodule Backplane.Admin.SkillUploadLive do
 
                 {:noreply,
                  socket
-                 |> assign(uploading: false)
+                 |> assign(upload_open: false, upload_error: nil)
                  |> put_flash(
                    :info,
                    dgettext("admin", "Uploaded skill '%{name}' successfully", name: name)
@@ -127,34 +139,26 @@ defmodule Backplane.Admin.SkillUploadLive do
                  |> load_skills()}
 
               {:error, reason} ->
-                {:noreply,
-                 socket
-                 |> assign(uploading: false)
-                 |> put_flash(
-                   :error,
-                   dgettext("errors", "Upload failed: %{reason}", reason: format_error(reason))
-                 )}
+                message =
+                  dgettext("errors", "Upload failed: %{reason}", reason: format_error(reason))
+
+                {:noreply, assign(socket, :upload_error, message)}
             end
 
           _ ->
-            {:noreply,
-             socket
-             |> assign(uploading: false)
-             |> put_flash(:error, dgettext("errors", "No file was uploaded"))}
+            {:noreply, assign(socket, :upload_error, dgettext("errors", "No file was uploaded"))}
         end
       else
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           dgettext("errors", "Unsupported file type. Please upload .tar.gz, .tgz, or .zip")
-         )}
+        message =
+          dgettext("errors", "Unsupported file type. Please upload .tar.gz, .tgz, or .zip")
+
+        {:noreply, assign(socket, :upload_error, message)}
       end
     end
   end
 
   def handle_event("cancel-upload", %{"ref" => ref}, socket) do
-    {:noreply, cancel_upload(socket, :archive, ref)}
+    {:noreply, socket |> cancel_upload(:archive, ref) |> assign(upload_error: nil)}
   end
 
   def handle_event("delete", %{"id" => id}, socket) do
@@ -444,70 +448,68 @@ defmodule Backplane.Admin.SkillUploadLive do
         </div>
       </div>
 
-      <%!-- Upload form --%>
-      <.dm_card variant="bordered" class="mb-6">
+      <.dm_modal :if={@upload_open} id="skill-upload-modal" phx-hook="OpenAIServiceModal"
+        phx-remove={JS.pop_focus()} close_label={dgettext("common", "Close")}>
         <:title>{dgettext("admin", "Upload Skill Package")}</:title>
-        <form
-          id="upload-form"
-          phx-submit="upload"
-          phx-change="validate"
-        >
-          <div
-            class="relative border-2 border-dashed border-outline-variant rounded-lg p-8 text-center transition-colors hover:border-primary hover:bg-primary/5"
-            phx-drop-target={@uploads.archive.ref}
+        <:body>
+          <form
+            id="upload-form"
+            phx-submit="upload"
+            phx-change="validate"
           >
-            <.dm_mdi name="cloud-upload" class="w-12 h-12 mx-auto text-on-surface-variant mb-3" />
-            <p class="text-on-surface font-medium mb-1">
-              {dgettext("admin", "Drag & drop a skill package here")}
-            </p>
-            <p class="text-sm text-on-surface-variant mb-4">
-              {dgettext("admin", "or click to browse — accepts .tar.gz, .tgz, .zip (max 50 MB)")}
-            </p>
-            <label class="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-on-primary cursor-pointer hover:bg-primary/90 transition-colors text-sm font-medium">
-              <.dm_mdi name="folder-open" class="w-4 h-4" />
-              {dgettext("admin", "Choose File")}
-              <.live_file_input upload={@uploads.archive} class="sr-only" />
-            </label>
-          </div>
-
-          <%!-- Selected file preview --%>
-          <div :for={entry <- @uploads.archive.entries} class="mt-4 flex items-center gap-3 p-3 rounded-lg bg-surface-container">
-            <.dm_mdi name="file-document" class="w-6 h-6 text-primary shrink-0" />
-            <div class="flex-1 min-w-0">
-              <p class="text-sm font-medium text-on-surface truncate">{entry.client_name}</p>
-              <p class="text-xs text-on-surface-variant">{format_size(entry.client_size)}</p>
+            <div
+              class="relative border-2 border-dashed border-outline-variant rounded-lg p-8 text-center transition-colors hover:border-primary hover:bg-primary/5"
+              phx-drop-target={@uploads.archive.ref}
+            >
+              <.dm_mdi name="cloud-upload" class="w-12 h-12 mx-auto text-on-surface-variant mb-3" />
+              <p class="text-on-surface font-medium mb-1">
+                {dgettext("admin", "Drag & drop a skill package here")}
+              </p>
+              <p class="text-sm text-on-surface-variant mb-4">
+                {dgettext("admin", "or click to browse — accepts .tar.gz, .tgz, .zip (max 50 MB)")}
+              </p>
+              <label class="focus-within:ring-2 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-on-primary cursor-pointer hover:bg-primary/90 transition-colors text-sm font-medium">
+                <.dm_mdi name="folder-open" class="w-4 h-4" />
+                {dgettext("admin", "Choose File")}
+                <.live_file_input upload={@uploads.archive} class="sr-only" autofocus />
+              </label>
             </div>
-            <button
-              type="button"
-              phx-click="cancel-upload"
-              phx-value-ref={entry.ref}
-              class="p-1 rounded hover:bg-error/10 text-on-surface-variant hover:text-error transition-colors"
-              aria-label={dgettext("admin", "Remove file")}
-            >
-              <.dm_mdi name="close" class="w-5 h-5" />
-            </button>
-          </div>
 
-          <%!-- Upload errors --%>
-          <div :for={err <- upload_errors(@uploads.archive)} class="mt-2 text-sm text-error">
-            {upload_error_to_string(err)}
-          </div>
+            <%!-- Selected file preview --%>
+            <div :for={entry <- @uploads.archive.entries} class="mt-4 flex items-center gap-3 p-3 rounded-lg bg-surface-container">
+              <.dm_mdi name="file-document" class="w-6 h-6 text-primary shrink-0" />
+              <div class="flex-1 min-w-0">
+                <p class="text-sm font-medium text-on-surface truncate">{entry.client_name}</p>
+                <p class="text-xs text-on-surface-variant">{format_size(entry.client_size)}</p>
+              </div>
+              <button
+                type="button"
+                phx-click="cancel-upload"
+                phx-value-ref={entry.ref}
+                class="p-1 rounded hover:bg-error/10 text-on-surface-variant hover:text-error transition-colors"
+                aria-label={dgettext("admin", "Remove file")}
+              >
+                <.dm_mdi name="close" class="w-5 h-5" />
+              </button>
+            </div>
 
-          <div class="mt-4 flex gap-2">
-            <.dm_btn
-              type="submit"
-              variant="primary"
-              size="sm"
-              disabled={@uploads.archive.entries == [] or @uploading}
-            >
-              <.dm_mdi :if={@uploading} name="loading" class="w-4 h-4 animate-spin mr-1" />
-              {if @uploading,
-                do: dgettext("admin", "Uploading…"),
-                else: dgettext("admin", "Upload")}
-            </.dm_btn>
-          </div>
-        </form>
-      </.dm_card>
+            <p :if={@upload_error} role="alert" class="mt-2 text-sm text-error">{@upload_error}</p>
+            <p :for={{_, err} <- @uploads.archive.errors} role="alert" class="mt-2 text-sm text-error">
+              {upload_error_to_string(err)}
+            </p>
+          </form>
+        </:body>
+        <:footer>
+          <.dm_btn type="button" variant="ghost" command="close" commandfor="skill-upload-modal">
+            {dgettext("common", "Cancel")}
+          </.dm_btn>
+          <.dm_btn type="submit" form="upload-form" variant="primary"
+            disabled={@uploads.archive.entries == [] or @uploads.archive.errors != []}
+            phx-disable-with={dgettext("admin", "Uploading…")}>
+            {dgettext("admin", "Upload")}
+          </.dm_btn>
+        </:footer>
+      </.dm_modal>
 
       <%!-- Detail panel --%>
       <.dm_card :if={@detail_skill} variant="bordered" class="mb-6">
@@ -579,11 +581,16 @@ defmodule Backplane.Admin.SkillUploadLive do
       </.dm_card>
 
       <%!-- Skills list --%>
-      <div :if={@skills == [] and not @loading} class="text-on-surface-variant py-12 text-center">
-        {dgettext("admin", "No uploaded skills yet. Upload a package above or push via the API.")}
-      </div>
-
-      <.admin_data_grid :if={@skills != []} id="upload-skills-table" data={@skills} hover zebra>
+      <.admin_data_grid id="upload-skills-table" data={@skills} show_empty hover zebra>
+        <:toolbar>
+          <.dm_tooltip :let={attrs} content={dgettext("admin", "Upload Skill Package")} position="bottom">
+            <.dm_btn {attrs} id="open-skill-upload" type="button" variant="primary" size="xs" shape="square"
+              aria-label={dgettext("admin", "Upload Skill Package")} aria-haspopup="dialog"
+              phx-click={JS.push("open-upload") |> JS.push_focus()}>
+              <.dm_mdi name="upload" class="size-4" aria-hidden="true" />
+            </.dm_btn>
+          </.dm_tooltip>
+        </:toolbar>
         <:col :let={skill} label={dgettext("common", "Name")}>
           <.link patch={~p"/skills/upload/#{skill.id}"} class="font-medium text-primary hover:underline">
             {skill.name}
@@ -652,6 +659,9 @@ defmodule Backplane.Admin.SkillUploadLive do
           </div>
         </:col>
       </.admin_data_grid>
+      <p :if={@skills == [] and not @loading} class="text-on-surface-variant py-6 text-center">
+        {dgettext("admin", "No uploaded skills yet. Use the upload button in the toolbar or push via the API.")}
+      </p>
     </div>
     """
   end

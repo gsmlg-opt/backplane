@@ -3,10 +3,79 @@ defmodule Backplane.Skills.HostSkillActions do
 
   alias Backplane.SkillProtocol.TemporaryStorage
   alias Backplane.Skills
-  alias Backplane.Skills.AgentManage
+  alias Backplane.Skills.{AgentManage, HostSkillSelection}
 
   @chunk_bytes 192 * 1024
   @max_archive_bytes 16 * 1024 * 1024
+
+  @doc "Refresh all scanned roots and return the exact entries to confirm before a reset."
+  def prepare_reset(host_id) do
+    with {:ok, previous} <- AgentManage.get_agent(host_id),
+         {:ok, _} <- request(host_id, "refresh", %{}),
+         {:ok, current} <- AgentManage.get_agent(host_id) do
+      cond do
+        not current.skill_actions_supported ->
+          {:error, :unsupported}
+
+        not current.skill_inventory_current or current.pid != previous.pid or
+            current.skill_inventory_reported_at == previous.skill_inventory_reported_at ->
+          {:error, :incomplete_inventory}
+
+        HostSkillSelection.settings(current.host)["directories"] == [] ->
+          {:error, :no_deployment_directory}
+
+        true ->
+          reset_entries(current.skill_inventory)
+      end
+    end
+  end
+
+  defp reset_entries(%{
+         "truncated" => false,
+         "directories" => dirs,
+         "active_directories" => active
+       }) do
+    cond do
+      active == [] ->
+        {:error, :no_deployment_directory}
+
+      Enum.any?(dirs, &(&1["status"] == "unavailable")) or
+          active -- Enum.map(dirs, & &1["path"]) != [] ->
+        {:error, :incomplete_inventory}
+
+      true ->
+        entries =
+          for dir <- dirs,
+              skill <- dir["skills"],
+              do: %{"path" => dir["path"], "name" => skill["name"]}
+
+        {:ok, Enum.sort_by(entries, &{&1["path"], &1["name"]})}
+    end
+  end
+
+  defp reset_entries(_inventory), do: {:error, :incomplete_inventory}
+
+  @doc "Recheck the preview, delete through the agent's protected operations, then sync."
+  def reset(host_id, confirmed_entries) do
+    # Closing the admin page after deletion starts must not cancel the subsequent sync.
+    Backplane.Skills.HostResetSupervisor
+    |> Task.Supervisor.async_nolink(fn -> reset_and_sync(host_id, confirmed_entries) end)
+    |> Task.await(:infinity)
+  end
+
+  defp reset_and_sync(host_id, confirmed_entries) do
+    with {:ok, ^confirmed_entries} <- prepare_reset(host_id),
+         %{failed: []} <- run(host_id, :delete, confirmed_entries) do
+      case request(host_id, "sync", %{}) do
+        {:ok, counts} -> {:ok, counts}
+        {:error, _} -> {:error, :sync_failed}
+      end
+    else
+      {:ok, _} -> {:error, :inventory_changed}
+      {:error, _} = error -> error
+      %{failed: _} -> {:error, :delete_failed}
+    end
+  end
 
   def run(host_id, action, entries) when action in [:delete, :upload] and is_list(entries) do
     {results, _removed} =

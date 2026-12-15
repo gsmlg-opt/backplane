@@ -43,6 +43,12 @@ defmodule Backplane.HostAgent.AgentChannel do
   def handle_message(event, _payload, state) when event in ["phx_error", "phx_close"],
     do: {:stop, :normal, state}
 
+  def handle_message("reload_mcp", _payload, %{topic: "host_agent:" <> _, caller: worker} = state)
+      when is_pid(worker) do
+    send(worker, {:reload_mcp, self()})
+    {:noreply, state}
+  end
+
   def handle_message("plugin_call", payload, state) when is_map(payload) do
     Helpers.handle_push_cast(
       {"plugin_call_result", wire_plugin_result(payload)},
