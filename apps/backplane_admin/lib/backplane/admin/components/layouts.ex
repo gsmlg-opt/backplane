@@ -35,33 +35,33 @@ defmodule Backplane.Admin.Layouts do
           %{
             id: "overview",
             label: dgettext("navigation", "Overview"),
-            icon: "view-dashboard-outline",
+            icon: "ui:dashboard",
             items: [
               %{
                 label: dgettext("navigation", "Overview"),
                 path: "/dashboard/overview",
-                icon: "view-dashboard-outline",
+                icon: "ui:dashboard",
                 match: :exact
               },
               %{
                 label: dgettext("navigation", "LLM Usage"),
                 path: "/dashboard/usage/llm",
-                icon: "chart-line"
+                icon: "ui:chart-line"
               },
               %{
                 label: dgettext("navigation", "Image Usage"),
                 path: "/dashboard/usage/images",
-                icon: "image-outline"
+                icon: "ui:image"
               },
               %{
                 label: dgettext("navigation", "Audio Usage"),
                 path: "/dashboard/usage/audio",
-                icon: "account-voice"
+                icon: "ui:user-voice"
               },
               %{
                 label: dgettext("navigation", "Decision Usage"),
                 path: "/dashboard/usage/decisions",
-                icon: "source-branch"
+                icon: "ui:git-branch"
               },
               %{
                 label: dgettext("navigation", "Embedding Usage"),
@@ -71,59 +71,59 @@ defmodule Backplane.Admin.Layouts do
               %{
                 label: dgettext("navigation", "MCP Usage"),
                 path: "/dashboard/usage/mcp",
-                icon: "chart-bar"
+                icon: "ui:chart-bar"
               },
               %{
                 label: dgettext("navigation", "Client Usage"),
                 path: "/dashboard/usage/clients",
-                icon: "account-chart"
+                icon: "ui:chart-bar"
               }
             ]
           },
           %{
             label: dgettext("navigation", "Plan Usage"),
             path: "/dashboard/usage/plans",
-            icon: "chart-donut"
+            icon: "ui:chart-donut"
           },
           %{
             label: dgettext("navigation", "API Usage"),
             path: "/dashboard/usage/api",
-            icon: "chart-line"
+            icon: "ui:chart-line"
           }
         ]
 
       :llama ->
         [
-          %{label: dgettext("navigation", "Providers"), path: "/llama/providers", icon: "cloud"},
+          %{label: dgettext("navigation", "Providers"), path: "/llama/providers", icon: "ui:cloud"},
           %{
             label: dgettext("navigation", "LLM"),
             path: "/llama/llm",
-            icon: "message-text-outline"
+            icon: "ui:chat-text"
           },
           %{
             label: dgettext("navigation", "Model Alias"),
             path: "/llama/model-aliases",
-            icon: "tune-vertical"
+            icon: "ui:sliders"
           },
           %{
             label: dgettext("navigation", "Codex Catalog"),
             path: "/llama/codex-catalog",
-            icon: "robot-outline"
+            icon: "ui:agent"
           },
           %{
             label: dgettext("navigation", "Session Titles"),
             path: "/llama/titles",
-            icon: "format-title"
+            icon: "ui:heading"
           },
           %{
             label: dgettext("navigation", "Decisions"),
             path: "/llama/openai/decisions",
-            icon: "source-branch"
+            icon: "ui:git-branch"
           },
           %{
             label: dgettext("navigation", "Images"),
             path: "/llama/openai/images",
-            icon: "image-outline"
+            icon: "ui:image"
           },
           %{
             label: dgettext("navigation", "Embeddings"),
@@ -133,12 +133,12 @@ defmodule Backplane.Admin.Layouts do
           %{
             label: dgettext("navigation", "Text to Speech"),
             path: "/llama/openai/speech",
-            icon: "account-voice"
+            icon: "ui:user-voice"
           },
           %{
             label: dgettext("navigation", "Transcription"),
             path: "/llama/openai/transcription",
-            icon: "microphone"
+            icon: "ui:microphone"
           },
           %{
             label: dgettext("navigation", "Realtime"),
@@ -148,23 +148,23 @@ defmodule Backplane.Admin.Layouts do
           %{
             label: dgettext("navigation", "Live"),
             path: "/llama/openai/live",
-            icon: "waveform"
+            icon: "ui:activity"
           }
         ]
 
       :mcp ->
         [
-          %{label: dgettext("navigation", "Managed MCP"), path: "/mcp/managed", icon: "server"},
+          %{label: dgettext("navigation", "Managed MCP"), path: "/mcp/managed", icon: "ui:server"},
           %{
             label: dgettext("navigation", "Upstream MCP"),
             path: "/mcp/upstreams",
-            icon: "application-braces"
+            icon: "ui:code"
           },
-          %{label: dgettext("navigation", "Host Agent MCP"), path: "/mcp/agent", icon: "robot"},
+          %{label: dgettext("navigation", "Host Agent MCP"), path: "/mcp/agent", icon: "ui:agent"},
           %{
             label: dgettext("navigation", "MCP Inspector"),
             path: "/mcp/inspector",
-            icon: "magnify-scan"
+            icon: "ui:search"
           }
         ]
 
@@ -174,24 +174,24 @@ defmodule Backplane.Admin.Layouts do
             label: dgettext("navigation", "Overview"),
             path: "/memory",
             match: :exact,
-            icon: "brain"
+            icon: "ui:brain"
           },
           %{
             label: dgettext("navigation", "Records"),
             path: "/memory/records",
-            icon: "notebook-outline"
+            icon: "ui:file-text"
           },
           %{
             label: dgettext("navigation", "Events"),
             path: "/memory/events",
-            icon: "timeline-clock-outline"
+            icon: "ui:timeline"
           },
           %{
             label: dgettext("navigation", "Sessions"),
             path: "/memory/sessions",
-            icon: "account-clock-outline"
+            icon: "ui:history"
           },
-          %{label: dgettext("navigation", "Config"), path: "/memory/config", icon: "tune-variant"}
+          %{label: dgettext("navigation", "Config"), path: "/memory/config", icon: "ui:sliders"}
         ]
 
       :plugins ->
@@ -205,12 +205,12 @@ defmodule Backplane.Admin.Layouts do
             label: dgettext("navigation", "Catalog"),
             path: "/plugins",
             match: :exact,
-            icon: "puzzle-outline"
+            icon: "ui:puzzle"
           },
           %{
             label: dgettext("navigation", "Craft"),
             path: "/plugins/craft",
-            icon: "hammer-wrench"
+            icon: "ui:tool"
           },
           %{
             label: dgettext("navigation", "Upstreams"),
@@ -225,30 +225,30 @@ defmodule Backplane.Admin.Layouts do
             label: dgettext("navigation", "Overview"),
             path: "/skills",
             match: :exact,
-            icon: "view-dashboard-outline"
+            icon: "ui:dashboard"
           },
           %{
             label: dgettext("navigation", "Skills"),
             path: "/skills/browse",
-            icon: "book-open-variant"
+            icon: "ui:book-open"
           },
-          %{label: dgettext("navigation", "Config"), path: "/skills/config", icon: "cog-outline"},
+          %{label: dgettext("navigation", "Config"), path: "/skills/config", icon: "ui:settings"},
           %{
             label: dgettext("navigation", "Metadata"),
             path: "/skills/metadata",
-            icon: "tag-multiple"
+            icon: "ui:tags"
           },
           %{
             label: dgettext("navigation", "Upstream"),
             path: "/skills/upstream",
-            icon: "cloud-download"
+            icon: "ui:cloud-download"
           },
           %{
             label: dgettext("navigation", "Draft"),
             path: "/skills/draft",
-            icon: "pencil-box-outline"
+            icon: "ui:edit"
           },
-          %{label: dgettext("navigation", "Upload"), path: "/skills/upload", icon: "upload"}
+          %{label: dgettext("navigation", "Upload"), path: "/skills/upload", icon: "ui:upload"}
         ]
 
       :auth ->
@@ -256,7 +256,7 @@ defmodule Backplane.Admin.Layouts do
           %{
             label: dgettext("navigation", "Overview"),
             path: "/auth/overview",
-            icon: "view-dashboard-outline"
+            icon: "ui:dashboard"
           },
           %{
             label: dgettext("navigation", "Sign-in Providers"),
@@ -266,7 +266,7 @@ defmodule Backplane.Admin.Layouts do
           %{
             id: "oauth",
             label: dgettext("navigation", "OAuth"),
-            icon: "shield-key",
+            icon: "ui:shield-key",
             items: [
               %{
                 label: dgettext("navigation", "Providers"),
@@ -276,44 +276,44 @@ defmodule Backplane.Admin.Layouts do
               %{
                 label: dgettext("navigation", "Clients"),
                 path: "/auth/oauth/clients",
-                icon: "application-braces"
+                icon: "ui:code"
               },
               %{
                 label: dgettext("navigation", "Client Policies"),
                 path: "/auth/oauth/client-policies",
-                icon: "shield-check"
+                icon: "ui:shield-check"
               },
               %{
                 label: dgettext("navigation", "Tokens"),
                 path: "/auth/oauth/tokens",
-                icon: "key-chain"
+                icon: "ui:keyring"
               },
               %{
                 label: dgettext("navigation", "Scopes"),
                 path: "/auth/oauth/scopes",
-                icon: "format-list-checks"
+                icon: "ui:list-check"
               },
               %{
                 label: dgettext("navigation", "Protocol Support"),
                 path: "/auth/oauth/protocol-support",
-                icon: "protocol"
+                icon: "ui:api"
               }
             ]
           },
           %{
             id: "rbac",
             label: dgettext("navigation", "RBAC"),
-            icon: "account-key",
+            icon: "ui:shield-key",
             items: [
               %{
                 label: dgettext("navigation", "Users"),
                 path: "/auth/rbac/users",
-                icon: "account-group"
+                icon: "ui:users"
               },
               %{
                 label: dgettext("navigation", "Roles"),
                 path: "/auth/rbac/roles",
-                icon: "account-cog"
+                icon: "ui:user-settings"
               },
               %{
                 label: dgettext("navigation", "Assignments"),
@@ -322,7 +322,7 @@ defmodule Backplane.Admin.Layouts do
               }
             ]
           },
-          %{label: dgettext("navigation", "Audit"), path: "/auth/audit", icon: "text-box-search"}
+          %{label: dgettext("navigation", "Audit"), path: "/auth/audit", icon: "ui:logs"}
         ]
 
       :system ->
@@ -330,49 +330,49 @@ defmodule Backplane.Admin.Layouts do
           %{
             label: dgettext("navigation", "Config"),
             path: "/system/config",
-            icon: "tune-variant"
+            icon: "ui:sliders"
           },
           %{
             label: dgettext("navigation", "Clients"),
             path: "/system/clients",
-            icon: "account-group"
+            icon: "ui:users"
           },
           %{
             label: dgettext("navigation", "Endpoints"),
             path: "/system/endpoints",
-            icon: "lan-connect"
+            icon: "ui:connection"
           },
           %{
             label: dgettext("navigation", "Credentials"),
             path: "/system/credentials",
-            icon: "key-variant"
+            icon: "ui:key"
           },
           %{
             label: dgettext("navigation", "Host Agents"),
             path: "/system/host-agents",
-            icon: "server"
+            icon: "ui:server"
           },
           %{
             id: "monitor",
             label: dgettext("navigation", "Monitor"),
-            icon: "monitor-eye",
+            icon: "ui:monitor",
             items: [
               %{
                 label: dgettext("navigation", "Plan Usage"),
                 path: "/system/monitor/plans",
-                icon: "chart-donut"
+                icon: "ui:chart-donut"
               },
               %{
                 label: dgettext("navigation", "API Usage"),
                 path: "/system/monitor/api-usage",
-                icon: "chart-line"
+                icon: "ui:chart-line"
               }
             ]
           },
           %{
             id: "diagnostics",
             label: dgettext("navigation", "Diagnostics"),
-            icon: "pulse",
+            icon: "ui:activity",
             items: [
               %{
                 label: dgettext("navigation", "Issues"),
@@ -391,44 +391,44 @@ defmodule Backplane.Admin.Layouts do
               %{
                 label: dgettext("navigation", "Collection Health"),
                 path: "/system/diagnostics/health",
-                icon: "heart-pulse"
+                icon: "ui:activity"
               },
               %{
                 label: dgettext("navigation", "Analysis Settings"),
                 path: "/system/diagnostics/settings",
-                icon: "cog-outline"
+                icon: "ui:settings"
               },
               %{
                 label: dgettext("navigation", "Fix Verification"),
                 path: "/system/diagnostics/resolutions",
-                icon: "check-decagram-outline"
+                icon: "ui:certificate"
               }
             ]
           },
           %{
             id: "log",
             label: dgettext("navigation", "Log"),
-            icon: "text-box-search",
+            icon: "ui:logs",
             items: [
               %{
                 label: dgettext("navigation", "LLM Log"),
                 path: "/system/logs/llm",
-                icon: "chart-line"
+                icon: "ui:chart-line"
               },
               %{
                 label: dgettext("navigation", "Image Logs"),
                 path: "/system/logs/images",
-                icon: "image-outline"
+                icon: "ui:image"
               },
               %{
                 label: dgettext("navigation", "Audio Logs"),
                 path: "/system/logs/audio",
-                icon: "account-voice"
+                icon: "ui:user-voice"
               },
               %{
                 label: dgettext("navigation", "Decision Logs"),
                 path: "/system/logs/decisions",
-                icon: "source-branch"
+                icon: "ui:git-branch"
               },
               %{
                 label: dgettext("navigation", "Embedding Logs"),
@@ -438,17 +438,17 @@ defmodule Backplane.Admin.Layouts do
               %{
                 label: dgettext("navigation", "MCP Log"),
                 path: "/system/logs/mcp",
-                icon: "chart-bar"
+                icon: "ui:chart-bar"
               },
               %{
                 label: dgettext("navigation", "Audit Log"),
                 path: "/system/logs/audit",
-                icon: "text-box-search-outline"
+                icon: "ui:logs"
               },
               %{
                 label: dgettext("navigation", "Job"),
                 path: "/system/logs/jobs",
-                icon: "cog-clockwise"
+                icon: "ui:workflow"
               },
               %{label: dgettext("navigation", "Sink"), path: "/system/logs/sinks", icon: "pipe"}
             ]
@@ -462,37 +462,37 @@ defmodule Backplane.Admin.Layouts do
       public_accounts: %{
         label: dgettext("admin", "Public accounts"),
         path: ~p"/system/config/public-accounts",
-        icon: "account-group-outline"
+        icon: "ui:users"
       },
       public_reads: %{
         label: dgettext("admin", "Public reads"),
         path: ~p"/system/config/public-reads",
-        icon: "earth"
+        icon: "ui:globe"
       },
       mcp_tool_names: %{
         label: dgettext("admin", "MCP tool names"),
         path: ~p"/system/config/mcp-tool-names",
-        icon: "code-tags"
+        icon: "ui:code"
       },
       api_usage: %{
         label: dgettext("admin", "API Usage fetching"),
         path: ~p"/system/config/api-usage",
-        icon: "chart-line"
+        icon: "ui:chart-line"
       },
       secrethub: %{
         label: dgettext("admin", "SecretHub sync"),
         path: ~p"/system/config/secrethub",
-        icon: "key-variant"
+        icon: "ui:key"
       },
       proxies: %{
         label: dgettext("navigation", "Proxies"),
         path: ~p"/system/config/proxies",
-        icon: "lan-connect"
+        icon: "ui:connection"
       },
       appearance: %{
         label: dgettext("navigation", "Appearance"),
         path: ~p"/system/config/appearance",
-        icon: "palette-outline"
+        icon: "ui:palette"
       }
     ]
   end
@@ -518,7 +518,7 @@ defmodule Backplane.Admin.Layouts do
           )
         ]}
       >
-        <.dm_mdi name={item.icon} class="h-4 w-4 shrink-0" aria-hidden="true" />
+        <.dm_icon_compat name={item.icon} class="h-4 w-4 shrink-0" aria-hidden="true" />
         {item.label}
       </.link>
     </div>
