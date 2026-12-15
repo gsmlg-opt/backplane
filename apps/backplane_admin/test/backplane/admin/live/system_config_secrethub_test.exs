@@ -1,7 +1,7 @@
 defmodule Backplane.Admin.SystemConfigSecretHubTest do
   use Backplane.Admin.LiveCase, async: false
 
-  alias Backplane.Admin.{Audit, SystemConfigLive}
+  alias Backplane.Admin.Audit
   alias Backplane.Repo
   alias Backplane.SecretHub.{Publication, Sync}
   alias Backplane.Settings
@@ -23,7 +23,7 @@ defmodule Backplane.Admin.SystemConfigSecretHubTest do
   end
 
   test "sync is off by default and explains what is published", %{conn: conn} do
-    {:ok, view, html} = live(conn, "/system/config")
+    {:ok, view, html} = live(conn, "/system/config/secrethub")
 
     refute has_element?(view, "#secrethub-sync-enabled[checked]")
     assert has_element?(view, "#secrethub-sync-now[disabled]")
@@ -32,7 +32,7 @@ defmodule Backplane.Admin.SystemConfigSecretHubTest do
   end
 
   test "enabling and the socket path persist with setting-only audit targets", %{conn: conn} do
-    {:ok, view, _html} = live_isolated(conn, SystemConfigLive)
+    {:ok, view, _html} = live(conn, "/system/config/secrethub")
 
     view |> form("#secrethub-sync-form", secrethub: %{enabled: "true"}) |> render_change()
     assert Sync.enabled?()
@@ -74,7 +74,7 @@ defmodule Backplane.Admin.SystemConfigSecretHubTest do
       last_error: "forbidden"
     })
 
-    {:ok, view, html} = live(conn, "/system/config")
+    {:ok, view, html} = live(conn, "/system/config/secrethub")
 
     assert has_element?(view, "#secrethub-sync-errors", "failing-key: forbidden")
     assert html =~ "1 failing"

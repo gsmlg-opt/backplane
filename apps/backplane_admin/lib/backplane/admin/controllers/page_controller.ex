@@ -13,6 +13,12 @@ defmodule Backplane.Admin.PageController do
   def legacy_audio(conn, _params), do: redirect(conn, to: ~p"/llama/audio")
   def legacy_plugin_sources(conn, _params), do: redirect(conn, to: ~p"/plugins/upstreams")
   def legacy_plugin_releases(conn, _params), do: redirect(conn, to: ~p"/plugins")
+  def legacy_appearance(conn, _params), do: redirect(conn, to: ~p"/system/config/appearance")
+  def legacy_proxies(conn, _params), do: redirect(conn, to: ~p"/system/config/proxies")
+  def legacy_proxy_new(conn, _params), do: redirect(conn, to: ~p"/system/config/proxies/new")
+
+  def legacy_proxy_edit(conn, %{"id" => id}),
+    do: redirect(conn, to: ~p"/system/config/proxies/#{id}/edit")
 
   def legacy_openai(conn, %{"kind" => kind})
       when kind in ~w(decisions images speech transcription realtime) do

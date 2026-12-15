@@ -10,8 +10,27 @@ defmodule Backplane.Admin.OutboundProxiesLiveTest do
   alias Backplane.Settings.Credentials
   alias Backplane.Skills.SkillSources
 
+  test "the empty grid opens Add from the toolbar and cancel leaves the list empty", %{conn: conn} do
+    {:ok, view, _} = live(conn, "/system/config/proxies")
+    refute has_element?(view, "#outbound-proxy-form")
+
+    view
+    |> element(~s(#outbound-proxies-grid [data-grid-toolbar] a[aria-label="Add proxy"]))
+    |> render_click()
+
+    assert_patch(view, "/system/config/proxies/new")
+    assert has_element?(view, "#outbound-proxy-form")
+    render_hook(view, "cancel", %{})
+    assert_patch(view, "/system/config/proxies")
+    refute has_element?(view, "#outbound-proxy-form")
+    assert OutboundProxies.list() == []
+  end
+
   test "adds, edits and deletes named proxies and protects referenced proxies", %{conn: conn} do
-    {:ok, view, _html} = live(conn, "/system/proxies/new")
+    {:ok, view, _html} = live(conn, "/system/config/proxies/new")
+
+    assert has_element?(view, ~s(#system-config-nav a[aria-current="page"]), "Proxies")
+    assert has_element?(view, ~s(#admin-sidebar-navigation[data-active-nav="system-config"]))
 
     html =
       view
@@ -28,7 +47,7 @@ defmodule Backplane.Admin.OutboundProxiesLiveTest do
     })
     |> render_submit()
 
-    assert_patch(view, "/system/proxies")
+    assert_patch(view, "/system/config/proxies")
     assert [office] = OutboundProxies.list()
     assert has_element?(view, "#outbound-proxies tbody td", "Office")
 
@@ -38,7 +57,7 @@ defmodule Backplane.Admin.OutboundProxiesLiveTest do
         url: "http://backup.example:3128"
       })
 
-    render_patch(view, "/system/proxies/#{office.id}/edit")
+    render_patch(view, "/system/config/proxies/#{office.id}/edit")
 
     view
     |> form("#outbound-proxy-form", %{
@@ -46,7 +65,7 @@ defmodule Backplane.Admin.OutboundProxiesLiveTest do
     })
     |> render_submit()
 
-    assert_patch(view, "/system/proxies")
+    assert_patch(view, "/system/config/proxies")
     assert OutboundProxies.get(office.id).url == "http://proxy.example:8080"
 
     {:ok, upstream} =
@@ -175,7 +194,7 @@ defmodule Backplane.Admin.OutboundProxiesLiveTest do
       record = Repo.get_by!(schema, name: name)
       assert record.outbound_proxy_id == one.id
 
-      {:ok, proxies, _} = live(conn, "/system/proxies")
+      {:ok, proxies, _} = live(conn, "/system/config/proxies")
       assert render_click(proxies, "delete", %{"id" => one.id}) =~ "This proxy is in use."
       assert OutboundProxies.get(one.id)
 

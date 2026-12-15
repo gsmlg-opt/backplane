@@ -57,7 +57,7 @@ defmodule Backplane.Admin.SidebarSessionTest do
     conn: conn,
     session_id: session_id
   } do
-    {:ok, view, _html} = live(recycle(conn), "/system/appearance")
+    {:ok, view, _html} = live(recycle(conn), "/system/config/appearance")
     assert has_element?(view, ~s(#admin-sidebar-session[data-sidebar-collapsed="false"]))
 
     assert has_element?(
@@ -77,7 +77,7 @@ defmodule Backplane.Admin.SidebarSessionTest do
 
     assert has_element?(next_view, ~s(#admin-sidebar-session[data-sidebar-collapsed="true"]))
 
-    reloaded_conn = get(recycle(conn), "/system/appearance")
+    reloaded_conn = get(recycle(conn), "/system/config/appearance")
 
     reloaded_html = reloaded_conn |> html_response(200) |> Floki.parse_document!()
 
@@ -99,7 +99,7 @@ defmodule Backplane.Admin.SidebarSessionTest do
     conn: conn,
     session_id: session_id
   } do
-    {:ok, view, _html} = live(recycle(conn), "/system/appearance")
+    {:ok, view, _html} = live(recycle(conn), "/system/config/appearance")
     render_hook(view, "sidebar_collapsed", %{"collapsed" => true})
 
     for payload <- [%{"collapsed" => "false"}, %{"collapsed" => nil}, %{}] do

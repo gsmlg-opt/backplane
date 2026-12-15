@@ -18,8 +18,8 @@ defmodule Backplane.Admin.LiveCaseTest do
   test "a browser session starts when an earlier test exhausted the creation budget", %{
     conn: conn
   } do
-    {:ok, view, _html} = live(conn, "/system/appearance")
+    {:ok, view, _html} = live(conn, "/system/config/appearance")
 
-    assert has_element?(view, "h1", "Appearance")
+    assert has_element?(view, "h2", "Appearance")
   end
 end

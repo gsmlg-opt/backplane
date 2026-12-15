@@ -168,7 +168,7 @@ BACKPLANE_ADMIN_PORT=4101
 
 Export these environment variables before starting the process. For an installed OTP release, also set `PHX_SERVER=true` to enable the HTTP endpoints. `BACKPLANE_API_URL` and `BACKPLANE_ADMIN_URL` set the canonical resource/OAuth URLs; their defaults use `PHX_HOST` and the respective listen ports.
 
-Backplane connects directly by default. Register HTTP forward proxies under **System → Proxies** (`/system/proxies`), then select **Outbound proxy** on the resource that makes the request. When upgrading from `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY`, assign a proxy to each resource that needs one. Leave resources that should connect directly unassigned, including hosts previously listed in `NO_PROXY`.
+Backplane connects directly by default. Register HTTP forward proxies under **System → Config → Proxies** (`/system/config/proxies`), then select **Outbound proxy** on the resource that makes the request. When upgrading from `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY`, assign a proxy to each resource that needs one. Leave resources that should connect directly unassigned, including hosts previously listed in `NO_PROXY`.
 
 | Outbound request | Where to select its proxy |
 | --- | --- |
@@ -205,7 +205,7 @@ Native math limits and timeouts live in the singleton `mcp_native_math_config` t
 
 The resource is open when it has no enabled OAuth client and no database client exists. In this configuration, requests with or without an API key are anonymous, and Backplane removes the supplied credential headers before handling the request. Inactive or unissued client rows still protect the resource. Reserve open access for local development.
 
-**System → Clients → Actions** contains the **Bypass client authentication** switch. It defaults to off. Once confirmed, it enables open access on the main MCP and LLM APIs, published marketplace reads, and Skill Protocol reads where no enabled OAuth client protects the resource, even when database clients exist. Valid credentials still use their assigned scopes. Creating a skill requires a credential with `skill::write`. OAuth-protected resources, named endpoints, and the plugin protocol management API follow their existing authentication policies. **System → Config** can separately allow anonymous reads of Skill Protocol, the plugin registry, and the published marketplace. Those switches apply even when authentication is otherwise required. Creating or changing skills and plugins still requires a credential.
+**System → Clients → Actions** contains the **Bypass client authentication** switch. It defaults to off. Once confirmed, it enables open access on the main MCP and LLM APIs, published marketplace reads, and Skill Protocol reads where no enabled OAuth client protects the resource, even when database clients exist. Valid credentials still use their assigned scopes. Creating a skill requires a credential with `skill::write`. OAuth-protected resources, named endpoints, and the plugin protocol management API follow their existing authentication policies. **System → Config → Public reads** can separately allow anonymous reads of Skill Protocol, the plugin registry, and the published marketplace. Those switches apply even when authentication is otherwise required. Creating or changing skills and plugins still requires a credential.
 
 The indexed-credential migration invalidates all old database client tokens and removes shared bearer authentication. Follow the [credential cutover procedure](docs/operations/token-auth-indexed.md) when upgrading; client identities and scopes are preserved for reissuance.
 
@@ -318,7 +318,7 @@ limits, availability, last-success timestamps and errors, with manual refresh.
   Platform balance API becomes available and its response is verified. Changing the
   organization clears the account's previous snapshot.
 
-**System → Config** (`/system/config`) provides the global API information
+**System → Config → API Usage fetching** (`/system/config/api-usage`) provides the global API information
 fetching switch (`monitor.api_usage.enabled`, default enabled). Disabling it
 stops automatic and manual fetching and cancels in-flight requests, without
 changing account activation or subscription Plan Usage. Cached successful values

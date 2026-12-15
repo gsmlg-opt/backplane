@@ -15,8 +15,6 @@ defmodule Backplane.Admin.LayoutsTest do
 
     assert Enum.map(links.items, & &1.to) == [
              "/system/config",
-             "/system/proxies",
-             "/system/appearance",
              "/system/clients",
              "/system/endpoints",
              "/system/credentials",

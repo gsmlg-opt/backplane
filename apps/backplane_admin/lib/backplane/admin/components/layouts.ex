@@ -333,16 +333,6 @@ defmodule Backplane.Admin.Layouts do
             icon: "tune-variant"
           },
           %{
-            label: dgettext("navigation", "Proxies"),
-            path: "/system/proxies",
-            icon: "lan-connect"
-          },
-          %{
-            label: dgettext("navigation", "Appearance"),
-            path: "/system/appearance",
-            icon: "palette-outline"
-          },
-          %{
             label: dgettext("navigation", "Clients"),
             path: "/system/clients",
             icon: "account-group"
@@ -465,6 +455,74 @@ defmodule Backplane.Admin.Layouts do
           }
         ]
     end
+  end
+
+  defp system_config_items do
+    [
+      public_accounts: %{
+        label: dgettext("admin", "Public accounts"),
+        path: ~p"/system/config/public-accounts",
+        icon: "account-group-outline"
+      },
+      public_reads: %{
+        label: dgettext("admin", "Public reads"),
+        path: ~p"/system/config/public-reads",
+        icon: "earth"
+      },
+      mcp_tool_names: %{
+        label: dgettext("admin", "MCP tool names"),
+        path: ~p"/system/config/mcp-tool-names",
+        icon: "code-tags"
+      },
+      api_usage: %{
+        label: dgettext("admin", "API Usage fetching"),
+        path: ~p"/system/config/api-usage",
+        icon: "chart-line"
+      },
+      secrethub: %{
+        label: dgettext("admin", "SecretHub sync"),
+        path: ~p"/system/config/secrethub",
+        icon: "key-variant"
+      },
+      proxies: %{
+        label: dgettext("navigation", "Proxies"),
+        path: ~p"/system/config/proxies",
+        icon: "lan-connect"
+      },
+      appearance: %{
+        label: dgettext("navigation", "Appearance"),
+        path: ~p"/system/config/appearance",
+        icon: "palette-outline"
+      }
+    ]
+  end
+
+  def system_config_page(section) do
+    item = Keyword.fetch!(system_config_items(), section)
+    %{current_path: item.path, page_title: item.label}
+  end
+
+  defp system_config_links(assigns) do
+    ~H"""
+    <div class="grid grid-cols-2 gap-1 sm:grid-cols-3 md:grid-cols-1">
+      <.link
+        :for={{_, item} <- system_config_items()}
+        navigate={item.path}
+        aria-current={item.path == @current_path && "page"}
+        class={[
+          "flex min-h-10 items-center gap-2 rounded-[var(--radius-sm)] px-2 py-2 text-sm font-medium no-underline md:px-3",
+          "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary",
+          if(item.path == @current_path,
+            do: "bg-primary text-primary-content",
+            else: "text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
+          )
+        ]}
+      >
+        <.dm_mdi name={item.icon} class="h-4 w-4 shrink-0" aria-hidden="true" />
+        {item.label}
+      </.link>
+    </div>
+    """
   end
 
   def left_nav_groups(current_path) do

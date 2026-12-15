@@ -134,7 +134,7 @@ defmodule Backplane.Admin.DashboardApiUsageLive do
             "API information fetching is disabled globally. Cached data from the last successful refresh remains visible."
           )}
           {dgettext("admin", "Enable fetching in")}
-          <.link navigate={~p"/system/config"} class="text-primary underline">
+          <.link navigate={~p"/system/config/api-usage"} class="text-primary underline">
             {dgettext("admin", "System Config")}
           </.link>.
         </p>

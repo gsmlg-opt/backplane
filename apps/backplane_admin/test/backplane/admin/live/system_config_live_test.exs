@@ -1,7 +1,7 @@
 defmodule Backplane.Admin.SystemConfigLiveTest do
   use Backplane.Admin.LiveCase, async: false
 
-  alias Backplane.Admin.{Audit, SystemConfigLive}
+  alias Backplane.Admin.Audit
   alias Backplane.Monitor.{ApiAccounts, ApiUsageServer}
   alias Backplane.Repo
   alias Backplane.Settings
@@ -36,6 +36,47 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
     end)
 
     :ok
+  end
+
+  test "Config opens Public accounts and each module has one direct, active link", %{conn: conn} do
+    sections = [
+      {"public-accounts", "Public accounts", "#account-config"},
+      {"public-reads", "Public reads", "#public-read-config"},
+      {"mcp-tool-names", "MCP tool names", "#mcp-tool-names-config"},
+      {"api-usage", "API Usage fetching", "#api-fetching-config"},
+      {"secrethub", "SecretHub sync", "#secrethub-sync-config"},
+      {"proxies", "Proxies", "#outbound-proxies"},
+      {"appearance", "Appearance", "#appearance-theme-switcher"}
+    ]
+
+    {:ok, root, _html} = live(conn, "/system/config")
+    assert has_element?(root, "#account-config")
+    assert has_element?(root, "#system-config-nav a[aria-current=page]", "Public accounts")
+    refute has_element?(root, "#api-fetching-config")
+
+    for {slug, label, panel} <- sections do
+      path = "/system/config/" <> slug
+      assert has_element?(root, ~s(#system-config-nav a[href="#{path}"]), label)
+      {:ok, view, html} = live(conn, path)
+      document = Floki.parse_document!(html)
+      assert [_] = Floki.find(document, "h1")
+      assert [_] = Floki.find(document, "#system-config-nav a[aria-current=page]")
+      assert has_element?(view, ~s(#system-config-nav a[href="#{path}"][aria-current=page]))
+
+      assert has_element?(
+               view,
+               ~s(#system-config-mobile-menu a[href="#{path}"][aria-current=page])
+             )
+
+      assert has_element?(view, "#system-config-title", label)
+      assert has_element?(view, ~s(#admin-sidebar a[href="/system/config"][aria-current=page]))
+      assert has_element?(view, ~s(.admin-sidebar-link[href="/system/config"][aria-current=page]))
+      refute has_element?(view, ~s(#admin-sidebar a[href="/system/config/#{slug}"]))
+      refute has_element?(view, ~s(.admin-sidebar-link[href="/system/proxies"]))
+      refute has_element?(view, ~s(.admin-sidebar-link[href="/system/appearance"]))
+      assert has_element?(view, panel)
+      for {_, _, other} <- sections, other != panel, do: refute(has_element?(view, other))
+    end
   end
 
   test "operator can select invitation policy and validate sender settings", %{conn: conn} do
@@ -95,7 +136,7 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
     if setting = Repo.get(Setting, @setting), do: Repo.delete!(setting)
     :ets.delete(:backplane_settings, @setting)
 
-    {:ok, view, html} = live(conn, "/system/config")
+    {:ok, view, html} = live(conn, "/system/config/api-usage")
 
     assert has_element?(view, "#api-information-fetching[role=switch][checked]")
     assert html =~ "API information fetching"
@@ -109,7 +150,7 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
   end
 
   test "persists disabling and re-enabling with setting-only audit targets", %{conn: conn} do
-    {:ok, view, _html} = live_isolated(conn, SystemConfigLive)
+    {:ok, view, _html} = live(conn, "/system/config/api-usage")
 
     view
     |> form("#api-fetching-config-form", config: %{enabled: "false"})
@@ -119,7 +160,7 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
     assert Repo.get!(Setting, @setting).value == %{"v" => false}
     refute has_element?(view, "#api-information-fetching[checked]")
 
-    {:ok, reopened, _html} = live_isolated(conn, SystemConfigLive)
+    {:ok, reopened, _html} = live(conn, "/system/config/api-usage")
     refute has_element?(reopened, "#api-information-fetching[checked]")
 
     view
@@ -145,7 +186,7 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
       end)
     end)
 
-    {:ok, view, _} = live(conn, "/system/config")
+    {:ok, view, _} = live(conn, "/system/config/public-reads")
     refute has_element?(view, "#public-read-skills[checked]")
     refute has_element?(view, "#public-read-plugins[checked]")
     refute has_element?(view, "#public-read-marketplace[checked]")
@@ -182,7 +223,7 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
       :ets.insert(:backplane_settings, previous)
     end)
 
-    {:ok, view, html} = live(conn, "/system/config")
+    {:ok, view, html} = live(conn, "/system/config/mcp-tool-names")
     assert Settings.get(key) == false
     assert has_element?(view, "#mcp-compatibility-enabled[role=switch][aria-checked=false]")
     assert html =~ "memory::search"
@@ -202,7 +243,7 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
     assert Repo.get!(Setting, key).value == %{"v" => true}
     assert has_element?(view, "#mcp-compatibility-enabled[checked]")
 
-    {:ok, reopened, _} = live(conn, "/system/config")
+    {:ok, reopened, _} = live(conn, "/system/config/mcp-tool-names")
     assert has_element?(reopened, "#mcp-compatibility-enabled[checked]")
 
     view |> form("#mcp-compatibility-form", mcp: %{enabled: "false"}) |> render_change()
@@ -216,12 +257,12 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
 
   test "loads a previously disabled setting", %{conn: conn} do
     :ok = Settings.set(@setting, false)
-    {:ok, view, _html} = live_isolated(conn, SystemConfigLive)
+    {:ok, view, _html} = live(conn, "/system/config/api-usage")
     refute has_element?(view, "#api-information-fetching[checked]")
   end
 
   test "follows Settings PubSub without auditing external changes", %{conn: conn} do
-    {:ok, view, _html} = live_isolated(conn, SystemConfigLive)
+    {:ok, view, _html} = live(conn, "/system/config/api-usage")
 
     :ok = Settings.set(@setting, false)
     refute has_element?(view, "#api-information-fetching[checked]")
@@ -232,7 +273,7 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
   end
 
   test "ignores unrelated setting notifications", %{conn: conn} do
-    {:ok, view, _html} = live_isolated(conn, SystemConfigLive)
+    {:ok, view, _html} = live(conn, "/system/config/api-usage")
     send(view.pid, {:setting_changed, "other.secret", "do-not-render-secret"})
 
     assert has_element?(view, "#api-information-fetching[checked]")
@@ -240,13 +281,13 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
   end
 
   test "reads authoritative policy instead of trusting a notification payload", %{conn: conn} do
-    {:ok, view, _html} = live_isolated(conn, SystemConfigLive)
+    {:ok, view, _html} = live(conn, "/system/config/api-usage")
     send(view.pid, {:setting_changed, @setting, false})
     assert has_element?(view, "#api-information-fetching[checked]")
   end
 
   test "never accepts a caller-selected setting or audit target", %{conn: conn} do
-    {:ok, view, _html} = live_isolated(conn, SystemConfigLive)
+    {:ok, view, _html} = live(conn, "/system/config/api-usage")
 
     render_change(view, "set-fetching", %{
       "config" => %{"enabled" => false, "key" => "other.secret", "value" => "secret-value"}
@@ -261,7 +302,7 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
   end
 
   test "rejects unknown and malformed boolean events without mutation or secrets", %{conn: conn} do
-    {:ok, view, _html} = live_isolated(conn, SystemConfigLive)
+    {:ok, view, _html} = live(conn, "/system/config/api-usage")
 
     for params <- [
           %{},
@@ -283,7 +324,7 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
   end
 
   test "accepts actual boolean payloads", %{conn: conn} do
-    {:ok, view, _html} = live_isolated(conn, SystemConfigLive)
+    {:ok, view, _html} = live(conn, "/system/config/api-usage")
 
     render_change(view, "set-fetching", %{"config" => %{"enabled" => false}})
     refute ApiAccounts.fetching_enabled?()
@@ -293,7 +334,7 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
   end
 
   test "shows a safe setter error without auditing or changing the switch", %{conn: conn} do
-    {:ok, view, _html} = live_isolated(conn, SystemConfigLive)
+    {:ok, view, _html} = live(conn, "/system/config/api-usage")
     settings = Process.whereis(Settings)
     failing_settings = start_supervised!({FailingSettings, {:provider, "do-not-render-secret"}})
     Process.unregister(Settings)

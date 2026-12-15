@@ -26,6 +26,12 @@ defmodule Backplane.Admin.RouteBoundaryTest do
     assert redirected_to(conn) == "/dashboard/overview"
   end
 
+  test "old settings links redirect to the same module and proxy dialog", %{conn: conn} do
+    for path <- ~w(appearance proxies proxies/new proxies/42/edit) do
+      assert get(conn, "/system/#{path}") |> redirected_to() == "/system/config/#{path}"
+    end
+  end
+
   test "does not serve old admin-prefixed routes", %{conn: conn} do
     assert get(conn, "/admin") |> response(404) == "not found"
     assert get(conn, "/admin/dashboard/overview") |> response(404) == "not found"
@@ -171,7 +177,7 @@ defmodule Backplane.Admin.RouteBoundaryTest do
   test "same-section links keep the sidebar configuration and publish the destination route", %{
     conn: conn
   } do
-    {:ok, view, _html} = live(conn, "/system/appearance")
+    {:ok, view, _html} = live(conn, "/system/monitor/plans")
 
     assert [sidebar] =
              Enum.filter(live_children(view), fn child ->
@@ -185,7 +191,7 @@ defmodule Backplane.Admin.RouteBoundaryTest do
 
     assert has_element?(
              view,
-             ~s(#admin-sidebar-navigation[data-active-nav="system-appearance"])
+             ~s(#admin-sidebar-navigation[data-active-nav="system-monitor-plans"])
            )
 
     # LiveViewTest follows navigation by mounting a new client, so process

@@ -237,6 +237,7 @@ defmodule Backplane.Admin.DashboardApiUsageLiveTest do
     send(view.pid, :reload_states)
     html = render(view)
     assert has_element?(view, "#api-fetching-status", "Disabled")
+    assert has_element?(view, ~s(#api-fetching-status a[href="/system/config/api-usage"]))
     assert has_element?(view, "#refresh-all-api-accounts[disabled]")
     assert has_element?(view, "#refresh-api-account-#{account.id}[disabled]")
     assert html =~ "Cached data"

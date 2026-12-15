@@ -1,12 +1,15 @@
 defmodule Backplane.Admin.OutboundProxiesLive do
   use Backplane.Admin, :live_view
 
-  alias Backplane.Admin.Audit
+  alias Backplane.Admin.{Audit, Layouts}
   alias Backplane.OutboundProxies
 
   @impl true
   def mount(_params, _session, socket) do
-    {:ok, assign(socket, current_path: "/system/proxies", proxies: OutboundProxies.list())}
+    {:ok,
+     socket
+     |> assign(Layouts.system_config_page(:proxies))
+     |> assign(proxies: OutboundProxies.list())}
   end
 
   @impl true
@@ -41,7 +44,7 @@ defmodule Backplane.Admin.OutboundProxiesLive do
          socket
          |> assign(proxies: OutboundProxies.list())
          |> put_flash(:info, dgettext("admin", "Proxy saved."))
-         |> push_patch(to: ~p"/system/proxies")}
+         |> push_patch(to: ~p"/system/config/proxies")}
 
       {:error, changeset} ->
         {:noreply, assign(socket, form: to_form(changeset, as: :proxy))}
@@ -49,7 +52,7 @@ defmodule Backplane.Admin.OutboundProxiesLive do
   end
 
   def handle_event("cancel", _params, socket),
-    do: {:noreply, push_patch(socket, to: ~p"/system/proxies")}
+    do: {:noreply, push_patch(socket, to: ~p"/system/config/proxies")}
 
   def handle_event("delete", %{"id" => id}, socket) do
     with %OutboundProxies{} = proxy <- OutboundProxies.get(id),
@@ -85,51 +88,55 @@ defmodule Backplane.Admin.OutboundProxiesLive do
     socket
     |> assign(proxies: OutboundProxies.list())
     |> put_flash(:error, dgettext("errors", "Proxy not found."))
-    |> push_patch(to: ~p"/system/proxies")
+    |> push_patch(to: ~p"/system/config/proxies")
   end
 
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="space-y-6">
-      <div class="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 class="text-3xl font-bold">{dgettext("admin", "Outbound Proxies")}</h1>
-          <p class="mt-1 text-sm text-on-surface-variant">
-            {dgettext("admin", "Manage HTTP forward proxies for outbound connections.")}
-          </p>
-        </div>
-        <.dm_btn patch={~p"/system/proxies/new"} variant="primary">{dgettext("common", "Add")}</.dm_btn>
-      </div>
-
-      <p :if={@proxies == []} class="text-sm text-on-surface-variant">
-        {dgettext("admin", "No outbound proxies configured.")}
+    <Layouts.system_config current_path={@current_path} title={@page_title}>
+      <p class="text-sm text-on-surface-variant">
+        {dgettext("admin", "Manage HTTP forward proxies for outbound connections.")}
       </p>
-      <div :if={@proxies != []} class="overflow-x-auto">
-        <.admin_data_grid id="outbound-proxies" data={@proxies} pagination={false}>
+      <div class="min-w-0 overflow-x-auto">
+        <.admin_data_grid id="outbound-proxies" data={@proxies} pagination={false} show_empty>
+          <:toolbar>
+            <.dm_tooltip :let={attrs} content={dgettext("admin", "Add proxy")} position="bottom">
+              <.dm_btn {attrs} id="add-proxy" patch={~p"/system/config/proxies/new"} variant="primary"
+                size="xs" shape="square" aria-label={dgettext("admin", "Add proxy")} phx-click={JS.push_focus()}>
+                <.dm_mdi name="plus" class="size-4" aria-hidden="true" />
+              </.dm_btn>
+            </.dm_tooltip>
+          </:toolbar>
           <:col :let={proxy} label={dgettext("common", "Name")}>{proxy.name}</:col>
           <:col :let={proxy} label={dgettext("admin", "Proxy URL")}>
             <span class="break-all font-mono">{proxy.url}</span>
           </:col>
           <:col :let={proxy} label={dgettext("common", "Actions")}>
             <div class="flex gap-1">
-              <.dm_btn patch={~p"/system/proxies/#{proxy.id}/edit"} size="xs" shape="circle"
-                variant="ghost" title={dgettext("common", "Edit")} aria-label={dgettext("admin", "Edit %{name}", name: proxy.name)}>
-                <.dm_mdi name="pencil" class="h-4 w-4" />
-              </.dm_btn>
-              <.dm_btn type="button" size="xs" shape="circle" variant="error"
-                title={dgettext("common", "Delete")} aria-label={dgettext("admin", "Delete %{name}", name: proxy.name)}
-                phx-click="delete" phx-value-id={proxy.id}
-                data-confirm={dgettext("admin", "Delete proxy %{name}?", name: proxy.name)}>
-                <.dm_mdi name="delete" class="h-4 w-4" />
-              </.dm_btn>
+              <.dm_tooltip :let={attrs} content={dgettext("common", "Edit")} position="bottom">
+                <.dm_btn {attrs} patch={~p"/system/config/proxies/#{proxy.id}/edit"} size="xs" shape="circle"
+                  variant="ghost" aria-label={dgettext("admin", "Edit %{name}", name: proxy.name)}
+                  phx-click={JS.push_focus()}>
+                  <.dm_mdi name="pencil" class="size-4" aria-hidden="true" />
+                </.dm_btn>
+              </.dm_tooltip>
+              <.dm_tooltip :let={attrs} content={dgettext("common", "Delete")} position="bottom">
+                <.dm_btn {attrs} type="button" size="xs" shape="circle" variant="error"
+                  aria-label={dgettext("admin", "Delete %{name}", name: proxy.name)}
+                  phx-click="delete" phx-value-id={proxy.id}
+                  data-confirm={dgettext("admin", "Delete proxy %{name}?", name: proxy.name)}>
+                  <.dm_mdi name="delete" class="size-4" aria-hidden="true" />
+                </.dm_btn>
+              </.dm_tooltip>
             </div>
           </:col>
         </.admin_data_grid>
       </div>
 
       <.dm_modal :if={@form} id="outbound-proxy-modal" size="md"
-        phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
+        phx-hook="OpenAIServiceModal"
+        phx-remove={JS.dispatch("click", to: "#outbound-proxy-modal .dialog-close") |> JS.pop_focus()}>
         <:title>
           {if @editing.id, do: dgettext("admin", "Edit proxy"), else: dgettext("admin", "Add proxy")}
         </:title>
@@ -142,11 +149,13 @@ defmodule Backplane.Admin.OutboundProxiesLive do
           </.form>
         </:body>
         <:footer>
-          <.dm_btn patch={~p"/system/proxies"} variant="ghost">{dgettext("common", "Cancel")}</.dm_btn>
-          <.dm_btn type="submit" form="outbound-proxy-form" variant="primary">{dgettext("common", "Save")}</.dm_btn>
+          <.dm_btn patch={~p"/system/config/proxies"} variant="ghost">{dgettext("common", "Cancel")}</.dm_btn>
+          <.dm_btn native_submit form="outbound-proxy-form" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>
+            {dgettext("common", "Save")}
+          </.dm_btn>
         </:footer>
       </.dm_modal>
-    </div>
+    </Layouts.system_config>
     """
   end
 end
