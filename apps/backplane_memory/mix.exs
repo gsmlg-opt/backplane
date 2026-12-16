@@ -32,6 +32,7 @@ defmodule Backplane.Memory.MixProject do
     [
       {:http_test, "~> 1.0", only: :test},
       {:backplane_memory_contract, in_umbrella: true},
+      {:backplane_llama, in_umbrella: true},
       {:backplane_system, in_umbrella: true},
       {:backplane_skills, in_umbrella: true},
       {:backplane_agent_runtime, in_umbrella: true},

@@ -50,10 +50,7 @@ defmodule Backplane.Memory.LLM.ChatClient do
         retry: false
       ] ++ Keyword.get(opts, :http_options, [])
 
-    case Backplane.Memory.ProxyAuth.authorize(request_opts) do
-      {:ok, request_opts} -> request(request_opts, model)
-      {:error, _} -> {:error, "proxy credential unavailable"}
-    end
+    request(request_opts, model)
   end
 
   defp openai_tool(tool) do
@@ -68,7 +65,7 @@ defmodule Backplane.Memory.LLM.ChatClient do
   end
 
   defp request(request_opts, model) do
-    case Backplane.HTTPClient.post(request_opts) do
+    case Backplane.Memory.ProxyAuth.post(:chat, request_opts) do
       {:ok, %{status: 200, body: %{"choices" => [%{"message" => message} | _]} = body}}
       when is_map(message) ->
         with {:ok, calls} <- tool_calls(message["tool_calls"], model) do
@@ -81,6 +78,9 @@ defmodule Backplane.Memory.LLM.ChatClient do
 
       {:ok, %{status: status, body: body}} ->
         {:error, "LLM proxy returned HTTP #{status} for model #{model}: #{preview(body)}"}
+
+      {:error, :proxy_credential_unavailable} ->
+        {:error, "proxy credential unavailable"}
 
       {:error, reason} ->
         {:error, "LLM proxy unreachable: #{reason_text(reason)}"}

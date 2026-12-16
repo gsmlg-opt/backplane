@@ -604,6 +604,31 @@ defmodule Backplane.LLM.Router do
     |> Map.put(:request_path, "/" <> Enum.join(path_info, "/"))
   end
 
+  @doc "In-process Memory calls only. Public requests always enter through the authenticated router."
+  def memory_request(operation, params, headers) when operation in [:chat, :embedding] do
+    path = if operation == :chat, do: "/v1/chat/completions", else: "/v1/embeddings"
+    body = Formata.JSON.encode!(params)
+
+    conn =
+      Plug.Test.conn(:post, path, body)
+      |> put_req_header("content-type", "application/json")
+      |> assign(:raw_body, body)
+
+    conn =
+      Enum.reduce(headers, conn, fn {key, value}, conn -> put_req_header(conn, key, value) end)
+
+    result =
+      case operation do
+        :chat -> proxy_request(conn, :openai_chat_completions)
+        :embedding -> proxy_embedding_request(conn)
+      end
+
+    case Formata.JSON.decode(result.resp_body) do
+      {:ok, json} -> %{status: result.status, body: json}
+      {:error, _} -> %{status: result.status, body: result.resp_body}
+    end
+  end
+
   defp proxy_request(conn, client_protocol) do
     api_type = api_type(client_protocol)
     access = AccessEvent.start(conn, operation_for_path(conn.request_path), client_protocol)

@@ -321,4 +321,206 @@ defmodule Backplane.Memory.DistillTest do
       assert error =~ "memory.llm_model must support tool calling"
     end
   end
+
+  def capture_usage(_, _, metadata, pid), do: send(pid, {:usage, metadata})
+
+  defmodule MemoryProvider do
+    import Plug.Conn
+    def init(opts), do: opts
+
+    def call(conn, owner) do
+      {:ok, body, conn} = read_body(conn)
+      params = Formata.JSON.decode!(body)
+
+      send(
+        owner,
+        {:provider, params["model"], get_req_header(conn, "authorization"),
+         get_req_header(conn, "x-backplane-memory-capture")}
+      )
+
+      response =
+        case params do
+          %{"messages" => messages} ->
+            message =
+              case Enum.filter(messages, &(&1["role"] == "tool")) do
+                [] ->
+                  tool("read_chunk", %{})
+
+                [read] ->
+                  [obs] = Formata.JSON.decode!(read["content"])["observations"]
+
+                  tool("write_memory", %{
+                    kind: "worklog",
+                    content: "verified memory",
+                    source_event_ids: [obs["event_id"]]
+                  })
+
+                _ ->
+                  %{content: "Done"}
+              end
+
+            %{
+              choices: [%{message: message}],
+              usage: %{prompt_tokens: 7, completion_tokens: 2, total_tokens: 9}
+            }
+
+          %{"input" => inputs} ->
+            %{
+              data:
+                Enum.with_index(inputs, fn _, index ->
+                  %{index: index, embedding: List.duplicate(0.25, 2560)}
+                end)
+            }
+        end
+
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(200, Formata.JSON.encode!(response))
+    end
+
+    defp tool(name, args),
+      do: %{
+        tool_calls: [
+          %{
+            id: name,
+            type: "function",
+            function: %{name: name, arguments: Formata.JSON.encode!(args)}
+          }
+        ]
+      }
+  end
+
+  describe "internal LLM routing under required public authentication" do
+    setup do
+      mode = Application.fetch_env!(:backplane_auth, :resource_auth_mode)
+      Application.put_env(:backplane_auth, :resource_auth_mode, :required)
+      on_exit(fn -> Application.put_env(:backplane_auth, :resource_auth_mode, mode) end)
+      :ok
+    end
+
+    test "loopback requests with Memory headers still need an authorized bearer" do
+      {:ok, _, token} =
+        Backplane.Clients.issue_client(%{
+          name: "memory-models-only",
+          scopes: ["llm::models"],
+          active: true
+        })
+
+      for {path, origin} <- [{"/v1/chat/completions", "agent"}, {"/v1/embeddings", "embedding"}] do
+        conn =
+          Plug.Test.conn(:post, path, "{}")
+          |> Plug.Conn.put_req_header("content-type", "application/json")
+          |> Plug.Conn.put_req_header("x-backplane-memory-origin", origin)
+          |> Plug.Conn.put_req_header("x-backplane-memory-capture", "skip")
+
+        assert conn.remote_ip == {127, 0, 0, 1}
+        assert Backplane.LLM.Router.call(conn, []).status == 401
+        scoped = Plug.Conn.put_req_header(conn, "authorization", "Bearer " <> token)
+        assert Backplane.LLM.Router.call(scoped, []).status == 403
+      end
+    end
+
+    test "retry writes a record and the embedding worker fills its vector without a gateway token" do
+      configure_memory_models()
+      configure_providers()
+      handler = make_ref()
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:backplane, :llm, :request],
+          &__MODULE__.capture_usage/4,
+          self()
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+      id = Ecto.UUID.generate()
+      insert_row(id)
+      insert_observation(id, 1)
+      ExUnit.CaptureLog.capture_log(fn -> Distillations.fail(id, "HTTP 401") end)
+      assert {:ok, _} = Distillations.retry(id)
+      assert :ok = Distill.run(id)
+      assert %{status: "completed", records_written: 1} = row(id)
+      assert_received {:provider, "chat", ["Bearer provider-key"], ["skip"]}
+
+      assert_received {:usage, %{model: "chat", input_tokens: 7, output_tokens: 2}}
+      session = "sess-" <> id
+
+      vector =
+        from(r in Backplane.Memory.Record, where: r.session_id == ^session, select: r.embedding)
+
+      assert is_nil(repo().one!(vector))
+      :ets.insert(:backplane_settings, {"memory.embed_model", "memory-vector/vector"})
+      assert :ok = Backplane.Memory.Workers.EmbedRecordsWorker.perform(%Styx.Job{})
+      assert_received {:provider, "vector", ["Bearer provider-key"], ["skip"]}
+      assert Pgvector.to_list(repo().one!(vector)) == List.duplicate(0.25, 2560)
+    end
+
+    defp configure_memory_models do
+      keys = ~w(memory.proxy_credential memory.llm_model memory.embed_model)
+      saved = Enum.flat_map(keys, &:ets.lookup(:backplane_settings, &1))
+
+      on_exit(fn ->
+        Enum.each(keys, &:ets.delete(:backplane_settings, &1))
+        :ets.insert(:backplane_settings, saved)
+        Backplane.LLM.ModelResolver.clear_cache()
+      end)
+
+      :ets.delete(:backplane_settings, "memory.proxy_credential")
+
+      :ets.insert(:backplane_settings, [
+        {"memory.llm_model", "memory-chat/chat"},
+        {"memory.embed_model", nil}
+      ])
+    end
+
+    defp configure_providers do
+      alias Backplane.LLM.{
+        ModelResolver,
+        Provider,
+        ProviderApi,
+        ProviderModel,
+        ProviderModelSurface
+      }
+
+      {:ok, server} = Gaoxy.HTTP.start_link(plug: {MemoryProvider, self()}, port: 0)
+      %{local: {:ok, {_ip, port}}} = Gaoxy.info(server, :http)
+      on_exit(fn -> if Process.alive?(server), do: Gaoxy.stop(server) end)
+      url = "http://localhost:#{port}"
+
+      {:ok, _} =
+        Backplane.Settings.Credentials.store("memory-test-provider", "provider-key", "llm")
+
+      {:ok, provider} =
+        Provider.create(%{name: "memory-chat", credential: "memory-test-provider"})
+
+      {:ok, api} =
+        ProviderApi.create(%{provider_id: provider.id, api_surface: :openai, base_url: url})
+
+      {:ok, model} =
+        ProviderModel.create(%{provider_id: provider.id, model: "chat", source: :manual})
+
+      {:ok, _} =
+        ProviderModelSurface.create(%{
+          provider_model_id: model.id,
+          provider_api_id: api.id,
+          enabled: true
+        })
+
+      {:ok, _} =
+        Backplane.Embedding.create_provider_with_model(%{
+          "name" => "memory-vector",
+          "credential" => "memory-test-provider",
+          "enabled" => "true",
+          "base_url" => url,
+          "default_headers" => "{}",
+          "model" => "vector",
+          "display_name" => "Vector",
+          "model_enabled" => "true",
+          "metadata" => "{}"
+        })
+
+      ModelResolver.clear_cache()
+    end
+  end
 end

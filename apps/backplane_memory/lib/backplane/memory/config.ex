@@ -189,7 +189,7 @@ defmodule Backplane.Memory.Config do
   defp setting_reason("memory.proxy_credential") do
     if proxy_credential(),
       do: "Named service credential; secret never displayed",
-      else: "No resource bearer; requests require an open development resource"
+      else: "Uses internal LLM routing without a gateway credential"
   end
 
   defp setting_reason(_key), do: "Effective policy shown"

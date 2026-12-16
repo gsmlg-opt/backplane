@@ -66,13 +66,11 @@ defmodule Backplane.Memory.Embedding.Client do
         retry: false
       ] ++ http_options
 
-    with {:ok, request_opts} <- Backplane.Memory.ProxyAuth.authorize(request_opts) do
-      request(request_opts, length(texts))
-    end
+    request(request_opts, length(texts))
   end
 
   defp request(request_opts, count) do
-    case Backplane.HTTPClient.post(request_opts) do
+    case Backplane.Memory.ProxyAuth.post(:embedding, request_opts) do
       {:ok, %{status: 200, body: %{"data" => data}}} ->
         validate_vectors(data, count)
 
@@ -81,6 +79,9 @@ defmodule Backplane.Memory.Embedding.Client do
 
       {:ok, %{status: status}} ->
         {:error, {:llm_proxy_error, status}}
+
+      {:error, :proxy_credential_unavailable} = error ->
+        error
 
       {:error, reason} ->
         {:error, {:http_error, reason}}
