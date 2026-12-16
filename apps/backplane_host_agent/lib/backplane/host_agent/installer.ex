@@ -171,6 +171,34 @@ defmodule Backplane.HostAgent.Installer do
   def managed?(path, owner) when is_binary(owner), do: owned?(path, owner)
   def managed?(_path, _owner), do: false
 
+  @doc "Mark an uploaded real skill directory as managed without replacing existing markers."
+  def adopt(path, owner) when is_binary(owner) and byte_size(owner) > 0 do
+    with {:ok, %{type: :directory}} <- File.lstat(path),
+         {:ok, ^path} <- Backplane.SkillProtocol.PathSafety.realpath(path) do
+      case File.open(Path.join(path, @owner_file), [:write, :binary, :exclusive]) do
+        {:ok, file} ->
+          try do
+            case IO.binwrite(file, owner) do
+              :ok -> :ok
+              _ -> {:error, :unsafe_path}
+            end
+          after
+            File.close(file)
+          end
+
+        {:error, :eexist} ->
+          if owned?(path, owner), do: :ok, else: {:error, :unsafe_path}
+
+        _ ->
+          {:error, :unsafe_path}
+      end
+    else
+      _ -> {:error, :unsafe_path}
+    end
+  end
+
+  def adopt(_path, _owner), do: {:error, :unsafe_path}
+
   defp owned?(path, owner) do
     marker = Path.join(path, @owner_file)
 

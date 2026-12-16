@@ -193,9 +193,9 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     view |> element("#agent-tab-skills") |> render_click()
     assert_patch(view, path <> "/skills")
     assert has_element?(view, "nav#host-agent-menu #agent-tab-skills[aria-current=page]")
-    assert has_element?(view, "#host-installed-skills tr", ~r/existing-local.*Local/s)
+    assert has_element?(view, "#host-installed-skills tr", ~r/existing-local.*Unsynced/s)
     assert has_element?(view, "#host-installed-skills tr", ~r/deployed.*Synced/s)
-    assert has_element?(view, "#host-skill-active-directory", "/tmp/host-skills")
+    assert has_element?(view, "#host-skill-directory-tabs [role=tab]", "/tmp/host-skills")
     refute has_element?(view, "#host-skill-selection")
 
     view |> element("#host-installed-skills-grid") |> render_hook("filter", %{query: "existing"})
@@ -268,14 +268,14 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     {:ok, host, token, _} = Hosts.create_agent_with_token(%{name: "inventory-updates"})
     {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/skills")
     table = "table#host-installed-skills"
-    empty = "No skills found in the scanned directories."
+    empty = "No skills found in this sync directory."
 
     assert has_element?(view, table)
     assert has_element?(view, "#host-skill-inventory", ~r/offline/i)
     refute has_element?(view, "#host-skill-inventory", empty)
 
     :ok = AgentManage.register_connection(host, token, self(), %{})
-    directory = %{"path" => "/skills", "status" => "available", "skills" => []}
+    directory = %{"path" => "/first", "status" => "available", "skills" => []}
 
     inventory = %{
       "directories" => [directory],
@@ -287,9 +287,9 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
     assert has_element?(view, table)
     assert has_element?(view, "#host-skill-inventory", empty)
-    assert has_element?(view, "#host-skill-active-directory", "/first")
-    assert has_element?(view, "#host-skill-active-directory", "/second")
-    refute has_element?(view, "#host-skill-active-directory", "/legacy")
+    assert has_element?(view, "#host-skill-directory-tabs [role=tab]", "/first")
+    assert has_element?(view, "#host-skill-directory-tabs [role=tab]", "/second")
+    refute has_element?(view, "#host-skill-directory-tabs [role=tab]", "/legacy")
 
     directory = %{directory | "skills" => [%{"name" => "installed-later", "managed" => false}]}
 
@@ -307,18 +307,48 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, table <> " tbody tr", "installed-later")
   end
 
-  test "skill selection spans pages and combines search and sync status", %{conn: conn} do
+  test "an explicit empty sync directory list hides other scanned skills", %{conn: conn} do
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{name: "no-active-skill-root"})
+    :ok = AgentManage.register_connection(host, token, self(), %{})
+
+    inventory = %{
+      "active_directories" => [],
+      "active_directory" => "/legacy",
+      "truncated" => false,
+      "directories" => [
+        %{
+          "path" => "/legacy",
+          "status" => "available",
+          "skills" => [%{"name" => "outside-sync-roots", "managed" => false}]
+        }
+      ]
+    }
+
+    :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/skills")
+    refute has_element?(view, "#host-skill-directory-tabs")
+    refute has_element?(view, "#host-installed-skills", "outside-sync-roots")
+    assert has_element?(view, "#host-skill-active-directory", "No sync directories reported")
+  end
+
+  test "directory tabs limit inventory and selection while filters span pages", %{conn: conn} do
     {:ok, host, token, _} = Hosts.create_agent_with_token(%{name: "filtered-host-skills"})
     :ok = AgentManage.register_connection(host, token, self(), %{})
     local = for index <- 1..26, do: %{"name" => "entry-#{index}", "managed" => false}
 
     inventory = %{
+      "active_directories" => ["/first", "/second"],
       "directories" => [
         %{"path" => "/first", "status" => "available", "skills" => local},
         %{
           "path" => "/second",
           "status" => "available",
           "skills" => [%{"name" => "entry-1", "managed" => true}]
+        },
+        %{
+          "path" => "/scanned-only",
+          "status" => "available",
+          "skills" => [%{"name" => "outside", "managed" => false}]
         }
       ],
       "truncated" => false
@@ -330,57 +360,68 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     document = conn |> html_response(200) |> Floki.parse_document!()
     assert [inventory_table] = Floki.find(document, skills <> "[inert] #host-installed-skills")
     assert Floki.text(inventory_table) =~ "entry-1"
+    refute Floki.text(inventory_table) =~ "outside"
 
     {:ok, view, _} = live(conn)
     assert has_element?(view, skills <> ":not([inert]) #host-skill-select-page")
+
+    assert has_element?(
+             view,
+             "#host-skill-directory-tabs [role=tab][aria-selected=true]",
+             "/first"
+           )
+
+    refute has_element?(view, "#host-skill-directory-tabs [role=tab]", "/scanned-only")
+    refute has_element?(view, "#host-installed-skills th", "Directory")
     header = "#host-installed-skills thead tr th:first-child #host-skill-select-page"
     assert has_element?(view, header <> "[aria-checked=false]")
     view |> element("#host-skill-select-page") |> render_click()
+    assert has_element?(view, header <> "[aria-checked=true]")
     assert has_element?(view, "#host-skill-inventory-pages-selected", "20 selected")
     view |> element("#host-skill-inventory-pages button.pagination-next") |> render_click()
-    refute has_element?(view, "input[phx-value-path='/second'][checked]")
-    view |> element("input[phx-value-path='/second'][phx-value-name='entry-1']") |> render_click()
+    refute has_element?(view, "input[phx-value-path='/second']")
+    view |> element("input[phx-value-name='entry-21']") |> render_click()
     assert has_element?(view, header <> "[aria-checked=mixed]")
     assert has_element?(view, "#host-skill-inventory-pages-selected", "21 selected")
     assert has_element?(view, "#host-skill-delete-selected[disabled]")
     assert has_element?(view, "#host-skill-upload-selected[disabled]")
-    assert has_element?(view, "#host-skill-inventory", "does not support")
 
     view |> form("#host-skill-inventory-pages-size", page_size: "10") |> render_change()
     assert has_element?(view, "#host-skill-inventory-pages-jumper input[value='1'][max='3']")
     assert has_element?(view, "input[phx-value-name='entry-10'][checked]")
-    refute has_element?(view, "input[phx-value-name='entry-11']")
     assert has_element?(view, "#host-skill-inventory-pages-selected", "21 selected")
-
+    refute has_element?(view, "input[phx-value-name='entry-11']")
     view |> form("#host-skill-inventory-pages-jumper", current: "3") |> render_submit()
+    assert has_element?(view, "input[phx-value-name='entry-21'][checked]")
+    refute has_element?(view, "input[phx-value-name='entry-25'][checked]")
+
     assert has_element?(view, "#host-skill-inventory-pages-jumper input[value='3']")
     assert has_element?(view, "#host-skill-inventory-pages-selected", "21 selected")
-    refute has_element?(view, "input[phx-value-name='entry-25'][checked]")
-    assert has_element?(view, "input[phx-value-path='/second'][checked]")
-
     search = "#host-installed-skills-grid"
 
     view
     |> element(search)
-    |> render_hook("filter", %{status: ["synced", "local"], query: "/second"})
+    |> render_hook("filter", %{status: ["synced", "local"], query: "entry-21"})
 
     [accepted] =
       view |> render() |> Floki.parse_document!() |> Floki.attribute(search, "data-filter-values")
 
     assert JSON.decode!(accepted)["status"] == ["synced", "local"]
-    assert has_element?(view, "input[phx-value-path='/second'][checked]")
-    refute has_element?(view, "input[phx-value-path='/first']")
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "1 selected")
+    assert has_element?(view, "input[phx-value-name='entry-21'][checked]")
 
+    view
+    |> element("#host-skill-directory-tabs [role=tab][data-tab-name='/second']")
+    |> render_click()
+
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "0 selected")
+    refute has_element?(view, "input[phx-value-path='/first']")
+    view |> element(search) |> render_hook("filter", %{status: "synced", query: "/second"})
+    refute has_element?(view, "input[phx-value-path='/second']")
     view |> element(search) |> render_hook("filter", %{status: "synced", query: "entry-1"})
-    refute has_element?(view, "input[phx-value-path='/first']")
-    assert has_element?(view, "input[phx-value-path='/second'][checked]")
-    assert has_element?(view, header <> "[aria-checked=true]")
+    assert has_element?(view, "input[phx-value-path='/second']")
     view |> element("#host-skill-select-page") |> render_click()
-    assert has_element?(view, "#host-skill-inventory-pages-selected", "20 selected")
-
-    view |> element(search) |> render_hook("filter", %{status: "local", query: "entry-20"})
-    assert has_element?(view, "input[phx-value-name='entry-20'][checked]")
-    refute has_element?(view, "input[phx-value-name='entry-1']")
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "1 selected")
     :ok = AgentManage.disconnect(host.id)
     assert has_element?(view, "#host-skill-inventory", "Connect this Host Agent")
     assert has_element?(view, "#host-skill-upload-selected[disabled]")
@@ -398,17 +439,31 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
 
     inventory = %{
       "truncated" => false,
+      "active_directories" => ["/root"],
       "directories" => [%{"path" => "/root", "status" => "available", "skills" => rows}]
     }
 
     :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
     {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/skills")
+    assert has_element?(view, "#host-skills-local", "Unsynced (23)")
     view |> element("#host-skills-local") |> render_click()
     refute has_element?(view, "input[phx-value-name=managed]")
     view |> element("#host-skill-select-all") |> render_click()
     assert has_element?(view, "#host-skill-inventory-pages-selected", "23 selected")
     refute has_element?(view, "#host-skill-upload-selected[disabled]")
+    uploaded = %{"name" => "local-1", "managed" => true}
+
+    updated =
+      put_in(inventory, ["directories", Access.at(0), "skills"], [
+        uploaded | Enum.reject(rows, &(&1["name"] == "local-1"))
+      ])
+
+    :ok = AgentManage.report_skill_inventory(host.id, updated, self())
+    refute has_element?(view, "input[phx-value-name='local-1']")
+    assert has_element?(view, "#host-skills-local", "Unsynced (22)")
+    assert has_element?(view, "#host-skill-inventory-pages-selected", "22 selected")
     view |> element("#host-skills-synced") |> render_click()
+    assert has_element?(view, "input[phx-value-name='local-1']")
     assert has_element?(view, "input[phx-value-name=managed]")
     assert has_element?(view, "#host-skill-upload-selected[disabled]")
   end
@@ -506,6 +561,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     refute has_element?(view, result)
 
     inventory = %{
+      "active_directories" => ["/skills"],
       "directories" => [
         %{
           "path" => "/skills",
@@ -570,18 +626,21 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     {:ok, host, token, _} = Hosts.create_agent_with_token(%{name: "bulk-host-skills"})
     :ok = AgentManage.register_connection(host, token, self(), %{skill_actions_supported: true})
     first = %{"path" => "/first", "name" => "shared"}
-    second = %{"path" => "/second", "name" => "shared"}
+    second = %{"path" => "/first", "name" => "z-another"}
 
     inventory = %{
       "truncated" => false,
-      "directories" =>
-        for {entry, synced} <- [{first, true}, {second, false}] do
-          %{
-            "path" => entry["path"],
-            "status" => "available",
-            "skills" => [%{"name" => entry["name"], "managed" => synced}]
-          }
-        end
+      "active_directories" => ["/first"],
+      "directories" => [
+        %{
+          "path" => "/first",
+          "status" => "available",
+          "skills" => [
+            %{"name" => first["name"], "managed" => true},
+            %{"name" => second["name"], "managed" => false}
+          ]
+        }
+      ]
     }
 
     :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
@@ -598,7 +657,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     view |> element("#host-skill-delete-selected") |> render_click()
     assert has_element?(view, "#host-skill-delete-modal", host.name)
     assert has_element?(view, "#host-skill-delete-modal", "/first/shared")
-    assert has_element?(view, "#host-skill-delete-modal", "/second/shared")
+    assert has_element?(view, "#host-skill-delete-modal", "/first/z-another")
     view |> element("#host-skill-delete-modal button", "Cancel") |> render_click()
     refute has_element?(view, "#host-skill-delete-modal")
     refute_received {:agent_push, "skill_action_request", _}
@@ -619,7 +678,12 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
       })
 
     assert_receive {:agent_push, "skill_action_request",
-                    %{"operation" => "delete", "path" => "/second", "call_id" => id}},
+                    %{
+                      "operation" => "delete",
+                      "path" => "/first",
+                      "name" => "z-another",
+                      "call_id" => id
+                    }},
                    1_000
 
     :ok =
@@ -629,15 +693,20 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
 
     assert has_element?(view, "#host-skill-action-result", "Deleted 1.")
     assert has_element?(view, "#host-skill-action-result", "Failed 1.")
-    assert has_element?(view, "#host-skill-action-result li", ~r|/second/shared.*Unsafe path|s)
-    refute has_element?(view, "input[phx-value-path='/first']")
-    assert has_element?(view, "input[phx-value-path='/second'][checked]")
+    assert has_element?(view, "#host-skill-action-result li", ~r|/first/z-another.*Unsafe path|s)
+    refute has_element?(view, "input[phx-value-name='shared']")
+    assert has_element?(view, "input[phx-value-name='z-another'][checked]")
     assert has_element?(view, "#host-skill-inventory-pages-selected", "1 selected")
 
     view |> element("#host-skill-upload-selected") |> render_click()
 
     assert_receive {:agent_push, "skill_action_request",
-                    %{"operation" => "export", "path" => "/second", "call_id" => id}},
+                    %{
+                      "operation" => "export",
+                      "path" => "/first",
+                      "name" => "z-another",
+                      "call_id" => id
+                    }},
                    1_000
 
     :ok =
@@ -1612,6 +1681,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
       end
 
     inventory = %{
+      "active_directories" => ["/first", "/second"],
       "directories" => [
         %{"path" => "/first", "status" => "available", "skills" => local},
         %{
@@ -1629,10 +1699,17 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     grid = "#host-installed-skills-grid"
     assert_server_page_grid!(view, grid, "query", ["status"])
 
-    assert has_element?(view, "#host-skill-inventory-pages-range", "1–20/25")
+    assert has_element?(view, "#host-skill-inventory-pages-range", "1–20/24")
     refute has_element?(view, "#host-installed-skills tbody", "inv-25")
 
     view |> element("#host-skill-inventory-pages button.pagination-next") |> render_click()
+    assert has_element?(view, "#host-installed-skills tbody", "inv-24")
+    refute has_element?(view, "#host-installed-skills tbody", "inv-25")
+
+    view
+    |> element("#host-skill-directory-tabs [role=tab][data-tab-name='/second']")
+    |> render_click()
+
     assert has_element?(view, "#host-installed-skills tbody", "inv-25")
 
     view |> element(grid) |> render_hook("filter", %{query: "inv-25"})
@@ -1642,8 +1719,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     refute has_element?(view, "#host-installed-skills tbody", "inv-01")
 
     view |> element(grid) |> render_hook("filter", %{query: ""})
-    assert has_element?(view, "#host-skill-inventory-pages-range", "1–20/25")
-    view |> element("#host-skill-inventory-pages button.pagination-next") |> render_click()
+    assert has_element?(view, "#host-skill-inventory-pages-range", "1–1/1")
     assert has_element?(view, "#host-installed-skills tbody", "inv-25")
 
     view |> element(grid) |> render_hook("filter", %{query: "", status: "synced"})

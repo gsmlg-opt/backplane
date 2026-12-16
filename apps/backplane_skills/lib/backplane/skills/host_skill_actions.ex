@@ -118,26 +118,38 @@ defmodule Backplane.Skills.HostSkillActions do
 
   defp perform(:upload, host_id, %{"path" => path, "name" => name} = entry, removed)
        when is_binary(path) and is_binary(name) do
-    with {:ok, transfer} <- request(host_id, "export", entry),
-         {:ok, chunks} <- download(host_id, transfer),
-         :ok <- ingest(name, chunks) do
-      {:ok, removed}
+    with {:ok, %{"transfer_id" => id} = transfer} <- request(host_id, "export", entry) do
+      try do
+        with {:ok, chunks} <- download(host_id, transfer),
+             {:ok, skill} <- ingest(name, chunks),
+             :ok <- commit_upload(host_id, entry, id, skill.slug) do
+          {:ok, removed}
+        end
+      after
+        request(host_id, "export_close", %{"transfer_id" => id})
+      end
     end
   end
 
   defp perform(_action, _host_id, _entry, _removed), do: {:error, :invalid_request}
 
+  # Only grant the agent ownership after the full archive has been accepted.
+  defp commit_upload(host_id, entry, id, slug) do
+    params = Map.merge(entry, %{"transfer_id" => id, "slug" => slug})
+
+    case request(host_id, "export_commit", params) do
+      {:ok, %{"managed" => true}} -> :ok
+      _ -> {:error, :adoption_failed}
+    end
+  end
+
   defp download(host_id, %{"transfer_id" => id, "size" => size, "sha256" => digest})
        when is_binary(id) and is_integer(size) and size in 1..@max_archive_bytes and
               is_binary(digest) do
-    try do
-      with {:ok, chunks} <- fetch_chunks(host_id, id, size, 0, []) do
-        if Base.encode16(:crypto.hash(:sha256, chunks), case: :lower) == digest,
-          do: {:ok, chunks},
-          else: {:error, :checksum_mismatch}
-      end
-    after
-      request(host_id, "export_close", %{"transfer_id" => id})
+    with {:ok, chunks} <- fetch_chunks(host_id, id, size, 0, []) do
+      if Base.encode16(:crypto.hash(:sha256, chunks), case: :lower) == digest,
+        do: {:ok, chunks},
+        else: {:error, :checksum_mismatch}
     end
   end
 
@@ -165,9 +177,9 @@ defmodule Backplane.Skills.HostSkillActions do
         path = Path.join(dir, "skill.tar.gz")
 
         with :ok <- TemporaryStorage.write_file(path, chunks),
-             {:ok, _skill} <-
+             {:ok, skill} <-
                Skills.ingest_archive(%{path: path, filename: name <> ".tar.gz"}, []) do
-          :ok
+          {:ok, skill}
         else
           {:error, {:slug_conflict, _}} -> {:error, :slug_conflict}
           {:error, _reason} -> {:error, :import_failed}

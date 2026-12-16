@@ -50,12 +50,50 @@ defmodule Backplane.Skills.HostSkillActionsTest do
     serve_export(host.id, damaged, bytes, String.duplicate("0", 64))
     assert %{succeeded: [^good], failed: [{^damaged, :checksum_mismatch}]} = Task.await(upload)
 
+    assert {:ok, %{skill_inventory: %{"directories" => [directory]}}} =
+             AgentManage.get_agent(host.id)
+
+    assert Map.new(directory["skills"], &{&1["name"], &1["managed"]}) == %{
+             "host-example" => true,
+             "damaged" => false
+           }
+
+    refute_received {:agent_push, "skill_action_request", %{"operation" => "export_commit"}}
+
     assert [%{slug: "host-example", archive_ref: ref, file_count: 2}] =
              Skills.list_all(source_kind: "archive")
 
     assert {:ok, stream} = Blob.get(ref)
     assert {:ok, files} = :erl_tar.extract({:binary, Enum.join(stream)}, [:memory, :compressed])
     assert {~c"host-example/references/data.bin", resource} in files
+  end
+
+  test "a rejected marker leaves the upload unsynced and releases the transfer", %{
+    host: host,
+    tmp_dir: tmp
+  } do
+    entry = %{"path" => "/skills", "name" => "retry-me"}
+    report(host, [entry])
+
+    bytes =
+      create_archive!(tmp, [{"retry-me/SKILL.md", skill_md(name: "retry-me")}]) |> File.read!()
+
+    upload = Task.async(fn -> HostSkillActions.run(host.id, :upload, [entry]) end)
+
+    serve_export(
+      host.id,
+      entry,
+      bytes,
+      Base.encode16(:crypto.hash(:sha256, bytes), case: :lower),
+      false
+    )
+
+    assert %{succeeded: [], failed: [{^entry, :adoption_failed}]} = Task.await(upload)
+
+    assert {:ok, %{skill_inventory: %{"directories" => [directory]}}} =
+             AgentManage.get_agent(host.id)
+
+    assert [%{"managed" => false}] = directory["skills"]
   end
 
   test "deletes one physical entry once across reported aliases and keeps other failures separate",
@@ -276,12 +314,12 @@ defmodule Backplane.Skills.HostSkillActionsTest do
     :ok =
       AgentManage.report_skill_inventory(
         host.id,
-        %{"directories" => dirs, "truncated" => false},
+        %{"active_directories" => ["/skills"], "directories" => dirs, "truncated" => false},
         self()
       )
   end
 
-  defp serve_export(host_id, %{"name" => name}, bytes, digest) do
+  defp serve_export(host_id, %{"name" => name, "path" => path}, bytes, digest, accept \\ true) do
     assert_receive {:agent_push, "skill_action_request",
                     %{"operation" => "export", "name" => ^name, "call_id" => call_id}},
                    1_000
@@ -302,6 +340,23 @@ defmodule Backplane.Skills.HostSkillActionsTest do
 
       data = binary_part(bytes, offset, min(@chunk_bytes, size - offset)) |> Base.encode64()
       reply(host_id, id, %{"offset" => offset, "data" => data})
+    end
+
+    if digest == Base.encode16(:crypto.hash(:sha256, bytes), case: :lower) do
+      assert_receive {:agent_push, "skill_action_request",
+                      %{
+                        "operation" => "export_commit",
+                        "transfer_id" => ^transfer,
+                        "path" => ^path,
+                        "name" => ^name,
+                        "slug" => ^name,
+                        "call_id" => commit
+                      }},
+                     3000
+
+      if accept,
+        do: reply(host_id, commit, %{"managed" => true}),
+        else: reply(host_id, commit, %{})
     end
 
     assert_receive {:agent_push, "skill_action_request",

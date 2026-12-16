@@ -128,11 +128,11 @@ the agent expands for the user running it. Removing a directory stops future
 deployment there and preserves existing files. Remove every directory and save
 to turn off skill deployment while continuing to report the host inventory.
 
-**Installed on this host** lists directories containing `SKILL.md` under the
-deployment paths, locally configured targets, and the standard `.agents`,
-`.codex`, and `.claude` skill directories. Filter the table by sync status or
-search by skill name or directory. A synced skill carries this host's Backplane
-ownership marker. When multiple paths lead to the same directory, the first
+**Installed on this host** shows one tab per reported deployment directory.
+The **Status** page retains the full inventory, including other scanned paths.
+Choose **Unsynced** to find local skills without this host's ownership marker,
+or **Synced** to see managed skills. Search matches skill names within the tab.
+When multiple paths lead to the same directory, the first
 deployment path takes priority and the directory is counted once. Current
 gateway and agent versions can report up to 1,500 skills across 50 directories.
 Agents connected to older gateways keep the 1,000-skill limit.
@@ -147,8 +147,16 @@ in their `SKILL.md` frontmatter. They remain available for deployment, upload,
 and explicit user selection. Automatic model discovery and loading exclude them.
 
 Select rows individually or use the checkbox in the table header to select
-the current page.
+the current page. **Select all** includes all matches across pages in this tab.
+Switching directories clears the selection.
+
 **Upload** imports each selected skill and its bundled files into **Skills → Upload**.
+After import, the agent verifies the files again and marks the directory as
+managed. The skill moves to **Synced** without changing the deployment policy.
+If the files changed, the directory is a symlink, the cloud slug differs from
+the directory name, or the agent cannot confirm ownership, the library may
+already have the skill. The page reports the incomplete sync.
+
 **Delete** asks for confirmation before removing the selected entries from this
 host. A synced skill still selected for deployment can be installed again on
 the next sync.

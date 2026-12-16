@@ -414,6 +414,16 @@ defmodule Backplane.Skills.AgentManage do
   end
 
   defp skill_action(
+         %{"operation" => "export_commit", "transfer_id" => id, "slug" => name, "name" => name} =
+           request
+       )
+       when is_binary(id) and byte_size(id) in 1..128 do
+    with {:ok, _} <- skill_action(%{request | "operation" => "export"}) do
+      {:ok, Map.take(request, ~w(operation path name transfer_id slug))}
+    end
+  end
+
+  defp skill_action(
          %{"operation" => "export_chunk", "transfer_id" => id, "offset" => offset} = request
        )
        when is_binary(id) and byte_size(id) in 1..128 and is_integer(offset) and

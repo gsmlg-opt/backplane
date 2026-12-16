@@ -176,7 +176,8 @@ defmodule Backplane.HostAgent.AgentChannel do
     if is_pid(pid) and Process.alive?(pid) do
       {pid, state}
     else
-      {:ok, actions} = SkillActions.start(self())
+      "host_agent:" <> host_id = state.topic
+      {:ok, actions} = SkillActions.start(self(), host_id)
       {actions, put_in(state.hooks[:skill_actions], actions)}
     end
   end

@@ -290,7 +290,8 @@ defmodule Backplane.Skills.AgentManage.Manager do
     # Individual deletes run outside the worker that stages a reset.
     Enum.any?(Map.get(state, :pending_skill_calls, %{}), fn {_id, {{_from, pending}, _timer}} ->
       (skill_control?(request) and skill_control?(pending)) or
-        {request["operation"], pending["operation"]} in [{"reset", "delete"}, {"delete", "reset"}]
+        (request["operation"] == "reset" and pending["operation"] in ["delete", "export_commit"]) or
+        (pending["operation"] == "reset" and request["operation"] in ["delete", "export_commit"])
     end)
   end
 
@@ -301,8 +302,9 @@ defmodule Backplane.Skills.AgentManage.Manager do
   end
 
   defp admitted_skill_action?(state, %{"operation" => operation, "path" => path, "name" => name})
-       when operation in ["export", "delete"] do
+       when operation in ["export", "delete", "export_commit"] do
     Map.get(state, :skill_inventory_current, false) and
+      (operation != "export_commit" or path in state.skill_inventory["active_directories"]) and
       Enum.any?(state.skill_inventory["directories"], fn directory ->
         directory["status"] == "available" and directory["path"] == path and
           Enum.any?(directory["skills"], &(&1["name"] == name))
@@ -442,6 +444,32 @@ defmodule Backplane.Skills.AgentManage.Manager do
        )
        when is_binary(data) and byte_size(data) in 1..262_144 do
     {{:ok, %{"offset" => offset, "data" => data}}, state}
+  end
+
+  defp skill_reply(
+         %{"operation" => "export_commit", "path" => path, "name" => name} = request,
+         %{"ok" => true, "result" => %{"managed" => true}},
+         state
+       ) do
+    if admitted_skill_action?(state, request) do
+      inventory =
+        state.skill_inventory
+        |> update_in(
+          [
+            "directories",
+            Access.filter(&(&1["path"] == path)),
+            "skills",
+            Access.filter(&(&1["name"] == name))
+          ],
+          &Map.put(&1, "managed", true)
+        )
+        |> Map.delete("reset_revision")
+
+      broadcast_changed()
+      {{:ok, %{"managed" => true}}, %{state | skill_inventory: inventory}}
+    else
+      {{:error, :not_reported}, state}
+    end
   end
 
   defp skill_reply(%{"operation" => "export_close"}, %{"ok" => true, "result" => result}, state)

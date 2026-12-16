@@ -1,7 +1,7 @@
 defmodule Backplane.HostAgent.SkillActionsTest do
   use ExUnit.Case, async: true
 
-  alias Backplane.HostAgent.{AgentChannel, SkillActions}
+  alias Backplane.HostAgent.{AgentChannel, Installer, SkillActions, SkillInventory}
 
   @moduletag :tmp_dir
   @call_id "df80ba65-7194-4272-a734-bbc2f6ad2aaf"
@@ -19,6 +19,119 @@ defmodule Backplane.HostAgent.SkillActionsTest do
 
     state = %{topic: "host_agent:local", hooks: %{}}
     {:ok, root: root, skill: skill, channel: state}
+  end
+
+  test "commits an uploaded active skill and preserves its managed status on a fresh scan",
+       %{root: root, skill: skill, channel: channel} do
+    {_inventory, entries} = SkillActions.snapshot(reset_inventory([root]))
+    {:noreply, channel} = AgentChannel.handle_info({SkillActions, :report, entries}, channel)
+
+    assert %{"ok" => true, "result" => %{"transfer_id" => token}} =
+             request(channel, "export", row(root))
+
+    refute Installer.managed?(skill, "local")
+    fields = Map.merge(row(root), %{"transfer_id" => token, "slug" => @name})
+
+    assert %{"error" => "invalid_transfer"} =
+             request(channel, "export_commit", %{fields | "transfer_id" => "wrong"})
+
+    assert %{"ok" => true, "result" => %{"managed" => true}} =
+             request(channel, "export_commit", Map.put(fields, "host_id", "untrusted"))
+
+    assert File.read!(Path.join(skill, ".backplane-host-agent")) == "local"
+    assert Installer.managed?(skill, "local")
+
+    config = %{host_id: "local", targets: [%{name: "agents", enabled: true, path: root}]}
+    inventory = SkillInventory.scan(config, config)
+    directory = Enum.find(inventory["directories"], &(&1["path"] == root))
+    assert [%{"name" => @name, "managed" => true}] = directory["skills"]
+    assert %{"ok" => true} = request(channel, "export_close", %{"transfer_id" => token})
+  end
+
+  test "an asset modified after export cannot be marked as synced",
+       %{root: root, skill: skill, channel: channel} do
+    asset = Path.join(skill, "asset.txt")
+    File.write!(asset, "original")
+    {_inventory, entries} = SkillActions.snapshot(reset_inventory([root]))
+    {:noreply, channel} = AgentChannel.handle_info({SkillActions, :report, entries}, channel)
+    assert %{"result" => %{"transfer_id" => token}} = request(channel, "export", row(root))
+    File.write!(asset, "modified")
+    fields = Map.merge(row(root), %{"transfer_id" => token, "slug" => @name})
+    assert %{"error" => "stale_skill"} = request(channel, "export_commit", fields)
+    refute File.exists?(Path.join(skill, ".backplane-host-agent"))
+    assert %{"ok" => true} = request(channel, "export_close", %{"transfer_id" => token})
+  end
+
+  test "inactive roots and a cloud slug different from the local name cannot be adopted",
+       %{root: root, skill: skill, channel: channel} do
+    for active <- [[], [root]] do
+      {_inventory, entries} =
+        SkillActions.snapshot(Map.put(reset_inventory([root]), "active_directories", active))
+
+      {:noreply, channel} = AgentChannel.handle_info({SkillActions, :report, entries}, channel)
+      assert %{"result" => %{"transfer_id" => token}} = request(channel, "export", row(root))
+      slug = if active == [], do: @name, else: "another-skill"
+      fields = Map.merge(row(root), %{"transfer_id" => token, "slug" => slug})
+      assert %{"error" => "unsafe_path"} = request(channel, "export_commit", fields)
+      refute File.exists?(Path.join(skill, ".backplane-host-agent"))
+      assert %{"ok" => true} = request(channel, "export_close", %{"transfer_id" => token})
+    end
+  end
+
+  test "a refreshed inactive inventory invalidates the commit without crashing",
+       %{root: root, skill: skill, channel: channel} do
+    {_inventory, entries} = SkillActions.snapshot(reset_inventory([root]))
+    {:noreply, channel} = AgentChannel.handle_info({SkillActions, :report, entries}, channel)
+    assert %{"result" => %{"transfer_id" => token}} = request(channel, "export", row(root))
+    {_inventory, entries} = SkillActions.snapshot(inventory([root]))
+    {:noreply, channel} = AgentChannel.handle_info({SkillActions, :report, entries}, channel)
+    fields = Map.merge(row(root), %{"transfer_id" => token, "slug" => @name})
+    assert %{"error" => "stale_skill"} = request(channel, "export_commit", fields)
+    refute File.exists?(Path.join(skill, ".backplane-host-agent"))
+    assert %{"ok" => true} = request(channel, "export_close", %{"transfer_id" => token})
+  end
+
+  test "a configured alias for a directory can adopt a real skill below that directory",
+       %{root: root, skill: skill, tmp_dir: tmp, channel: channel} do
+    linked_root = Path.join(tmp, "configured-alias")
+    File.ln_s!(root, linked_root)
+    {_inventory, entries} = SkillActions.snapshot(reset_inventory([linked_root]))
+    {:noreply, channel} = AgentChannel.handle_info({SkillActions, :report, entries}, channel)
+    assert %{"result" => %{"transfer_id" => token}} = request(channel, "export", row(linked_root))
+    fields = Map.merge(row(linked_root), %{"transfer_id" => token, "slug" => @name})
+
+    assert %{"ok" => true, "result" => %{"managed" => true}} =
+             request(channel, "export_commit", fields)
+
+    assert Installer.managed?(skill, "local")
+  end
+
+  test "an exported directory link cannot mark its target as managed",
+       %{tmp_dir: tmp, root: root, skill: skill, channel: channel} do
+    links = Path.join(tmp, "linked-root")
+    File.mkdir!(links)
+    File.ln_s!(skill, Path.join(links, @name))
+    {_inventory, entries} = SkillActions.snapshot(reset_inventory([root, links]))
+    {:noreply, channel} = AgentChannel.handle_info({SkillActions, :report, entries}, channel)
+    assert %{"result" => %{"transfer_id" => token}} = request(channel, "export", row(links))
+    fields = Map.merge(row(links), %{"transfer_id" => token, "slug" => @name})
+    assert %{"error" => "unsafe_path"} = request(channel, "export_commit", fields)
+    refute File.exists?(Path.join(skill, ".backplane-host-agent"))
+  end
+
+  test "adoption preserves an existing foreign or linked ownership marker",
+       %{root: root, skill: skill, channel: channel, tmp_dir: tmp} do
+    marker = Path.join(skill, ".backplane-host-agent")
+    foreign = Path.join(tmp, "foreign-marker")
+    File.write!(foreign, "foreign")
+    File.ln_s!(foreign, marker)
+    {_inventory, entries} = SkillActions.snapshot(reset_inventory([root]))
+    {:noreply, channel} = AgentChannel.handle_info({SkillActions, :report, entries}, channel)
+    assert %{"result" => %{"transfer_id" => token}} = request(channel, "export", row(root))
+    fields = Map.merge(row(root), %{"transfer_id" => token, "slug" => @name})
+    assert %{"error" => "unsafe_path"} = request(channel, "export_commit", fields)
+    assert File.read!(foreign) == "foreign"
+    assert {:ok, ^foreign} = File.read_link(marker)
   end
 
   test "exports bounded chunks of the complete bundle without the agent ownership marker",

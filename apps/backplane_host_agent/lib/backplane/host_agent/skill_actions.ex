@@ -3,13 +3,14 @@ defmodule Backplane.HostAgent.SkillActions do
 
   use GenServer
 
+  alias Backplane.HostAgent.Installer
   alias Backplane.SkillProtocol.{Bundle, PathSafety, TemporaryStorage}
   alias Phoenix.SocketClient.Channel
 
   @chunk_bytes 196_608
   @transfer_ttl_ms 120_000
 
-  def start(channel), do: GenServer.start(__MODULE__, channel)
+  def start(channel, host_id \\ nil), do: GenServer.start(__MODULE__, {channel, host_id})
 
   def report(channel, entries) when is_pid(channel) and channel != self() do
     send(channel, {__MODULE__, :report, entries})
@@ -73,9 +74,9 @@ defmodule Backplane.HostAgent.SkillActions do
   end
 
   @impl true
-  def init(channel) do
+  def init({channel, host_id}) do
     Process.monitor(channel)
-    {:ok, %{channel: channel, entries: %{}, transfer: nil}}
+    {:ok, %{channel: channel, host_id: host_id, entries: %{}, transfer: nil}}
   end
 
   @impl true
@@ -143,10 +144,20 @@ defmodule Backplane.HostAgent.SkillActions do
   defp execute(%{"operation" => "export", "path" => root, "name" => name}, state) do
     with {:ok, entry} <- current_entry(state.entries, root, name),
          true <- exportable?(state.entries, entry),
-         {:ok, bytes} <- pack(entry.target, state.channel),
+         {:ok, bytes, files} <- pack(entry.target, state.channel),
          {:ok, ^entry} <- current_entry(state.entries, root, name) do
       id = :crypto.strong_rand_bytes(24) |> Base.url_encode64(padding: false)
-      transfer = %{id: id, bytes: bytes, timer: expiry_timer()}
+
+      transfer = %{
+        id: id,
+        bytes: bytes,
+        files: files,
+        entry: entry,
+        root: root,
+        name: name,
+        timer: expiry_timer()
+      }
+
       "sha256:" <> sha256 = Bundle.artifact_digest(bytes)
       result = %{"transfer_id" => id, "size" => byte_size(bytes), "sha256" => sha256}
       {:ok, result, %{state | transfer: transfer}}
@@ -155,6 +166,32 @@ defmodule Backplane.HostAgent.SkillActions do
       {:error, _} = error -> error
     end
   end
+
+  defp execute(
+         %{
+           "operation" => "export_commit",
+           "transfer_id" => id,
+           "path" => root,
+           "name" => name,
+           "slug" => slug
+         },
+         %{transfer: %{id: id, root: root, name: name, entry: exported, files: files}} = state
+       ) do
+    with :ok <- authorize_adoption(exported, root, name, slug),
+         {:ok, ^exported} <- current_entry(state.entries, root, name),
+         {:ok, _bytes, current_files} <- pack(exported.target, state.channel),
+         true <- current_files == files,
+         {:ok, ^exported} <- current_entry(state.entries, root, name),
+         :ok <- Installer.adopt(exported.path, state.host_id) do
+      {:ok, %{"managed" => true}, state}
+    else
+      false -> {:error, :stale_skill}
+      {:ok, _changed} -> {:error, :stale_skill}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp execute(%{"operation" => "export_commit"}, _), do: {:error, :invalid_transfer}
 
   defp execute(
          %{"operation" => "export_chunk", "transfer_id" => id, "offset" => offset},
@@ -188,6 +225,9 @@ defmodule Backplane.HostAgent.SkillActions do
   defp expiry_timer, do: :erlang.start_timer(@transfer_ttl_ms, self(), :expire_transfer)
 
   defp reported_entries(inventory) do
+    active =
+      MapSet.new(inventory["active_directories"] || List.wrap(inventory["active_directory"]))
+
     for %{"path" => root, "status" => "available", "skills" => skills} <-
           inventory["directories"] || [],
         {:ok, base} <- [root_identity(root)],
@@ -195,7 +235,7 @@ defmodule Backplane.HostAgent.SkillActions do
         safe_name?(name),
         {:ok, entry} <- [entry_identity(base, name)],
         into: %{},
-        do: {{root, name}, entry}
+        do: {{root, name}, Map.put(entry, :active, MapSet.member?(active, root))}
   end
 
   defp safe_name?(name) when is_binary(name) and byte_size(name) in 1..255 do
@@ -215,7 +255,8 @@ defmodule Backplane.HostAgent.SkillActions do
   end
 
   defp reported_aliases(entries, entry, name) do
-    for {{root, ^name} = key, ^entry} <- entries,
+    for {{root, ^name} = key, other} <- entries,
+        Map.delete(other, :active) == Map.delete(entry, :active),
         root_identity(root) == {:ok, {entry.root, entry.root_id}},
         do: key
   end
@@ -223,12 +264,22 @@ defmodule Backplane.HostAgent.SkillActions do
   defp current_entry(entries, root, name) do
     with {:ok, entry} <- Map.fetch(entries, {root, name}),
          {:ok, base} <- root_identity(root),
-         {:ok, ^entry} <- entry_identity(base, name) do
+         {:ok, current} <- entry_identity(base, name),
+         true <- current == Map.delete(entry, :active) do
       {:ok, entry}
     else
       :error -> {:error, :not_reported}
       _ -> {:error, :stale_skill}
     end
+  end
+
+  defp adoptable?(entry, root) do
+    is_binary(root) and entry.active and entry.path == entry.target and
+      elem(entry.id, 0) == :directory and Path.dirname(entry.path) == entry.root
+  end
+
+  defp authorize_adoption(entry, root, name, slug) do
+    if name == slug and adoptable?(entry, root), do: :ok, else: {:error, :unsafe_path}
   end
 
   defp root_identity(root) do
@@ -343,7 +394,7 @@ defmodule Backplane.HostAgent.SkillActions do
       archive = Path.join(stage, "skill.tar.gz")
 
       try do
-        with {:ok, _} <-
+        with {:ok, bundle} <-
                Bundle.pack(path, archive,
                  validation_profile: :legacy,
                  validate_directory_name: false,
@@ -352,7 +403,7 @@ defmodule Backplane.HostAgent.SkillActions do
                  cancelled?: fn -> not Process.alive?(channel) end
                ),
              {:ok, bytes} <- File.read(archive) do
-          {:ok, bytes}
+          {:ok, bytes, bundle.manifest.files}
         else
           _ -> {:error, :export_failed}
         end
