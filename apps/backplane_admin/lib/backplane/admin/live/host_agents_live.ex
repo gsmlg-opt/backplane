@@ -27,6 +27,7 @@ defmodule Backplane.Admin.HostAgentsLive do
        agents: [],
        selected_agents: MapSet.new(),
        agent_syncs: %{},
+       confirm_sync: false,
        entry: nil,
        active_tab: "overview",
        config_section: "file",
@@ -230,17 +231,28 @@ defmodule Backplane.Admin.HostAgentsLive do
           do: MapSet.difference(selected, ids),
           else: MapSet.union(selected, ids)
 
-      {:noreply, assign(socket, selected_agents: selected)}
+      {:noreply, assign(socket, selected_agents: selected, confirm_sync: false)}
     end
   end
 
   def handle_event("sync_selected_agents", _, %{assigns: %{live_action: :index}} = socket) do
+    available =
+      not syncing?(socket.assigns.agent_syncs) and MapSet.size(socket.assigns.selected_agents) > 0
+
+    {:noreply, assign(socket, confirm_sync: available)}
+  end
+
+  def handle_event("cancel", _, %{assigns: %{live_action: :index}} = socket),
+    do: {:noreply, assign(socket, confirm_sync: false)}
+
+  def handle_event("confirm_sync_selected_agents", _, %{assigns: %{live_action: :index}} = socket) do
+    socket = refresh_agents(socket)
     ids = socket.assigns.selected_agents
 
-    if syncing?(socket.assigns.agent_syncs) or MapSet.size(ids) == 0 do
+    if not socket.assigns.confirm_sync do
       {:noreply, socket}
     else
-      socket = assign(socket, agent_syncs: Map.new(ids, &{&1, :pending}))
+      socket = assign(socket, confirm_sync: false, agent_syncs: Map.new(ids, &{&1, :pending}))
 
       {:noreply,
        Enum.reduce(ids, socket, fn id, socket ->
@@ -554,7 +566,7 @@ defmodule Backplane.Admin.HostAgentsLive do
           <.dm_tooltip :let={attrs} content={dgettext("admin", "Sync skills from cloud")} position="bottom">
             <.dm_btn {attrs} id="sync-selected-agents" type="button" variant="ghost" size="xs" shape="circle"
               aria-label={dgettext("admin", "Sync skills on selected agents")} disabled={@syncing or @selection_state == "false"}
-              phx-click="sync_selected_agents">
+              aria-haspopup="dialog" phx-click={JS.push("sync_selected_agents") |> JS.push_focus()}>
               <.dm_mdi name="sync" class={["size-4", @syncing && "animate-spin"]} aria-hidden="true" />
             </.dm_btn>
           </.dm_tooltip>
@@ -629,6 +641,26 @@ defmodule Backplane.Admin.HostAgentsLive do
         </table>
       </.enhance_data_grid>
 
+      <.dm_modal :if={@confirm_sync} id="host-agent-sync-modal" phx-hook="OpenAIServiceModal"
+        phx-remove={JS.dispatch("click", to: "#host-agent-sync-modal .dialog-close") |> JS.pop_focus()}
+        close_label={dgettext("common", "Close")}>
+        <:title>{dgettext("admin", "Sync skills from cloud")}</:title>
+        <:body class="space-y-3">
+          <p>{dngettext("admin", "Sync cloud skills to this agent?", "Sync cloud skills to these %{count} agents?", MapSet.size(@selected_agents))}</p>
+          <ul class="max-h-60 list-disc overflow-y-auto pl-5">
+            <li :for={entry <- @agents} :if={MapSet.member?(@selected_agents, entry.host.id)} class="wrap-anywhere">
+              {entry.host.name}
+            </li>
+          </ul>
+        </:body>
+        <:footer>
+          <.dm_btn type="button" variant="ghost" autofocus phx-click="cancel">{dgettext("common", "Cancel")}</.dm_btn>
+          <.dm_btn type="button" id="confirm-sync-selected-agents" variant="primary"
+            phx-click="confirm_sync_selected_agents" phx-disable-with={dgettext("admin", "Syncing…")}>
+            {dgettext("admin", "Sync skills")}
+          </.dm_btn>
+        </:footer>
+      </.dm_modal>
       <.agent_modal :if={@agent_modal_open} error={@create_error} />
     </div>
     """
@@ -656,10 +688,13 @@ defmodule Backplane.Admin.HostAgentsLive do
           into: MapSet.new(),
           do: host.id
 
+    selected = MapSet.intersection(socket.assigns.selected_agents, eligible)
+
     assign(socket,
       agents: agents,
       eligible_agents: eligible,
-      selected_agents: MapSet.intersection(socket.assigns.selected_agents, eligible)
+      confirm_sync: socket.assigns.confirm_sync and selected == socket.assigns.selected_agents,
+      selected_agents: selected
     )
   end
 

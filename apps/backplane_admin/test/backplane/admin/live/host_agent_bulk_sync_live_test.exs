@@ -48,6 +48,14 @@ defmodule Backplane.Admin.HostAgentBulkSyncLiveTest do
     assert has_element?(view, "#select-all-agents[aria-checked=mixed]")
     assert has_element?(view, ~s(#host-agents-grid[data-selected-label="2 selected"]))
     view |> element("#sync-selected-agents") |> render_click()
+    assert has_element?(view, "dialog#host-agent-sync-modal", "2 agents")
+    assert has_element?(view, "#host-agent-sync-modal li", "alpha")
+    assert has_element?(view, "#host-agent-sync-modal li", "beta")
+    refute has_element?(view, "#host-agent-sync-modal li", "gamma")
+    refute_received {:agent_push, "skill_action_request", _}
+    view |> element("#confirm-sync-selected-agents") |> render_click()
+    refute has_element?(view, "#host-agent-sync-modal")
+    render_click(view, "confirm_sync_selected_agents")
     assert has_element?(view, "#sync-selected-agents[disabled]")
     render_click(view, "sync_selected_agents")
 
@@ -72,6 +80,26 @@ defmodule Backplane.Admin.HostAgentBulkSyncLiveTest do
     assert has_element?(view, "#sync-selected-agents[disabled]")
   end
 
+  test "cancelling or losing a selected agent invalidates confirmation without syncing", %{
+    conn: conn
+  } do
+    a = connected("alpha")
+    b = connected("beta")
+    {:ok, view, _} = live(conn, "/system/host-agents")
+    view |> element("#select-all-agents") |> render_click()
+    view |> element("#sync-selected-agents") |> render_click()
+    view |> element("#host-agent-sync-modal button", "Cancel") |> render_click()
+    refute has_element?(view, "#host-agent-sync-modal")
+    assert has_element?(view, "#select-agent-#{a.id}[checked]")
+    render_click(view, "confirm_sync_selected_agents")
+    view |> element("#sync-selected-agents") |> render_click()
+    :ok = AgentManage.disconnect(b.id)
+    render_click(view, "confirm_sync_selected_agents")
+    refute has_element?(view, "#host-agent-sync-modal")
+    assert has_element?(view, "#select-agent-#{a.id}[checked]")
+    refute_receive {:agent_push, "skill_action_request", _}
+  end
+
   test "a pending refresh blocks sync and a conflict stays selected for review", %{conn: conn} do
     host = connected("busy")
     {:ok, view, _} = live(conn, "/system/host-agents")
@@ -82,6 +110,7 @@ defmodule Backplane.Admin.HostAgentBulkSyncLiveTest do
 
     assert_receive {:agent_push, "skill_action_request", %{"call_id" => refresh}}, 1_000
     view |> element("#sync-selected-agents") |> render_click()
+    view |> element("#confirm-sync-selected-agents") |> render_click()
     assert render_async(view) =~ "Agent busy."
     refute_received {:agent_push, "skill_action_request", _}
 
@@ -94,6 +123,7 @@ defmodule Backplane.Admin.HostAgentBulkSyncLiveTest do
     assert {:error, _} = Task.await(task)
 
     view |> element("#sync-selected-agents") |> render_click()
+    view |> element("#confirm-sync-selected-agents") |> render_click()
     assert_receive {:agent_push, "skill_action_request", %{"call_id" => sync}}, 1_000
     counts = Map.new(~w(installed updated removed unchanged failed), &{&1, 0})
 
