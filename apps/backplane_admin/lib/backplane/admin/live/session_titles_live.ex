@@ -145,35 +145,53 @@ defmodule Backplane.Admin.SessionTitlesLive do
           <h1 class="text-3xl font-bold">{dgettext("navigation", "Session Titles")}</h1>
           <p class="mt-2 text-sm text-on-surface-variant">{dgettext("admin", "Choose the model and prompt used to name new agent sessions.")}</p>
         </div>
-        <.dm_btn :if={!@config} id="add-title-policy" type="button" variant="primary" phx-click={JS.push("open") |> JS.push_focus()}>
-          {dgettext("common", "Add")}
-        </.dm_btn>
       </div>
-      <p :if={!@config} id="title-status">{@status}</p>
-      <div :if={@config} class="overflow-x-auto">
-        <.admin_data_grid id="title-policy" data={[@config]}>
-          <:col :let={policy} label={dgettext("admin", "Model")}><code class="break-all">{policy.model}</code></:col>
-          <:col :let={policy} label={dgettext("admin", "Protocol")} filter_options={enum_options(@protocols)}>
-            <span data-grid-value={policy.protocol}>{Enum.find_value(@protocols, fn {k, v} -> k == to_string(policy.protocol) && v end)}</span>
-          </:col>
-          <:col label={dgettext("common", "Status")}><.dm_badge variant="neutral">{@status}</.dm_badge></:col>
-          <:col label={dgettext("common", "Actions")}>
-            <div class="flex gap-1">
-              <.dm_tooltip :let={attrs} content={dgettext("common", "Edit")}>
-                <.dm_btn {attrs} id="edit-title-policy" type="button" size="xs" variant="outline" shape="circle" aria-label={dgettext("admin", "Edit title policy")} phx-click={JS.push("open") |> JS.push_focus()}>
-                  <.dm_mdi name="pencil" class="h-4 w-4"/>
-                </.dm_btn>
-              </.dm_tooltip>
-              <.dm_tooltip :let={attrs} content={if @config.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")}>
-                <.dm_btn {attrs} id="toggle-title-policy" type="button" size="xs" variant="outline" shape="circle" aria-label={if @config.enabled, do: dgettext("admin", "Disable title policy"), else: dgettext("admin", "Enable title policy")} phx-click="toggle">
-                  <.dm_mdi name={if @config.enabled, do: "pause", else: "play"} class="h-4 w-4"/>
-                </.dm_btn>
-              </.dm_tooltip>
-            </div>
-          </:col>
-        </.admin_data_grid>
-      </div>
-      <.dm_modal :if={@form} id="title-policy-modal" size="lg" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus() |> JS.focus(to: "#edit-title-policy")}>
+      <.dm_settings_list :if={!@config} id="title-policy-empty">
+        <.dm_settings_section title={dgettext("admin", "Title generation")}>
+          <.dm_settings_tile id="title-status" title={dgettext("admin", "Title policy")} description={@status}>
+            <.dm_btn id="add-title-policy" type="button" variant="primary" phx-click={JS.push("open") |> JS.push_focus()}>
+              {dgettext("common", "Add")}
+            </.dm_btn>
+          </.dm_settings_tile>
+        </.dm_settings_section>
+      </.dm_settings_list>
+      <.dm_settings_list :if={@config} id="title-policy">
+        <.dm_settings_section id="title-generation-settings" title={dgettext("admin", "Title generation")}>
+          <.dm_settings_switch_tile id="toggle-title-policy" title={dgettext("admin", "Generate session titles")}
+            description={dgettext("admin", "Changes are saved immediately.")} checked={@config.enabled}
+            aria-label={if @config.enabled, do: dgettext("admin", "Disable title policy"), else: dgettext("admin", "Enable title policy")}
+            phx-click="toggle" />
+          <.dm_settings_tile title={dgettext("admin", "Model")}>
+            <code class="break-all">{@config.model}</code>
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Protocol")}>
+            {Enum.find_value(@protocols, fn {key, label} -> key == to_string(@config.protocol) && label end)}
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("common", "Status")}>
+            <span class="wrap-anywhere">{@status}</span>
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Title policy")}>
+            <.dm_tooltip :let={attrs} content={dgettext("common", "Edit")}>
+              <.dm_btn {attrs} id="edit-title-policy" type="button" size="sm" variant="outline" aria-label={dgettext("admin", "Edit title policy")} phx-click={JS.push("open") |> JS.push_focus()}>
+                <.dm_mdi name="pencil" class="h-4 w-4"/>
+                {dgettext("common", "Edit")}
+              </.dm_btn>
+            </.dm_tooltip>
+          </.dm_settings_tile>
+        </.dm_settings_section>
+        <.dm_settings_section id="title-instructions-settings" title={dgettext("admin", "Instructions")}>
+          <.dm_settings_tile title={dgettext("admin", "Title instructions")} stacked>
+            <p class="whitespace-pre-wrap break-words">{@config.prompt}</p>
+          </.dm_settings_tile>
+        </.dm_settings_section>
+        <.dm_settings_section id="title-limits-settings" title={dgettext("admin", "Limits")}>
+          <.dm_settings_tile title={dgettext("admin", "Maximum title length")}>{@config.max_length}</.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Maximum output tokens")}>{@config.max_output_tokens}</.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Deadline (ms)")}>{@config.timeout_ms}</.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Concurrent requests")}>{@config.max_concurrency}</.dm_settings_tile>
+        </.dm_settings_section>
+      </.dm_settings_list>
+      <.dm_modal :if={@form} id="title-policy-modal" size="lg" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus() |> JS.focus(to: "#add-title-policy, #edit-title-policy")}>
         <:title>{if @editing, do: dgettext("admin", "Edit title policy"), else: dgettext("admin", "Add title policy")}</:title>
         <:body>
           <.form for={@form} id="title-policy-form" class="space-y-4" phx-change="validate" phx-submit="save">

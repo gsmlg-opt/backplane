@@ -111,35 +111,39 @@ defmodule Backplane.Admin.MemoryConfigLive do
         )}
       </.dm_alert>
       <p class="mt-5 mb-3 text-sm text-on-surface-variant">{dngettext("admin", "1 setting", "%{count} settings", length(@entries))}</p>
-      <div :if={@entries != []} id="memory-config-table" class="space-y-3">
-        <section :for={entry <- @entries} class="memory-setting" aria-label={entry.label}>
-          <div>
-            <h2 class="font-semibold">{entry.label}</h2>
-            <code class="mt-1 block text-xs text-on-surface-variant">{entry.key}</code>
-            <p class="mt-3 text-xs text-on-surface-variant">{dgettext("admin", "Configured:")} <code class="text-on-surface">{display(entry.configured)}</code></p>
-          </div>
-          <div>
-            <h3 class="memory-eyebrow mb-2">{dgettext("admin", "Effective state")}</h3>
-            <code class="text-sm">{display(entry.effective)}</code>
-            <p class="mt-1 text-xs text-on-surface-variant">{entry.reason}</p>
-            <p :if={entry.type == :model} class="mt-1 text-sm" id={"route-" <> form_id(entry.key)}>{entry.route_status}</p>
-            <p class="mt-2 text-xs text-on-surface-variant">{entry.apply_mode}</p>
-          </div>
-          <.form id={"memory-config-form-#{form_id(entry.key)}"} for={%{}} phx-submit="set-setting" class="flex min-w-0 items-end gap-2">
-            <input type="hidden" name="setting[key]" value={entry.key} />
-            <div class="min-w-0 flex-1">
-              <.dm_select :if={entry.type in [:boolean, :model]}
-                id={"memory-config-value-#{form_id(entry.key)}"} name="setting[value]"
-                label={entry.label} options={entry.options} value={form_value(entry.configured)} disabled={!@authorized?} />
-              <.dm_input :if={entry.type in [:integer, :float]}
-                id={"memory-config-value-#{form_id(entry.key)}"} name="setting[value]" label={entry.label}
-                type="number" step={if entry.type == :float, do: "any", else: "1"}
-                min={entry.minimum} max={entry.maximum} value={entry.configured} disabled={!@authorized?} />
-            </div>
-            <.dm_btn type="submit" native_submit variant="secondary" size="sm" disabled={!@authorized?}>{dgettext("common", "Save")}</.dm_btn>
-          </.form>
-        </section>
-      </div>
+      <.dm_settings_list :if={@entries != []} id="memory-config-table">
+        <.dm_settings_section :for={entry <- @entries} id={"memory-setting-#{form_id(entry.key)}"} title={entry.label} description={entry.key}>
+          <.dm_settings_tile title={dgettext("admin", "Configured value")} description={display(entry.configured)} stacked={entry.type == :model}>
+            <:trailing>
+              <.form id={"memory-config-form-#{form_id(entry.key)}"} for={%{}} phx-submit="set-setting" class="flex w-full min-w-0 flex-wrap items-center justify-end gap-3">
+                <input type="hidden" name="setting[key]" value={entry.key} />
+                <div class={["min-w-0", entry.type != :boolean && "flex-1 basis-48"]}>
+                  <.dm_switch :if={entry.type == :boolean}
+                    id={"memory-config-value-#{form_id(entry.key)}"} name="setting[value]"
+                    label={entry.label} label_class="sr-only" checked={entry.configured == true} disabled={!@authorized?} />
+                  <.dm_select :if={entry.type == :model}
+                    id={"memory-config-value-#{form_id(entry.key)}"} name="setting[value]"
+                    label={entry.label} label_class="sr-only" options={entry.options} value={form_value(entry.configured)} disabled={!@authorized?} />
+                  <.dm_input :if={entry.type in [:integer, :float]}
+                    id={"memory-config-value-#{form_id(entry.key)}"} name="setting[value]" label={entry.label} label_class="sr-only"
+                    type="number" step={if entry.type == :float, do: "any", else: "1"}
+                    min={entry.minimum} max={entry.maximum} value={entry.configured} disabled={!@authorized?} />
+                </div>
+                <.dm_btn type="submit" native_submit variant="primary" size="sm" disabled={!@authorized?}
+                  aria-label={dgettext("admin", "Save %{setting}", setting: entry.label)}
+                  phx-disable-with={dgettext("common", "Saving...")}>{dgettext("common", "Save")}</.dm_btn>
+              </.form>
+            </:trailing>
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Effective state")} description={entry.reason}>
+            <:trailing><code class="text-sm wrap-anywhere">{display(entry.effective)}</code></:trailing>
+          </.dm_settings_tile>
+          <.dm_settings_tile :if={entry.type == :model} title={dgettext("admin", "Provider route")} stacked>
+            <:trailing><p id={"route-" <> form_id(entry.key)} class="text-sm wrap-anywhere">{entry.route_status}</p></:trailing>
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "When changes apply")} description={entry.apply_mode} />
+        </.dm_settings_section>
+      </.dm_settings_list>
     </div>
     """
   end

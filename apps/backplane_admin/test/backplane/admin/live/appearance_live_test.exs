@@ -9,10 +9,14 @@ defmodule Backplane.Admin.AppearanceLiveTest do
     assert html =~ ~s(phx-hook="ThemeSegmentControl")
     assert has_element?(view, "h2", "Appearance")
 
-    # Segmented buttons
     assert has_element?(
              view,
-             ~s(#appearance-theme-switcher button[data-theme-value="default"]),
+             "#appearance-display .settings-row #appearance-theme-switcher[role=group][aria-label='Theme preference']"
+           )
+
+    assert has_element?(
+             view,
+             ~s(#appearance-theme-switcher button[data-theme-value="default"][aria-pressed=true]),
              "Auto"
            )
 

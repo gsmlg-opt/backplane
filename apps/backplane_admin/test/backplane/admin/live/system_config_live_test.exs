@@ -50,7 +50,14 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
     ]
 
     {:ok, root, _html} = live(conn, "/system/config")
-    assert has_element?(root, "#account-config")
+
+    assert has_element?(
+             root,
+             "#account-config.settings-list .settings-section #registration-open[role=switch]"
+           )
+
+    assert has_element?(root, "#account-config .settings-row-trailing #mail-sender")
+    assert has_element?(root, "#account-config .settings-row-trailing #mail-service")
     assert has_element?(root, "#system-config-nav a[aria-current=page]", "Public accounts")
     refute has_element?(root, "#api-fetching-config")
 
@@ -61,7 +68,11 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
       document = Floki.parse_document!(html)
       assert [_] = Floki.find(document, "h1")
       assert [_] = Floki.find(document, "#system-config-nav a[aria-current=page]")
-      assert has_element?(view, ~s(#system-config-nav a[href="#{path}"][aria-current=page]))
+
+      assert has_element?(
+               view,
+               ~s(#system-config-nav .settings-section-items > li > a.settings-row[href="#{path}"][aria-current=page])
+             )
 
       assert has_element?(
                view,
@@ -75,6 +86,12 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
       refute has_element?(view, ~s(.admin-sidebar-link[href="/system/proxies"]))
       refute has_element?(view, ~s(.admin-sidebar-link[href="/system/appearance"]))
       assert has_element?(view, panel)
+
+      if slug != "proxies" do
+        assert has_element?(view, "#system-config-content .settings-list .settings-section")
+        refute has_element?(view, "#system-config-content .settings-section-items > :not(li)")
+      end
+
       for {_, _, other} <- sections, other != panel, do: refute(has_element?(view, other))
     end
   end
@@ -90,11 +107,13 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
     {:ok, view, _} = live(conn, "/system/config")
     assert has_element?(view, "#registration-policy")
 
-    render_change(view, "account-setting", %{
-      "config" => %{"key" => "auth.registration.open", "value" => "true"}
-    })
+    view |> form("#registration-policy", config: %{value: "true"}) |> render_change()
 
     assert Settings.get("auth.registration.open")
+    assert has_element?(view, "#registration-open[checked][aria-checked=true]")
+    view |> form("#registration-policy", config: %{value: "false"}) |> render_change()
+    refute Settings.get("auth.registration.open")
+    assert has_element?(view, "#registration-open[aria-checked=false]")
 
     render_submit(view, "account-setting", %{
       "config" => %{"key" => "auth.mail.from", "value" => "invalid address"}
@@ -145,8 +164,13 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
     assert html =~ "automatic and manual"
     assert html =~ "in-flight"
     assert html =~ "snapshots"
-    assert has_element?(view, "a[href='/system/monitor/api-usage']")
-    assert has_element?(view, "a[href='/dashboard/usage/api']")
+
+    assert has_element?(
+             view,
+             "#api-fetching-config a.settings-row[href='/system/monitor/api-usage']"
+           )
+
+    assert has_element?(view, "#api-fetching-config a.settings-row[href='/dashboard/usage/api']")
   end
 
   test "persists disabling and re-enabling with setting-only audit targets", %{conn: conn} do
@@ -187,6 +211,26 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
     end)
 
     {:ok, view, _} = live(conn, "/system/config/public-reads")
+
+    for surface <- ~w(skills plugins marketplace) do
+      id = "public-read-#{surface}"
+
+      assert has_element?(
+               view,
+               "##{id}[role=switch][form='#{id}-form'][aria-labelledby='#{id}-title']"
+             )
+
+      assert has_element?(
+               view,
+               "##{id}-form input[name='public_read[surface]'][value='#{surface}']"
+             )
+
+      assert has_element?(
+               view,
+               "#public-read-config input[type=hidden][form='#{id}-form'][value=false]"
+             )
+    end
+
     refute has_element?(view, "#public-read-skills[checked]")
     refute has_element?(view, "#public-read-plugins[checked]")
     refute has_element?(view, "#public-read-marketplace[checked]")

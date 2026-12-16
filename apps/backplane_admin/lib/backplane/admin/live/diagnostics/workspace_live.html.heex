@@ -187,14 +187,22 @@
     </ul>
   </section>
 
-  <section :if={@live_action == :settings} class="space-y-4">
-    <form :for={{label, key, type, value} <- @settings} id={"diagnostics-setting-#{key}"} phx-submit="save-setting" class="flex flex-wrap items-end gap-2">
-      <input type="hidden" name="key" value={key} />
-      <.dm_select :if={type == :boolean} id={"diagnostics-value-#{key}"} name="value" label={label} value={to_string(value)} options={[{"true", "Enabled"}, {"false", "Disabled"}]} />
-      <.dm_input :if={type != :boolean} id={"diagnostics-value-#{key}"} name="value" label={label} type={if(type == :model, do: "text", else: "number")} value={value} />
-      <.dm_btn type="submit" variant="outline" phx-disable-with="Saving…" aria-label={"Save #{label}"}>Save</.dm_btn>
-    </form>
-  </section>
+  <.dm_settings_list :if={@live_action == :settings} id="diagnostics-settings">
+    <.dm_settings_section title="Analysis policy" description="Save each setting to apply it to future analysis requests.">
+      <.dm_settings_tile :for={{label, key, type, value} <- @settings} title={label}>
+        <:trailing>
+          <form id={"diagnostics-setting-#{key}"} phx-submit="save-setting" class="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-3">
+            <input type="hidden" name="key" value={key} />
+            <div class={["min-w-0", type != :boolean && "w-56 max-w-full"]}>
+              <.dm_switch :if={type == :boolean} id={"diagnostics-value-#{key}"} name="value" label={label} label_class="sr-only" checked={value == true} />
+              <.dm_input :if={type != :boolean} id={"diagnostics-value-#{key}"} name="value" label={label} label_class="sr-only" type={if(type == :model, do: "text", else: "number")} value={value} />
+            </div>
+            <.dm_btn type="submit" size="sm" variant="primary" phx-disable-with="Saving…" aria-label={"Save #{label}"}>Save</.dm_btn>
+          </form>
+        </:trailing>
+      </.dm_settings_tile>
+    </.dm_settings_section>
+  </.dm_settings_list>
 
   <section :if={@live_action == :resolutions} class="space-y-3">
     <p :if={@resolutions == []}>No fix scopes have been recorded.</p>

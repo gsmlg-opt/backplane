@@ -971,68 +971,59 @@ defmodule Backplane.Admin.HostAgentsLive do
 
   defp mcp_tab(assigns) do
     ~H"""
-    <div class="space-y-6">
-      <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "Hosted MCP")}</:title>
-        <p class="mb-4 text-sm text-on-surface-variant">
-          {dgettext("admin", "Changes save automatically. Connected agents reload MCP settings. Chrome DevTools also requires local CDP configuration.")}
-          <.link navigate={~p"/mcp/agent"} class="text-primary underline">{dgettext("admin", "Manage hosted MCP")}</.link>
-        </p>
-        <.form for={%{}} as={:mcp} id="host-mcp-selection" phx-change="save_host_mcp" phx-auto-recover="ignore" class="space-y-4">
-          <input type="hidden" name="mcp[present]" value="true" />
-          <fieldset class="space-y-2">
-            <legend class="sr-only">{dgettext("admin", "MCP servers for this host")}</legend>
-            <div :for={server <- @mcp_choices} class="flex flex-wrap items-center gap-2 text-sm">
-              <label class="flex items-center gap-2" for={"host-mcp-#{server.id}"}>
-                <input
-                  id={"host-mcp-#{server.id}"}
-                  class="checkbox checkbox-sm"
-                  type="checkbox"
-                  name="mcp[selection][]"
-                  value={server.id}
-                  checked={server.selected}
-                />
-                {server.name}
-                <span class="font-mono text-xs text-on-surface-variant">{server.prefix}::</span>
-              </label>
-              <.dm_badge :if={!server.enabled} variant="warning" size="sm">{dgettext("admin", "Disabled in catalog")}</.dm_badge>
-            </div>
-          </fieldset>
-        </.form>
-      </.dm_card>
+    <.dm_settings_list id="host-mcp-settings">
+      <.form for={%{}} as={:mcp} id="host-mcp-selection" phx-change="save_host_mcp" phx-auto-recover="ignore">
+        <input type="hidden" name="mcp[present]" value="true" />
+        <.dm_settings_section
+          id="host-mcp-servers"
+          title={dgettext("admin", "Hosted MCP")}
+          description={dgettext("admin", "Changes save automatically. Connected agents reload MCP settings. Chrome DevTools also requires local CDP configuration.")}
+        >
+          <.dm_settings_tile :for={server <- @mcp_choices} title={server.name} description={"#{server.prefix}::"}>
+            <.dm_badge :if={!server.enabled} variant="warning" size="sm">{dgettext("admin", "Disabled in catalog")}</.dm_badge>
+            <label class="flex min-h-9 min-w-9 cursor-pointer items-center justify-end">
+              <input
+                id={"host-mcp-#{server.id}"}
+                class="checkbox checkbox-sm"
+                type="checkbox"
+                name="mcp[selection][]"
+                value={server.id}
+                checked={server.selected}
+              />
+              <span class="sr-only">{dgettext("admin", "Enable %{name} on this host", name: server.name)} ({server.prefix}::)</span>
+            </label>
+          </.dm_settings_tile>
+          <.dm_settings_link_tile navigate={~p"/mcp/agent"} title={dgettext("admin", "Manage hosted MCP")} />
+        </.dm_settings_section>
+      </.form>
 
-      <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "Proxied MCP")}</:title>
-        <p class="mb-4 text-sm text-on-surface-variant">
-          {dgettext("admin", "Check a server to disable it on this host. Changes save automatically.")}
-          <.link navigate={~p"/mcp/agent/proxied"} class="text-primary underline">{dgettext("admin", "Manage global proxied MCPs")}</.link>
-        </p>
-        <p :if={@proxy_choices == []} class="text-sm text-on-surface-variant">
-          {dgettext("admin", "No proxied MCP servers are enabled globally.")}
-        </p>
-        <.form :if={@proxy_choices != []} for={%{}} as={:proxy} id="host-proxied-mcp-selection" phx-change="save_host_proxy_exceptions" phx-auto-recover="ignore" class="space-y-4">
-          <input type="hidden" name="proxy[present]" value="true" />
-          <fieldset class="space-y-2">
-            <legend class="sr-only">{dgettext("admin", "Disable proxied MCP servers on this host")}</legend>
-            <div :for={server <- @proxy_choices} class="flex flex-wrap items-center gap-2 text-sm">
-              <label class="flex flex-wrap items-center gap-2">
-                <input
-                  type="checkbox"
-                  class="checkbox checkbox-sm"
-                  name="proxy[disabled][]"
-                  value={server.id}
-                  checked={server.disabled_for_host}
-                />
-                {server.name}
-                <span class="break-all font-mono text-xs text-on-surface-variant">{server.prefix}::</span>
-                <span class="sr-only">{dgettext("admin", "Disable on this host")}</span>
-              </label>
-              <.dm_badge :if={!server.proxied} variant="neutral" size="sm">{dgettext("admin", "Disabled globally")}</.dm_badge>
-            </div>
-          </fieldset>
-        </.form>
-      </.dm_card>
-    </div>
+      <.form for={%{}} as={:proxy} id="host-proxied-mcp-selection" phx-change="save_host_proxy_exceptions" phx-auto-recover="ignore">
+        <input type="hidden" name="proxy[present]" value="true" />
+        <.dm_settings_section
+          id="host-proxy-exceptions"
+          title={dgettext("admin", "Proxied MCP")}
+          description={if @proxy_choices == [],
+            do: dgettext("admin", "No proxied MCP servers are enabled globally."),
+            else: dgettext("admin", "Check a server to disable it on this host. Changes save automatically.")}
+        >
+          <.dm_settings_tile :for={server <- @proxy_choices} title={server.name} description={"#{server.prefix}::"}>
+            <.dm_badge :if={!server.proxied} variant="neutral" size="sm">{dgettext("admin", "Disabled globally")}</.dm_badge>
+            <label class="flex min-h-9 cursor-pointer items-center gap-2">
+              {dgettext("admin", "Disable on this host")}
+              <span class="sr-only">{server.name} ({server.prefix}::)</span>
+              <input
+                type="checkbox"
+                class="checkbox checkbox-sm"
+                name="proxy[disabled][]"
+                value={server.id}
+                checked={server.disabled_for_host}
+              />
+            </label>
+          </.dm_settings_tile>
+          <.dm_settings_link_tile navigate={~p"/mcp/agent/proxied"} title={dgettext("admin", "Manage global proxied MCPs")} />
+        </.dm_settings_section>
+      </.form>
+    </.dm_settings_list>
     """
   end
 

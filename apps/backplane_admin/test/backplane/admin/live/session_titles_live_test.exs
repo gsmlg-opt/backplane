@@ -47,6 +47,7 @@ defmodule Backplane.Admin.SessionTitlesLiveTest do
        %{conn: conn, api: api} do
     {:ok, view, html} = live(conn, "/llama/titles")
     assert html =~ "Session Titles"
+    assert has_element?(view, "#title-policy-empty .settings-row #add-title-policy")
     assert has_element?(view, "a[href='/llama/titles']")
     open(view, "#add-title-policy")
     assert has_element?(view, "input[name='policy[model]'][value='gpt-6-luna']")
@@ -60,8 +61,18 @@ defmodule Backplane.Admin.SessionTitlesLiveTest do
     save(view, %{})
     assert {:ok, %{enabled: true, model: "gpt-6-luna"} = initial} = Config.get()
     refute has_element?(view, "#title-policy-modal")
-    assert has_element?(view, "#toggle-title-policy[aria-label='Disable title policy']")
+    assert has_element?(view, "#title-policy.settings-list")
+    refute has_element?(view, "#title-policy table")
+    assert has_element?(view, "#title-generation-settings .settings-row", "gpt-6-luna")
+    assert has_element?(view, "#title-limits-settings .settings-row", "Maximum output tokens")
+
+    assert has_element?(
+             view,
+             "#toggle-title-policy[role='switch'][checked][aria-label='Disable title policy']"
+           )
+
     view |> element("#toggle-title-policy") |> render_click()
+    refute has_element?(view, "#toggle-title-policy[checked]")
     open(view, "#edit-title-policy")
     save(view, %{max_length: "35"})
     assert {:ok, %{enabled: false, max_length: 35} = edited} = Config.get()

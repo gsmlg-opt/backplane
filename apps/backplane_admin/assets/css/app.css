@@ -148,6 +148,12 @@
   flex: 1 1 auto;
 }
 
+/* The admin canvas already uses the default Settings group background. */
+.admin-content .settings-section-items {
+  background-color: var(--color-surface-container-lowest);
+  border: 1px solid var(--color-outline-variant);
+}
+
 #disconnected .toast-message svg {
   display: inline-block;
   width: 1em;

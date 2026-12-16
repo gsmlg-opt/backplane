@@ -58,7 +58,18 @@ defmodule Backplane.Admin.HostConfigFileLiveTest do
 
     reply_file(host, read, file)
     assert render_async(view) =~ "TOML configuration"
-    assert has_element?(view, "#host-config-content", "interval_ms = 60000")
+
+    assert has_element?(
+             view,
+             "#host-config-file-panel .settings-section .settings-row",
+             "/config/active.toml"
+           )
+
+    assert has_element?(
+             view,
+             "#host-config-file-form #host-config-content",
+             "interval_ms = 60000"
+           )
 
     draft = "[agent]\ninterval_ms = 30000\n"
     params = %{host_config_file: %{content: draft}}

@@ -32,6 +32,8 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
       })
 
     {:ok, view, _html} = live(conn, "/skills/config")
+    assert has_element?(view, "#skill-config-settings.settings-list .settings-section")
+    assert has_element?(view, "#skill-config-settings .settings-row #edit-skill-loading-tags")
     refute has_element?(view, "#skill-loading-tags-form")
     view |> element("#edit-skill-loading-tags") |> render_click()
     assert has_element?(view, "#skill-loading-tags-form input[name='tags[]'][value=mobile]")

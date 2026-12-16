@@ -504,24 +504,21 @@ defmodule Backplane.Admin.Layouts do
 
   defp system_config_links(assigns) do
     ~H"""
-    <div class="grid grid-cols-2 gap-1 sm:grid-cols-3 md:grid-cols-1">
-      <.link
-        :for={{_, item} <- system_config_items()}
-        navigate={item.path}
-        aria-current={item.path == @current_path && "page"}
-        class={[
-          "flex min-h-10 items-center gap-2 rounded-[var(--radius-sm)] px-2 py-2 text-sm font-medium no-underline md:px-3",
-          "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary",
-          if(item.path == @current_path,
-            do: "bg-primary text-primary-content",
-            else: "text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
-          )
-        ]}
+    <.dm_settings_list>
+      <.dm_settings_section
+        title={dgettext("admin", "Config sections")}
+        class="text-sm max-md:[&>.settings-section-title]:sr-only"
       >
-        <.dm_mdi name={item.icon} class="h-4 w-4 shrink-0" aria-hidden="true" />
-        {item.label}
-      </.link>
-    </div>
+        <.dm_settings_link_tile
+          :for={{_, item} <- system_config_items()}
+          title={item.label}
+          icon={item.icon}
+          navigate={item.path}
+          aria-current={item.path == @current_path && "page"}
+          class={item.path == @current_path && "bg-primary-container text-on-primary-container hover:bg-primary-container"}
+        />
+      </.dm_settings_section>
+    </.dm_settings_list>
     """
   end
 

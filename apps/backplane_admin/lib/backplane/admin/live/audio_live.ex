@@ -554,21 +554,32 @@ defmodule Backplane.Admin.AudioLive do
     ~H"""
     <div class="space-y-6">
       <header><h1 class="text-2xl font-bold">{dgettext("admin", "MiniMax Audio")}</h1><p class="text-sm text-on-surface-variant">{dgettext("admin", "Configure MiniMax speech and transcription. Preview requests may incur provider charges.")}</p></header>
-      <.dm_card variant="bordered"><:title>{dgettext("admin", "Audio service")}</:title>
-        <p>{if @enabled, do: dgettext("admin", "Audio is enabled."), else: dgettext("admin", "Audio is disabled.")}</p>
-        <p class="text-sm text-warning">{dgettext("admin", "Previews may incur provider charges, including credit use with a Subscription Key.")}</p>
-        <.dm_btn id="toggle-audio" phx-click="enable" phx-value-enabled={to_string(!@enabled)}>{if @enabled, do: dgettext("admin", "Disable audio"), else: dgettext("admin", "Enable audio")}</.dm_btn>
-      </.dm_card>
-      <.dm_card variant="bordered"><:title>{dgettext("admin", "MiniMax audio setup")}</:title>
-        <p>{dgettext("admin", "Store your MiniMax API token in")} <a href="/system/credentials" class="text-primary underline">{dgettext("admin", "System → Credentials")}</a>{dgettext("admin", ", then select its credential name and authorized region here. This saves speech and transcription routes without contacting MiniMax.")}</p>
-        <.form for={@setup_form} id="audio-preset-form" phx-submit="save_preset" class="grid gap-3 md:grid-cols-2">
-          <.dm_select field={@setup_form[:credential]} label={dgettext("admin", "MiniMax API-key credential")} options={Enum.map(@credentials, &{&1.name, &1.name})} prompt={dgettext("admin", "Choose credential")} />
-          <.dm_select field={@setup_form[:region]} label={dgettext("admin", "API region")} options={[{"global", dgettext("admin", "Global (api.minimax.io)")}, {"china", dgettext("admin", "China (api.minimaxi.com)")}]} prompt={dgettext("admin", "Choose region")} />
-          <p :if={@setup_error} id="audio-setup-error" class="text-error md:col-span-2">{@setup_error}</p>
-          <.dm_btn id="save-audio-preset" type="submit" variant="primary">{dgettext("admin", "Save audio setup")}</.dm_btn>
+      <.dm_settings_list id="audio-settings">
+        <.dm_settings_section id="audio-service-settings" title={dgettext("admin", "Service availability")}
+          description={dgettext("admin", "Previews may incur provider charges, including credit use with a Subscription Key.")}>
+          <.dm_settings_switch_tile id="toggle-audio" title={dgettext("admin", "Audio service")}
+            description={if @enabled, do: dgettext("admin", "Audio is enabled."), else: dgettext("admin", "Audio is disabled.")}
+            checked={@enabled} phx-click="enable" phx-value-enabled={to_string(!@enabled)} />
+        </.dm_settings_section>
+        <.form for={@setup_form} id="audio-preset-form" phx-submit="save_preset">
+          <.dm_settings_section id="audio-preset-settings" title={dgettext("admin", "MiniMax audio setup")}>
+            <:description_content>
+              {dgettext("admin", "Store your MiniMax API token in")} <a href="/system/credentials" class="link">{dgettext("admin", "System → Credentials")}</a>{dgettext("admin", ", then select its credential name and authorized region here. This saves speech and transcription routes without contacting MiniMax.")}
+              <p :if={@preset.configured?}>{dgettext("admin", "Models: %{speech} and %{transcription}. Speech requests must supply a native MiniMax voice ID.", speech: PresetSetup.model_name(:speech), transcription: PresetSetup.model_name(:transcription))}</p>
+            </:description_content>
+            <.dm_settings_tile title={dgettext("admin", "MiniMax API-key credential")}>
+              <.dm_select field={@setup_form[:credential]} aria-label={dgettext("admin", "MiniMax API-key credential")} options={Enum.map(@credentials, &{&1.name, &1.name})} prompt={dgettext("admin", "Choose credential")} />
+            </.dm_settings_tile>
+            <.dm_settings_tile title={dgettext("admin", "API region")}>
+              <.dm_select field={@setup_form[:region]} aria-label={dgettext("admin", "API region")} options={[{"global", dgettext("admin", "Global (api.minimax.io)")}, {"china", dgettext("admin", "China (api.minimaxi.com)")}]} prompt={dgettext("admin", "Choose region")} />
+            </.dm_settings_tile>
+          </.dm_settings_section>
+          <p :if={@setup_error} id="audio-setup-error" role="alert" class="mt-3 text-error">{@setup_error}</p>
+          <div class="mt-3 flex justify-end">
+            <.dm_btn id="save-audio-preset" type="submit" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>{dgettext("admin", "Save audio setup")}</.dm_btn>
+          </div>
         </.form>
-        <p :if={@preset.configured?}>{dgettext("admin", "Models: %{speech} and %{transcription}. Speech requests must supply a native MiniMax voice ID.", speech: PresetSetup.model_name(:speech), transcription: PresetSetup.model_name(:transcription))}</p>
-      </.dm_card>
+      </.dm_settings_list>
       <.dm_card variant="bordered"><:title>{dgettext("admin", "Readiness")}</:title>
         <p>{dgettext("admin", "Run a local codec, ffprobe, FFmpeg, sandbox and temporary storage check. No provider request is made.")}</p>
         <.dm_btn id="check-audio-readiness" phx-click="check_readiness" disabled={@readiness_checking?}>{if @readiness_checking?, do: dgettext("admin", "Checking readiness..."), else: dgettext("admin", "Check readiness")}</.dm_btn>

@@ -296,67 +296,48 @@ darkQuery.addEventListener("change", () => {
 
 const ThemeSegmentControl = {
   mounted() {
-    let theme = localStorage.getItem("theme") || "default"
+    this.syncTheme()
+    this.onClick = event => {
+      const button = event.target.closest("button[data-theme-value]")
+      if (!button) return
+      const theme = button.dataset.themeValue
+      localStorage.setItem("theme", theme)
+      this.syncTheme()
+      this.pushEvent("theme_changed", {theme})
+    }
+    this.onKeyDown = event => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return
+      const step = {ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1}[event.key]
+      if (!step) return
+      const buttons = Array.from(this.el.querySelectorAll("button[data-theme-value]"))
+      const index = buttons.indexOf(event.target)
+      if (index < 0) return
+      event.preventDefault()
+      const next = buttons[(index + step + buttons.length) % buttons.length]
+      next.focus()
+      next.click()
+    }
+    this.el.addEventListener("click", this.onClick)
+    this.el.addEventListener("keydown", this.onKeyDown)
+  },
+
+  syncTheme() {
+    const theme = localStorage.getItem("theme") || "default"
     applyAdminTheme(theme)
-
-    const buttons = this.el.querySelectorAll("button[data-theme-value]")
-
-    const updateActive = (activeTheme) => {
-      buttons.forEach(btn => {
-        const isActive = btn.dataset.themeValue === activeTheme
-        btn.classList.toggle("segment-item-active", isActive)
-        btn.setAttribute("aria-checked", isActive ? "true" : "false")
-        btn.setAttribute("aria-pressed", isActive ? "true" : "false")
-      })
-    }
-
-    updateActive(theme)
-
-    this._mediaListener = () => {
-      const current = localStorage.getItem("theme") || "default"
-      if (current === "default") applyAdminTheme("default")
-    }
-    darkQuery.addEventListener("change", this._mediaListener)
-
-    this._buttonListeners = []
-    buttons.forEach(btn => {
-      const listener = (event) => {
-        event.preventDefault()
-        theme = btn.dataset.themeValue
-        requestAnimationFrame(() => {
-          applyAdminTheme(theme)
-          localStorage.setItem("theme", theme)
-          updateActive(theme)
-          this.pushEvent("theme_changed", {theme: theme})
-        })
-      }
-      btn.addEventListener("click", listener)
-      this._buttonListeners.push({element: btn, listener})
+    this.el.querySelectorAll("button[data-theme-value]").forEach(button => {
+      const selected = button.dataset.themeValue === theme
+      button.classList.toggle("segment-item-active", selected)
+      button.setAttribute("aria-pressed", String(selected))
     })
   },
 
   updated() {
-    const currentTheme = localStorage.getItem("theme") || "default"
-    const buttons = this.el.querySelectorAll("button[data-theme-value]")
-    buttons.forEach(btn => {
-      const isActive = btn.dataset.themeValue === currentTheme
-      btn.classList.toggle("segment-item-active", isActive)
-      btn.setAttribute("aria-checked", isActive ? "true" : "false")
-      btn.setAttribute("aria-pressed", isActive ? "true" : "false")
-    })
+    this.syncTheme()
   },
 
   destroyed() {
-    if (this._buttonListeners) {
-      this._buttonListeners.forEach(({element, listener}) => {
-        element.removeEventListener("click", listener)
-      })
-      this._buttonListeners = null
-    }
-    if (this._mediaListener) {
-      darkQuery.removeEventListener("change", this._mediaListener)
-      this._mediaListener = null
-    }
+    this.el.removeEventListener("click", this.onClick)
+    this.el.removeEventListener("keydown", this.onKeyDown)
   }
 }
 

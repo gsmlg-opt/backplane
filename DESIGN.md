@@ -8,6 +8,7 @@ Existing pages do not yet fully follow these guidelines; they are not a preceden
 
 - Use Phoenix LiveView, HEEX, Tailwind CSS 4, and DuskMoon. Business UI belongs in `apps/backplane_admin`; business validation and persistence stay in the owning domain context.
 - Prefer native `dm_*` components from `duskmoon_phoenix` and style them with `@duskmoon-dev/core/plugin`. Register only the DuskMoon Elements used by a page.
+- Group preferences in `dm_settings_list` and `dm_settings_section`. Use switch tiles for boolean preferences, link tiles for navigation and `dm_settings_tile` for custom controls. Preserve each setting's save or confirmation behavior. Keep resource lists in Data Grids.
 - Do not introduce DaisyUI, other CSS component libraries, or Phoenix's default `core_components.ex`. Do not add a new UI framework, font dependency, or separate design system for a single page.
 - Component attributes, slots, and hooks follow the currently installed version. Check existing implementations and dependency sources first; do not guess interfaces from old examples.
 - JS hooks handle browser interaction only, such as opening, closing, and focusing a native dialog. Configuration state, validation, and authorization are handled on the server. Reuse existing hooks instead of duplicating them.

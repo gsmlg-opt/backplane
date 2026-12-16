@@ -341,190 +341,246 @@ defmodule Backplane.Admin.SystemConfigLive do
   def render(assigns) do
     ~H"""
     <Layouts.system_config current_path={@current_path} title={@page_title}>
-      <div :if={@live_action == :public_accounts} id="account-config" class="space-y-5">
+      <.dm_settings_list :if={@live_action == :public_accounts} id="account-config">
         <.form for={%{}} phx-change="account-setting" id="registration-policy">
           <input type="hidden" name="config[key]" value="auth.registration.open" />
-          <.dm_switch id="registration-open" name="config[value]" checked={@registration_open}
-            label={dgettext("admin", "Allow public registration")}
-            helper={dgettext("admin", "When disabled, new accounts require an invitation.")} />
+          <.dm_settings_section id="account-registration" title={dgettext("admin", "Registration")} heading_level={3}>
+            <.dm_settings_switch_tile
+              id="registration-open"
+              name="config[value]"
+              title={dgettext("admin", "Allow public registration")}
+              description={dgettext("admin", "When disabled, new accounts require an invitation.")}
+              checked={@registration_open}
+              aria-checked={to_string(@registration_open)}
+            />
+          </.dm_settings_section>
         </.form>
-        <.form for={%{}} phx-submit="account-setting" id="mail-sender" class="grid items-end gap-3 border-t border-outline-variant pt-5 sm:grid-cols-[minmax(0,1fr)_auto]">
-          <input type="hidden" name="config[key]" value="auth.mail.from" />
-          <.dm_input type="email" name="config[value]" id="account-mail-from" value={@mail_from}
-            label={dgettext("admin", "Verified Postmark sender")} />
-          <.dm_btn native_submit variant="primary" size="sm" class="justify-self-start sm:mb-2 sm:w-28" phx-disable-with={dgettext("common", "Saving...")}>
-            {dgettext("admin", "Save sender")}
-          </.dm_btn>
-        </.form>
-        <.form for={%{}} phx-submit="account-setting" id="mail-service" class="grid items-end gap-3 border-t border-outline-variant pt-5 sm:grid-cols-[minmax(0,1fr)_auto]">
-          <input type="hidden" name="config[key]" value="auth.mail.postmark_credential" />
-          <div class="grid min-w-0 gap-3 xl:grid-cols-2">
-            <.dm_select name="config[value]" id="account-mail-credential" value={@mail_credential}
-              label={dgettext("admin", "Postmark service credential")}
-              options={[{"", dgettext("admin", "Disabled")} | Enum.map(@mail_credentials, &{&1, &1})]} />
-            <.outbound_proxy_select name="config[outbound_proxy_id]" id="account-mail-proxy" value={@mail_proxy_id}
-              label={dgettext("admin", "Postmark outbound proxy")} />
-          </div>
-          <.dm_btn native_submit variant="primary" size="sm" class="justify-self-start sm:mb-2 sm:w-28" phx-disable-with={dgettext("common", "Saving...")}>
-            {dgettext("common", "Save")}
-          </.dm_btn>
-        </.form>
-      </div>
 
-      <div :if={@live_action == :public_reads} id="public-read-config" class="space-y-5">
-        <p class="text-on-surface-variant">
-          {dgettext("admin", "Turn on a switch to let anyone who can reach the gateway read that surface without a credential. Changes are saved immediately. Creating or changing skills and plugins still requires authentication.")}
-        </p>
-        <.form id="public-read-skills-form" for={%{}} phx-change="set-public-read">
-          <input type="hidden" name="public_read[surface]" value="skills" />
-          <.dm_switch
+        <.dm_settings_section id="account-email" title={dgettext("admin", "Email notifications")} heading_level={3}>
+          <.dm_settings_tile title={dgettext("admin", "Verified Postmark sender")} stacked>
+            <.form
+              for={%{}}
+              phx-submit="account-setting"
+              id="mail-sender"
+              class="grid w-full min-w-0 items-center gap-3 sm:grid-cols-[minmax(0,1fr)_auto]"
+            >
+              <input type="hidden" name="config[key]" value="auth.mail.from" />
+              <.dm_input
+                type="email"
+                name="config[value]"
+                id="account-mail-from"
+                value={@mail_from}
+                label={dgettext("admin", "Verified Postmark sender")}
+                label_class="sr-only"
+              />
+              <.dm_btn native_submit variant="primary" size="sm" class="justify-self-start sm:w-28" phx-disable-with={dgettext("common", "Saving...")}>
+                {dgettext("admin", "Save sender")}
+              </.dm_btn>
+            </.form>
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Delivery service")} stacked>
+            <.form
+              for={%{}}
+              phx-submit="account-setting"
+              id="mail-service"
+              class="grid w-full min-w-0 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]"
+            >
+              <input type="hidden" name="config[key]" value="auth.mail.postmark_credential" />
+              <div class="grid min-w-0 gap-3 xl:grid-cols-2">
+                <.dm_select
+                  name="config[value]"
+                  id="account-mail-credential"
+                  value={@mail_credential}
+                  label={dgettext("admin", "Postmark service credential")}
+                  options={[{"", dgettext("admin", "Disabled")} | Enum.map(@mail_credentials, &{&1, &1})]}
+                />
+                <.outbound_proxy_select
+                  name="config[outbound_proxy_id]"
+                  id="account-mail-proxy"
+                  value={@mail_proxy_id}
+                  label={dgettext("admin", "Postmark outbound proxy")}
+                />
+              </div>
+              <.dm_btn native_submit variant="primary" size="sm" class="justify-self-start sm:mb-2 sm:w-28" phx-disable-with={dgettext("common", "Saving...")}>
+                {dgettext("common", "Save")}
+              </.dm_btn>
+            </.form>
+          </.dm_settings_tile>
+        </.dm_settings_section>
+      </.dm_settings_list>
+
+      <.dm_settings_list :if={@live_action == :public_reads} id="public-read-config">
+        <.form :for={surface <- ~w(skills plugins marketplace)} id={"public-read-#{surface}-form"} for={%{}} phx-change="set-public-read" class="hidden">
+          <input type="hidden" name="public_read[surface]" value={surface} />
+        </.form>
+        <.dm_settings_section
+          id="anonymous-reads"
+          title={dgettext("admin", "Anonymous access")}
+          heading_level={3}
+          description={dgettext("admin", "Turn on a switch to let anyone who can reach the gateway read that surface without a credential. Changes are saved immediately. Creating or changing skills and plugins still requires authentication.")}
+        >
+          <.dm_settings_switch_tile
             id="public-read-skills"
+            form="public-read-skills-form"
             name="public_read[enabled]"
-            label={dgettext("admin", "Skills")}
+            title={dgettext("admin", "Skills")}
             checked={@public_read_skills}
-            helper={dgettext("admin", "Allow anonymous Skill Protocol reads.")}
+            aria-checked={to_string(@public_read_skills)}
+            description={dgettext("admin", "Allow anonymous Skill Protocol reads.")}
           />
-        </.form>
-        <.form id="public-read-plugins-form" for={%{}} phx-change="set-public-read">
-          <input type="hidden" name="public_read[surface]" value="plugins" />
-          <.dm_switch
+          <.dm_settings_switch_tile
             id="public-read-plugins"
+            form="public-read-plugins-form"
             name="public_read[enabled]"
-            label={dgettext("admin", "Plugins")}
+            title={dgettext("admin", "Plugins")}
             checked={@public_read_plugins}
-            helper={dgettext("admin", "Allow anonymous plugin registry reads.")}
+            aria-checked={to_string(@public_read_plugins)}
+            description={dgettext("admin", "Allow anonymous plugin registry reads.")}
           />
-        </.form>
-        <.form id="public-read-marketplace-form" for={%{}} phx-change="set-public-read">
-          <input type="hidden" name="public_read[surface]" value="marketplace" />
-          <.dm_switch
+          <.dm_settings_switch_tile
             id="public-read-marketplace"
+            form="public-read-marketplace-form"
             name="public_read[enabled]"
-            label={dgettext("admin", "Marketplace")}
+            title={dgettext("admin", "Marketplace")}
             checked={@public_read_marketplace}
-            helper={dgettext("admin", "Allow anonymous reads of the published marketplace, including its Git repository.")}
+            aria-checked={to_string(@public_read_marketplace)}
+            description={dgettext("admin", "Allow anonymous reads of the published marketplace, including its Git repository.")}
           />
-        </.form>
-      </div>
+        </.dm_settings_section>
+      </.dm_settings_list>
 
-      <div :if={@live_action == :mcp_tool_names} id="mcp-tool-names-config" class="space-y-4">
+      <.dm_settings_list :if={@live_action == :mcp_tool_names} id="mcp-tool-names-config">
         <.form
           id="mcp-compatibility-form"
           for={%{}}
           phx-change="set-mcp-compatibility"
           phx-submit="set-mcp-compatibility"
         >
-          <.dm_switch
-            id="mcp-compatibility-enabled"
-            name="mcp[enabled]"
-            label={dgettext("admin", "Compatibility mode")}
-            checked={@mcp_compatibility_enabled}
-            helper={dgettext("admin", "Use double underscores for clients that reject colons. Changes are saved immediately.")}
-          />
+          <.dm_settings_section id="mcp-name-format" title={dgettext("admin", "Tool name format")} heading_level={3}>
+            <.dm_settings_switch_tile
+              id="mcp-compatibility-enabled"
+              name="mcp[enabled]"
+              title={dgettext("admin", "Compatibility mode")}
+              checked={@mcp_compatibility_enabled}
+              aria-checked={to_string(@mcp_compatibility_enabled)}
+              description={dgettext("admin", "Use double underscores for clients that reject colons. Changes are saved immediately.")}
+            />
+            <:description_content>
+              <p><code>memory::search</code> → <code>memory__search</code></p>
+              <p class="mt-2">
+                {dgettext("admin", "The gateway and named endpoints update immediately. Host Agents update on their next configuration sync. Refresh the tool list or reconnect your MCP client to see the new names.")}
+              </p>
+            </:description_content>
+          </.dm_settings_section>
         </.form>
-        <p class="text-sm text-on-surface-variant">
-          <code>memory::search</code> → <code>memory__search</code>
-        </p>
-        <p class="text-on-surface-variant">
-          {dgettext("admin", "The gateway and named endpoints update immediately. Host Agents update on their next configuration sync. Refresh the tool list or reconnect your MCP client to see the new names.")}
-        </p>
-      </div>
+      </.dm_settings_list>
 
-      <div :if={@live_action == :api_usage} id="api-fetching-config" class="space-y-4">
+      <.dm_settings_list :if={@live_action == :api_usage} id="api-fetching-config">
         <.form
           id="api-fetching-config-form"
           for={%{}}
           phx-change="set-fetching"
           phx-submit="set-fetching"
         >
-          <.dm_switch
-            id="api-information-fetching"
-            name="config[enabled]"
-            label={dgettext("admin", "API information fetching")}
-            checked={@fetching_enabled}
-            helper={dgettext("admin", "Enabled by default. Changes are saved immediately.")}
-          />
+          <.dm_settings_section id="api-fetching-policy" title={dgettext("admin", "Global policy")} heading_level={3}>
+            <.dm_settings_switch_tile
+              id="api-information-fetching"
+              name="config[enabled]"
+              title={dgettext("admin", "API information fetching")}
+              checked={@fetching_enabled}
+              aria-checked={to_string(@fetching_enabled)}
+              description={dgettext("admin", "Enabled by default. Changes are saved immediately.")}
+            />
+            <:description_content>
+              <.dm_badge id="api-fetching-status" variant={if @fetching_enabled, do: "success", else: "warning"}>
+                {if @fetching_enabled, do: dgettext("admin", "Fetching enabled"), else: dgettext("admin", "Fetching disabled")}
+              </.dm_badge>
+              <p class="mt-2">
+                {dgettext("admin", "This global switch controls automatic and manual API information fetching. Disabling cancels in-flight requests and preserves cached successful snapshots. Re-enabling refreshes active accounts.")}
+              </p>
+              <p class="mt-2">
+                {dgettext("admin", "Subscription Plan Usage is independent and unaffected. The per-account active flags still apply; enabling this switch does not resume paused accounts.")}
+              </p>
+            </:description_content>
+          </.dm_settings_section>
         </.form>
+        <.dm_settings_section id="api-usage-links" title={dgettext("admin", "API Usage")} heading_level={3}>
+          <.dm_settings_link_tile navigate="/system/monitor/api-usage" title={dgettext("admin", "Configure API accounts")} icon="cog-outline" />
+          <.dm_settings_link_tile navigate="/dashboard/usage/api" title={dgettext("admin", "View API Usage dashboard")} icon="chart-line" />
+        </.dm_settings_section>
+      </.dm_settings_list>
 
-        <.dm_badge id="api-fetching-status" variant={if @fetching_enabled, do: "success", else: "warning"}>
-          {if @fetching_enabled, do: dgettext("admin", "Fetching enabled"), else: dgettext("admin", "Fetching disabled")}
-        </.dm_badge>
-
-        <p class="text-on-surface-variant">
-          {dgettext("admin", "This global switch controls automatic and manual API information fetching. Disabling cancels in-flight requests and preserves cached successful snapshots. Re-enabling refreshes active accounts.")}
-        </p>
-        <p class="text-on-surface-variant">
-          {dgettext("admin", "Subscription Plan Usage is independent and unaffected. The per-account active flags still apply; enabling this switch does not resume paused accounts.")}
-        </p>
-
-        <div class="flex flex-wrap gap-4">
-          <.dm_link navigate="/system/monitor/api-usage">{dgettext("admin", "Configure API accounts")}</.dm_link>
-          <.dm_link navigate="/dashboard/usage/api">{dgettext("admin", "View API Usage dashboard")}</.dm_link>
-        </div>
-      </div>
-
-      <div :if={@live_action == :secrethub} id="secrethub-sync-config" class="space-y-4 [overflow-wrap:anywhere]">
+      <.dm_settings_list :if={@live_action == :secrethub} id="secrethub-sync-config" class="[overflow-wrap:anywhere]">
         <.form id="secrethub-sync-form" for={%{}} phx-change="set-secrethub" phx-submit="set-secrethub">
-          <.dm_switch
-            id="secrethub-sync-enabled"
-            name="secrethub[enabled]"
-            label="Publish API keys to SecretHub"
-            checked={@secrethub_enabled}
-            helper="Disabled by default. Changes are saved immediately."
-          />
+          <.dm_settings_section id="secrethub-publication" title={dgettext("admin", "Publication")} heading_level={3}>
+            <.dm_settings_switch_tile
+              id="secrethub-sync-enabled"
+              name="secrethub[enabled]"
+              title="Publish API keys to SecretHub"
+              checked={@secrethub_enabled}
+              aria-checked={to_string(@secrethub_enabled)}
+              description="Disabled by default. Changes are saved immediately."
+            />
+            <:description_content>
+              API key credentials (not OAuth or imported CLI sessions) are published to
+              SecretHub at <code>backplane.&lt;kind&gt;.&lt;name&gt;</code> as <code>api_key</code>
+              through the local SecretHub Agent. Saving credentials never depends on SecretHub:
+              failures are retried and reconciled every five minutes. Disabling stops
+              publication but does not remove published secrets.
+            </:description_content>
+          </.dm_settings_section>
         </.form>
 
-        <.form id="secrethub-socket-form" for={%{}} phx-submit="save-secrethub-socket" class="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-          <.dm_input
-            id="secrethub-socket-path"
-            name="secrethub[socket_path]"
-            label="SecretHub Agent socket"
-            value={@secrethub_socket}
-            placeholder="Default: $SECRET_HUB_AGENT_SOCKET_PATH or /var/run/secrethub/agent.sock"
-          />
-          <.dm_btn native_submit variant="primary" size="sm" class="justify-self-start sm:mb-2 sm:w-28" phx-disable-with={dgettext("common", "Saving...")}>
-            {dgettext("admin", "Save socket")}
-          </.dm_btn>
-        </.form>
-
-        <div :if={@secrethub_status} id="secrethub-sync-status" class="space-y-2">
-          <div class="flex flex-wrap gap-2">
-            <.dm_badge variant={if @secrethub_enabled, do: "success", else: "warning"}>
-              {if @secrethub_enabled, do: "Sync enabled", else: "Sync disabled"}
-            </.dm_badge>
-            <.dm_badge variant="info">{@secrethub_status.published} published</.dm_badge>
-            <.dm_badge :if={@secrethub_status.failing > 0} variant="error">
-              {@secrethub_status.failing} failing
-            </.dm_badge>
-          </div>
-          <p :if={@secrethub_status.last_synced_at} class="text-on-surface-variant">
-            Last published {Calendar.strftime(@secrethub_status.last_synced_at, "%Y-%m-%d %H:%M:%S UTC")}
-          </p>
-          <ul :if={@secrethub_status.errors != []} id="secrethub-sync-errors" class="list-disc pl-5">
-            <li :for={error <- @secrethub_status.errors}>
-              {error.credential_name}: {error.error}
-            </li>
-          </ul>
-        </div>
-
-        <.dm_btn
-          id="secrethub-sync-now"
-          phx-click="secrethub-sync-now"
-          variant="secondary"
-          size="sm"
-          disabled={not @secrethub_enabled}
-        >
-          Sync now
-        </.dm_btn>
-
-        <p class="text-on-surface-variant">
-          API key credentials (not OAuth or imported CLI sessions) are published to
-          SecretHub at <code>backplane.&lt;kind&gt;.&lt;name&gt;</code> as <code>api_key</code>
-          through the local SecretHub Agent. Saving credentials never depends on SecretHub:
-          failures are retried and reconciled every five minutes. Disabling stops
-          publication but does not remove published secrets.
-        </p>
-      </div>
+        <.dm_settings_section id="secrethub-agent" title={dgettext("admin", "Local agent")} heading_level={3}>
+          <.dm_settings_tile
+            title="SecretHub Agent socket"
+            description="Default: $SECRET_HUB_AGENT_SOCKET_PATH or /var/run/secrethub/agent.sock"
+            stacked
+          >
+            <.form
+              id="secrethub-socket-form"
+              for={%{}}
+              phx-submit="save-secrethub-socket"
+              class="grid w-full min-w-0 items-center gap-3 sm:grid-cols-[minmax(0,1fr)_auto]"
+            >
+              <.dm_input
+                id="secrethub-socket-path"
+                name="secrethub[socket_path]"
+                label="SecretHub Agent socket"
+                label_class="sr-only"
+                value={@secrethub_socket}
+              />
+              <.dm_btn native_submit variant="primary" size="sm" class="justify-self-start sm:w-28" phx-disable-with={dgettext("common", "Saving...")}>
+                {dgettext("admin", "Save socket")}
+              </.dm_btn>
+            </.form>
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Sync status")} stacked>
+            <div :if={@secrethub_status} id="secrethub-sync-status" class="min-w-0 flex-1 space-y-2">
+              <div class="flex flex-wrap gap-2">
+                <.dm_badge variant={if @secrethub_enabled, do: "success", else: "warning"}>
+                  {if @secrethub_enabled, do: "Sync enabled", else: "Sync disabled"}
+                </.dm_badge>
+                <.dm_badge variant="info">{@secrethub_status.published} published</.dm_badge>
+                <.dm_badge :if={@secrethub_status.failing > 0} variant="error">
+                  {@secrethub_status.failing} failing
+                </.dm_badge>
+              </div>
+              <p :if={@secrethub_status.last_synced_at}>
+                Last published {Calendar.strftime(@secrethub_status.last_synced_at, "%Y-%m-%d %H:%M:%S UTC")}
+              </p>
+              <ul :if={@secrethub_status.errors != []} id="secrethub-sync-errors" class="list-disc pl-5">
+                <li :for={error <- @secrethub_status.errors}>
+                  {error.credential_name}: {error.error}
+                </li>
+              </ul>
+            </div>
+            <.dm_btn id="secrethub-sync-now" phx-click="secrethub-sync-now" variant="secondary" size="sm" disabled={not @secrethub_enabled}>
+              Sync now
+            </.dm_btn>
+          </.dm_settings_tile>
+        </.dm_settings_section>
+      </.dm_settings_list>
     </Layouts.system_config>
     """
   end

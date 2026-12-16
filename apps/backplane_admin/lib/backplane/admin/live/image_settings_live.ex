@@ -90,37 +90,54 @@ defmodule Backplane.Admin.ImageSettingsLive do
   def render(assigns) do
     ~H"""
     <div class="w-full min-w-0 space-y-6">
-      <.link navigate={~p"/mcp/managed"} class="link">{dgettext("admin", "Managed services")}</.link>
       <div>
         <h1 class="text-3xl font-bold">{dgettext("admin", "Image service")}</h1>
         <p class="text-sm text-on-surface-variant">{dgettext("admin", "Generate and edit images through MCP. Manage providers, models and limits in Llama → Images.")}</p>
       </div>
-      <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "New operations")}</:title>
-        <p>{if @enabled, do: dgettext("admin", "Image access is enabled."), else: dgettext("admin", "Image access is disabled in Managed services.")}</p>
-        <p>{if @accepting, do: dgettext("admin", "Admission is open when image access is enabled."), else: dgettext("admin", "Admission is paused. Authorized clients can still retrieve and cancel operations while image access is enabled.")}</p>
-        <.dm_btn id="image-admission" type="button" variant="outline" phx-click="toggle">
-          {if @accepting, do: dgettext("admin","Pause new operations"), else: dgettext("admin","Resume new operations")}
-        </.dm_btn>
-      </.dm_card>
-      <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "Default image routes")}</:title>
-        <dl class="space-y-2">
-          <div :for={{action,label} <- [{"generate", dgettext("admin","Generate")}, {"edit",dgettext("admin","Edit")}]}>
-            <dt class="font-semibold">{label}</dt>
-            <dd class="break-all">{Enum.find_value(@options, dgettext("admin","Unavailable route"), fn {id, name} -> if id == @defaults[action], do: name end)}</dd>
-          </div>
-        </dl>
-        <.dm_btn id="edit-image-defaults" type="button" phx-click={JS.push("edit") |> JS.push_focus()}>{dgettext("admin", "Edit defaults")}</.dm_btn>
-        <.link class="link" navigate={~p"/llama/openai/images"}>{dgettext("admin","Configure image routes and limits")}</.link>
-      </.dm_card>
+      <.dm_settings_list id="image-service-settings">
+        <.dm_settings_section id="image-admission-settings" title={dgettext("admin", "New operations")}>
+          <.dm_settings_tile title={dgettext("admin", "Image access")}>
+            <.dm_badge variant={if @enabled, do: "success", else: "ghost"}>
+              {if @enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
+            </.dm_badge>
+          </.dm_settings_tile>
+          <.dm_settings_switch_tile id="image-admission" title={dgettext("admin", "Accept new operations")}
+            description={if @accepting, do: dgettext("admin", "Admission is open when image access is enabled."), else: dgettext("admin", "Admission is paused. Authorized clients can still retrieve and cancel operations while image access is enabled.")}
+            checked={@accepting} phx-click="toggle" />
+          <.dm_settings_link_tile title={dgettext("admin", "Managed services")}
+            description={dgettext("admin", "Control image access in Managed services.")}
+            navigate={~p"/mcp/managed"} />
+        </.dm_settings_section>
+        <.dm_settings_section id="image-default-route-settings" title={dgettext("admin", "Default image routes")}>
+          <.dm_settings_tile :for={{action, label} <- [{"generate", dgettext("admin", "Generate")}, {"edit", dgettext("admin", "Edit")}]}
+            title={label}>
+            <span class="break-all">{Enum.find_value(@options, dgettext("admin", "Unavailable route"), fn {id, name} -> if id == @defaults[action], do: name end)}</span>
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Route selection")}>
+            <.dm_btn id="edit-image-defaults" type="button" variant="outline" size="sm"
+              phx-click={JS.push("edit") |> JS.push_focus()}>{dgettext("admin", "Edit defaults")}</.dm_btn>
+          </.dm_settings_tile>
+          <.dm_settings_link_tile title={dgettext("admin", "Configure image routes and limits")}
+            navigate={~p"/llama/openai/images"} />
+        </.dm_settings_section>
+      </.dm_settings_list>
       <.dm_modal :if={@editing} id="image-defaults-modal" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
         <:title>{dgettext("admin","Edit default image routes")}</:title>
         <:body>
           <.form id="image-defaults-form" for={@form} phx-submit="save" class="space-y-4">
             <p :if={@error} role="alert" class="text-error">{@error}</p>
-            <.dm_select field={@form[:generate]} options={@options} label={dgettext("admin","Generation route")} autofocus />
-            <.dm_select field={@form[:edit]} options={@options} label={dgettext("admin","Edit route")} />
+            <.dm_settings_list>
+              <.dm_settings_section id="image-default-fields" title={dgettext("admin", "Default image routes")} heading_level={3}>
+                <.dm_settings_tile title={dgettext("admin", "Generation route")}>
+                  <.dm_select field={@form[:generate]} options={@options}
+                    label={dgettext("admin", "Generation route")} label_class="sr-only" autofocus />
+                </.dm_settings_tile>
+                <.dm_settings_tile title={dgettext("admin", "Edit route")}>
+                  <.dm_select field={@form[:edit]} options={@options}
+                    label={dgettext("admin", "Edit route")} label_class="sr-only" />
+                </.dm_settings_tile>
+              </.dm_settings_section>
+            </.dm_settings_list>
             <div class="flex gap-2">
               <.dm_btn type="button" phx-click="cancel">{dgettext("common","Cancel")}</.dm_btn>
               <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("common","Saving…")}>{dgettext("common","Save")}</.dm_btn>

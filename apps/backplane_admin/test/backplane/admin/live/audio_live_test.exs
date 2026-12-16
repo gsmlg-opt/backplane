@@ -189,7 +189,16 @@ defmodule Backplane.Admin.AudioLiveTest do
        } do
     {:ok, _} = Credentials.store("preset-ui-key", "hidden-preset-token", "llm")
     {:ok, view, html} = live(conn, "/llama/audio")
-    assert has_element?(view, "#audio-preset-form")
+    assert has_element?(view, "#audio-settings.settings-list")
+    assert has_element?(view, "#audio-preset-form #audio-preset-settings.settings-section")
+
+    assert has_element?(
+             view,
+             "#audio-preset-settings .settings-row",
+             "MiniMax API-key credential"
+           )
+
+    assert has_element?(view, "#audio-preset-settings .settings-row", "API region")
     assert html =~ "MiniMax API-key credential"
     assert html =~ "API region"
     assert html =~ "Save audio setup"
@@ -253,7 +262,10 @@ defmodule Backplane.Admin.AudioLiveTest do
 
   test "enabled state is audited without configuration values", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/llama/audio")
+    assert has_element?(view, "#toggle-audio[role='switch']")
+    refute has_element?(view, "#toggle-audio[checked]")
     assert render_click(element(view, "#toggle-audio")) =~ "Audio is enabled"
+    assert has_element?(view, "#toggle-audio[checked]")
     assert Config.enabled?()
 
     audit = Backplane.Admin.Audit.list()

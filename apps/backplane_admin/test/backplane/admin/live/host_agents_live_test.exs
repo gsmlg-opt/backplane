@@ -972,6 +972,9 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
 
     path = "/system/host-agents/#{host.id}/mcp"
     {:ok, view, _html} = live(conn, path)
+    assert has_element?(view, "#host-mcp-selection .settings-section .settings-row", "Sample MCP")
+    assert has_element?(view, "#host-mcp-selection a.settings-row[href='/mcp/agent']")
+    refute has_element?(view, "#host-mcp-selection input[type=hidden][name='mcp[selection][]']")
     assert has_element?(view, ~s(input[value="builtin:cdp"][checked]))
     assert has_element?(view, ~s|input[value="#{global.id}"]:not([checked])|)
     refute has_element?(view, ~s(input[value="#{private.id}"]))
@@ -1069,7 +1072,16 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     {:ok, other} = Hosts.create_agent(%{name: "other-proxied-host"})
 
     {:ok, config, _html} = live(conn, "/system/host-agents/#{host.id}/mcp")
-    assert has_element?(config, ~s|input[value="managed:proxy_fixture"]:not([checked])|)
+
+    assert has_element?(
+             config,
+             ~s|#host-proxied-mcp-selection .settings-row input[value="managed:proxy_fixture"]:not([checked])|
+           )
+
+    refute has_element?(
+             config,
+             "#host-proxied-mcp-selection input[type=hidden][name='proxy[disabled][]']"
+           )
 
     AgentMcpServers.subscribe_reload(host.id)
     refute has_element?(config, "#host-proxied-mcp-selection button[type=submit]")

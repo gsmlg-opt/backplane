@@ -148,6 +148,28 @@ defmodule Backplane.Admin.MemoryConfigLiveTest do
   test "service toggle explains live discovery", %{conn: conn} do
     {:ok, view, _} = live(conn, "/memory/config?q=Memory+service")
     assert render(view) =~ "Live; updates tool and prompt discovery"
+    assert has_element?(view, "#memory-config-table.settings-list .settings-section")
+
+    assert has_element?(
+             view,
+             "#memory-config-form-services-memory-enabled[phx-submit='set-setting']"
+           )
+
+    refute has_element?(view, "#memory-config-form-services-memory-enabled[phx-change]")
+    assert has_element?(view, "#memory-config-value-services-memory-enabled[role=switch]")
+
+    view
+    |> form("#memory-config-form-services-memory-enabled", %{"setting" => %{"value" => "false"}})
+    |> render_submit()
+
+    assert Settings.get("services.memory.enabled") == false
+    refute has_element?(view, "#memory-config-value-services-memory-enabled[checked]")
+
+    assert has_element?(
+             view,
+             "#memory-setting-services-memory-enabled .settings-row-title",
+             "Effective state"
+           )
   end
 
   test "lists the distillation scheduling settings", %{conn: conn} do

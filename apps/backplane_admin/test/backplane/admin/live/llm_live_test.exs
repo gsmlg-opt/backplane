@@ -1,7 +1,7 @@
 defmodule Backplane.Admin.LLMLiveTest do
   use Backplane.Admin.LiveCase, async: false
 
-  alias Backplane.LLM.{Provider, ProviderApi, ProviderModel}
+  alias Backplane.LLM.{HostServices, Provider, ProviderApi, ProviderModel}
   alias Backplane.LLM.OpenAI.Service
   alias Backplane.Repo
   alias Backplane.Settings.Credentials
@@ -50,7 +50,15 @@ defmodule Backplane.Admin.LLMLiveTest do
     {:ok, view, html} = live(conn, "/llama/llm/new")
 
     assert has_element?(view, "#llm-configuration-page")
+    assert has_element?(view, "#llm-settings .settings-row #llm-provider")
     assert has_element?(view, "#llm-provider option[value='#{provider.id}']", provider.name)
+
+    assert has_element?(
+             view,
+             "#llm-openai-settings .settings-row #llm-openai_responses[role=switch]"
+           )
+
+    assert has_element?(view, "#llm-shared-headers #llm-provider-default-headers")
     assert has_element?(view, "#llm-openai_chat_completions[checked]")
     assert has_element?(view, "#llm-openai_responses[checked]")
     assert has_element?(view, "#llm-openai-responses-websocket[checked]")
@@ -62,6 +70,46 @@ defmodule Backplane.Admin.LLMLiveTest do
     assert ProviderApi.get(api.id).native_protocols == []
     refute Repo.get_by(Service, provider_id: provider.id)
     assert ProviderModel.list_for_provider(provider.id) == []
+  end
+
+  test "host LLM configuration offers only declared protocols and disables remote discovery", %{
+    conn: conn
+  } do
+    {:ok, host, _, _} = Backplane.Skills.Hosts.create_agent_with_token(%{"name" => "llm-host"})
+
+    {:ok, service} =
+      HostServices.create(%{
+        host_id: host.id,
+        name: "responses-only",
+        endpoints: %{"openai_responses" => "http://localhost:8000/custom/responses"}
+      })
+
+    {:ok, provider} =
+      Provider.create(%{
+        name: "host-responses",
+        preset_key: "openai",
+        host_service_id: service.id
+      })
+
+    {:ok, api} =
+      ProviderApi.create(%{provider_id: provider.id, api_surface: :openai, native_protocols: []})
+
+    {:ok, view, _} = live(conn, "/llama/llm/new")
+    assert has_element?(view, "#llm-openai_responses[checked]")
+    refute has_element?(view, "#llm-openai_chat_completions")
+    refute has_element?(view, "#llm-openai-responses-websocket")
+    refute has_element?(view, "#llm-openai-responses-lifecycle")
+    refute has_element?(view, "#llm-models-path")
+    refute has_element?(view, "#llm-openai-path")
+
+    view |> form("#llm-form") |> render_submit()
+    assert_patch(view, "/llama/llm")
+    saved = ProviderApi.get(api.id)
+    assert saved.native_protocols == [:openai_responses]
+    assert saved.base_url == service.endpoints["openai_responses"]
+    refute saved.responses_websocket
+    refute saved.responses_lifecycle
+    refute saved.model_discovery_enabled
   end
 
   test "configures and reopens Responses WebSocket, lifecycle and discovery independently", %{
@@ -112,6 +160,8 @@ defmodule Backplane.Admin.LLMLiveTest do
     assert has_element?(view, "#edit-llm-#{provider.id}[aria-label] svg")
 
     render_patch(view, "/llama/llm/#{provider.id}/edit")
+    assert has_element?(view, "#llm-connection-settings .settings-row", provider.name)
+    assert has_element?(view, "#llm-openai-settings .settings-row #llm-responses-route-ttl")
     assert has_element?(view, "#llm-openai_responses[checked]")
     refute has_element?(view, "#llm-openai_chat_completions[checked]")
     assert has_element?(view, "#llm-openai-responses-websocket[checked]")

@@ -59,8 +59,22 @@ defmodule Backplane.Admin.ManagedServiceSettingsLiveTest do
     {:ok, _credential} = Credentials.store("shared-search-key", "secret", "service")
     {:ok, _xai_credential} = Credentials.store("xai-search-key", "xai-secret", "service")
 
-    {:ok, _view, html} = live(conn, "/mcp/managed/web")
+    {:ok, view, html} = live(conn, "/mcp/managed/web")
 
+    assert has_element?(view, "#web-search-settings-form .settings-list#web-search-settings")
+
+    assert has_element?(
+             view,
+             "#web-search-settings-exa .settings-section-items input#web-search-enabled-exa[role=switch][checked]"
+           )
+
+    assert has_element?(
+             view,
+             "#web-search-settings-ollama input#web-search-enabled-ollama[role=switch]:not([checked])"
+           )
+
+    refute has_element?(view, "#web-search-settings-form[phx-change]")
+    assert html =~ "Changes apply when you save settings."
     assert html =~ "Web Settings"
     assert html =~ "Fetch Backend"
     assert html =~ "Firecrawl"

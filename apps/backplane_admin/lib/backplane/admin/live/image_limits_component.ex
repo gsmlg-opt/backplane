@@ -66,17 +66,30 @@ defmodule Backplane.Admin.ImageLimitsComponent do
   def render(assigns) do
     ~H"""
     <section id={@id} class="w-full min-w-0 space-y-3">
-      <h2 class="text-xl font-semibold">{dgettext("admin","Managed image limits")}</h2>
-      <p class="text-sm text-on-surface-variant">{dgettext("admin","Assets expire after %{days} days. Operation receipts and idempotency keys expire after %{operations} days.", days: @values["asset_days"], operations: @values["operation_days"])}</p>
-      <.dm_btn id="edit-image-limits" type="button" variant="outline" phx-click={JS.push("edit",target: @myself) |> JS.push_focus()}>{dgettext("admin","Edit limits")}</.dm_btn>
+      <.dm_settings_list>
+        <.dm_settings_section id={@id <> "-settings"} title={dgettext("admin", "Managed image limits")}
+          description={dgettext("admin", "Assets expire after %{days} days. Operation receipts and idempotency keys expire after %{operations} days.", days: @values["asset_days"], operations: @values["operation_days"])}>
+          <.dm_settings_tile :for={{key, label, _minimum, _maximum} <- @fields} title={label}>
+            {@values[key]}
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Limit settings")}>
+            <.dm_btn id="edit-image-limits" type="button" variant="outline" size="sm" phx-click={JS.push("edit", target: @myself) |> JS.push_focus()}>{dgettext("admin", "Edit limits")}</.dm_btn>
+          </.dm_settings_tile>
+        </.dm_settings_section>
+      </.dm_settings_list>
       <.dm_modal :if={@editing} id="image-limits-modal" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
         <:title>{dgettext("admin","Edit image limits")}</:title>
         <:body>
           <.form for={@form} id="image-limits-form" phx-submit="save" phx-target={@myself} class="space-y-4">
             <p :if={@error} role="alert" class="text-error">{@error}</p>
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <.dm_input :for={{key,label,min,max} <- @fields} field={@form[key]} label={label} type="number" min={min} max={max} autofocus={key == "concurrency"} required />
-            </div>
+            <.dm_settings_list>
+              <.dm_settings_section id="image-limit-fields" title={dgettext("admin", "Limits")} heading_level={3}>
+                <.dm_settings_tile :for={{key, label, min, max} <- @fields} title={label}>
+                  <.dm_input field={@form[key]} label={label} label_class="sr-only" type="number"
+                    min={min} max={max} autofocus={key == "concurrency"} required />
+                </.dm_settings_tile>
+              </.dm_settings_section>
+            </.dm_settings_list>
             <div class="flex gap-2">
               <.dm_btn type="button" phx-click="cancel" phx-target={@myself}>{dgettext("common","Cancel")}</.dm_btn>
               <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("common","Saving…")}>{dgettext("common","Save")}</.dm_btn>

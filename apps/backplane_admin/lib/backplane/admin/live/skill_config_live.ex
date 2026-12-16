@@ -311,31 +311,33 @@ defmodule Backplane.Admin.SkillConfigLive do
         </div>
         <p class="col-span-full">{dgettext("admin", "Choose the skills to return when a session starts. Other published skills remain searchable.")}</p>
       </header>
-      <div class="flex flex-wrap gap-2">
-        <.dm_btn
-          id="edit-skill-loading-tags"
-          type="button"
-          variant="outline"
-          aria-haspopup="dialog"
-          phx-click={JS.push("edit_loading_tags") |> JS.push_focus()}
-        >
-          {dgettext("admin", "Configure loading tags")}
-        </.dm_btn>
-        <.dm_btn
-          id="edit-skill-search-categories"
-          type="button"
-          variant="outline"
-          aria-haspopup="dialog"
-          phx-click={JS.push("edit_search_categories") |> JS.push_focus()}
-        >
-          {dgettext("admin", "Configure search categories")}
-        </.dm_btn>
-      </div>
-      <p :if={@loading_tags != nil} id="skill-loading-tag-summary" class="break-words text-sm text-on-surface-variant">
-        {if @loading_tags == [],
-          do: dgettext("admin", "All published skills are search-only."),
-          else: dgettext("admin", "Loading tags: %{tags}", tags: Enum.join(@loading_tags, ", "))}
-      </p>
+      <.dm_settings_list id="skill-config-settings">
+        <.dm_settings_section title={dgettext("admin", "Session defaults")}>
+          <.dm_settings_tile title={dgettext("admin", "Loading tags")}
+            description={dgettext("admin", "Choose tags for skills returned when a session starts, or use per-skill selections.")}>
+            <:trailing>
+              <p :if={@loading_tags != nil} id="skill-loading-tag-summary" class="break-words text-sm text-on-surface-variant">
+                {if @loading_tags == [],
+                  do: dgettext("admin", "All published skills are search-only."),
+                  else: dgettext("admin", "Loading tags: %{tags}", tags: Enum.join(@loading_tags, ", "))}
+              </p>
+              <.dm_btn id="edit-skill-loading-tags" type="button" variant="outline" size="sm" aria-label={dgettext("admin", "Configure loading tags")}
+                aria-haspopup="dialog" phx-click={JS.push("edit_loading_tags") |> JS.push_focus()}>
+                {dgettext("common", "Configure")}
+              </.dm_btn>
+            </:trailing>
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Search categories")}
+            description={dgettext("admin", "Set categories used to find other published skills during a session.")}>
+            <:trailing>
+              <.dm_btn id="edit-skill-search-categories" type="button" variant="outline" size="sm" aria-label={dgettext("admin", "Configure search categories")}
+                aria-haspopup="dialog" phx-click={JS.push("edit_search_categories") |> JS.push_focus()}>
+                {dgettext("common", "Configure")}
+              </.dm_btn>
+            </:trailing>
+          </.dm_settings_tile>
+        </.dm_settings_section>
+      </.dm_settings_list>
       <div class="overflow-x-auto" role="region" aria-label={dgettext("admin", "Skill configuration table")} tabindex="0">
         <.admin_data_grid id="skill-config-table" data={@skills} class="w-full" compact hover server_page keyword_field="q" filter_event="filter" filter_values={%{"q" => @q, "status" => @statuses}}>
           <:col :if={is_nil(@loading_tags)} :let={skill} label={dgettext("admin", "Select")} header={selection_header(assigns)} class="w-px">

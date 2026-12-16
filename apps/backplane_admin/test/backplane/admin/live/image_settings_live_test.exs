@@ -21,7 +21,17 @@ defmodule Backplane.Admin.ImageSettingsLiveTest do
   test "admission and explicit default service selection are independent", %{conn: conn} do
     {:ok, view, html} = live(conn, "/mcp/managed/image")
     assert html =~ "New operations"
-    assert has_element?(view, "a[href='/llama/openai/images']")
+
+    assert has_element?(
+             view,
+             "#image-service-settings.settings-list #image-admission[role=switch]"
+           )
+
+    assert has_element?(
+             view,
+             "#image-default-route-settings a.settings-row[href='/llama/openai/images']"
+           )
+
     view |> element("#edit-image-defaults") |> render_click()
     assert has_element?(view, "#image-defaults-modal")
 
@@ -36,6 +46,12 @@ defmodule Backplane.Admin.ImageSettingsLiveTest do
     previous = Settings.get("image.accept_submissions")
     view |> element("#image-admission") |> render_click()
     assert Settings.get("image.accept_submissions") == !previous
+
+    assert has_element?(
+             view,
+             "#image-admission[role=switch]#{if previous, do: ":not([checked])", else: "[checked]"}"
+           )
+
     view |> element("#edit-image-defaults") |> render_click()
     view |> form("#image-defaults-form") |> render_submit()
     refute has_element?(view, "#image-defaults-modal")
@@ -44,7 +60,14 @@ defmodule Backplane.Admin.ImageSettingsLiveTest do
 
   test "Llama image limits validate without partial saves", %{conn: conn} do
     {:ok, view, _} = live(conn, "/llama/openai/images")
+    assert has_element?(view, ".settings-section", "Queued operations")
     view |> element("#edit-image-limits") |> render_click()
+
+    assert has_element?(
+             view,
+             "#image-limits-form .settings-row input[name='limits[queue_limit]']"
+           )
+
     view |> form("#image-limits-form", limits: %{queue_limit: "-7"}) |> render_submit()
     assert has_element?(view, "#image-limits-modal [role='alert']", "Queued operations")
     assert Settings.get("image.queue_limit") != -7

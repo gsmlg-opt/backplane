@@ -1,16 +1,16 @@
 <div id="system-config" class="min-w-0 space-y-4 md:space-y-6">
-  <header class="border-b border-outline-variant pb-4 md:pb-5">
+  <header>
     <h1 class="text-3xl font-bold tracking-tight">{dgettext("admin", "System Config")}</h1>
     <p class="mt-2 text-sm text-on-surface-variant">
       {dgettext("admin", "Global operational settings")}
     </p>
   </header>
 
-  <div class="grid min-w-0 items-start gap-4 md:grid-cols-[13.5rem_minmax(0,1fr)]">
-    <nav id="system-config-nav" aria-label={dgettext("admin", "System Config")} class="hidden border border-outline-variant bg-surface-container p-2 md:block">
+  <div class="grid min-w-0 items-start gap-4 md:grid-cols-[15rem_minmax(0,1fr)] lg:gap-6">
+    <nav id="system-config-nav" aria-label={dgettext("admin", "System Config")} class="hidden md:block">
       <.system_config_links current_path={@current_path} />
     </nav>
-    <details id="system-config-mobile-menu" class="group border border-outline-variant bg-surface-container md:hidden">
+    <details id="system-config-mobile-menu" class="group rounded-[var(--radius-md)] bg-surface-container md:hidden">
       <summary class="flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 text-sm font-medium">
         <.dm_mdi name="menu" class="size-4" aria-hidden="true" />
         {dgettext("admin", "Config sections")}
@@ -22,8 +22,9 @@
     </details>
 
     <section
+      id="system-config-content"
       aria-labelledby="system-config-title"
-      class="min-w-0 space-y-5 border border-outline-variant bg-surface-container p-4 text-on-surface sm:p-5"
+      class="min-w-0 space-y-4"
     >
       <h2 id="system-config-title" class="text-xl font-bold">{@title}</h2>
       {render_slot(@inner_block)}

@@ -51,6 +51,34 @@ defmodule Backplane.Admin.DiagnosticsTest do
     end
   end
 
+  test "analysis settings use grouped rows and keep explicit save and validation", %{conn: conn} do
+    key = "diagnostics.analysis.daily_calls"
+    previous = :ets.lookup(:backplane_settings, key)
+
+    on_exit(fn ->
+      :ets.delete(:backplane_settings, key)
+      :ets.insert(:backplane_settings, previous)
+    end)
+
+    {:ok, view, _} = live(conn, "/system/diagnostics/settings")
+    selector = ~s(form[id="diagnostics-setting-#{key}"])
+    assert has_element?(view, "#diagnostics-settings.settings-list .settings-section")
+    assert has_element?(view, selector <> "[phx-submit=save-setting]")
+    refute has_element?(view, selector <> "[phx-change]")
+
+    assert has_element?(
+             view,
+             ~s(input[id="diagnostics-value-diagnostics.host_write.enabled"][role=switch])
+           )
+
+    view |> form(selector, %{"value" => "42"}) |> render_submit()
+    assert Backplane.Settings.get(key) == 42
+
+    view |> form(selector, %{"value" => "-1"}) |> render_submit()
+    assert Backplane.Settings.get(key) == 42
+    assert render(view) =~ "Enter a valid value for the selected setting"
+  end
+
   test "issue pagination uses filtered totals and preserves severity when resizing", %{conn: conn} do
     now = DateTime.utc_now()
 

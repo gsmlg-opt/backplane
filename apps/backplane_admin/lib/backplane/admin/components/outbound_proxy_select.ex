@@ -14,6 +14,7 @@ defmodule Backplane.Admin.Components.OutboundProxySelect do
   attr(:value, :string, default: nil)
   attr(:options, :list, default: nil)
   attr(:label, :string, default: nil)
+  attr(:label_class, :string, default: nil)
   attr(:error, :string, default: nil)
 
   def outbound_proxy_select(assigns) do
@@ -37,6 +38,7 @@ defmodule Backplane.Admin.Components.OutboundProxySelect do
       id={@id}
       value={@value}
       label={@label || dgettext("admin", "Outbound proxy")}
+      label_class={@label_class}
       prompt={dgettext("admin", "No configured proxy")}
       options={@options}
       errors={@errors}

@@ -126,59 +126,66 @@ defmodule Backplane.Admin.HostConfigFileComponent do
   def render(assigns) do
     ~H"""
     <section id={@id} aria-busy={to_string(not is_nil(@operation))}>
-      <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "Configuration file")}</:title>
-        <div class="space-y-3">
-          <p :if={!@online} role="status" class="text-sm text-on-surface-variant">
-            {dgettext("admin", "Host Agent is offline. Reconnect it to edit its configuration file.")}
-          </p>
-          <p :if={@online and !@supported} role="status" class="text-sm text-on-surface-variant">
-            {dgettext("admin", "Update this Host Agent to enable remote configuration editing.")}
-          </p>
-          <p :if={@operation == :read} role="status" class="text-sm text-on-surface-variant">
-            {dgettext("admin", "Reading the file from the host…")}
-          </p>
-          <p :if={@error} role="alert" class="text-sm text-error">{error_message(@error)}</p>
-          <p :if={@saved} role="status" class="text-sm text-success">
-            {dgettext("admin", "Saved on the host. Restart Host Agent to apply the configuration.")}
-          </p>
+      <.dm_settings_list>
+        <.dm_settings_section title={dgettext("admin", "Configuration file")}>
+          <.dm_settings_tile
+            title={if @file, do: dgettext("admin", "%{format} configuration", format: String.upcase(@file["format"])), else: dgettext("admin", "Host Agent")}
+            description={@file && @file["path"]}
+            stacked
+          >
+            <div class="w-full min-w-0 space-y-3">
+              <p :if={!@online} role="status" class="text-sm text-on-surface-variant">
+                {dgettext("admin", "Host Agent is offline. Reconnect it to edit its configuration file.")}
+              </p>
+              <p :if={@online and !@supported} role="status" class="text-sm text-on-surface-variant">
+                {dgettext("admin", "Update this Host Agent to enable remote configuration editing.")}
+              </p>
+              <p :if={@operation == :read} role="status" class="text-sm text-on-surface-variant">
+                {dgettext("admin", "Reading the file from the host…")}
+              </p>
+              <p :if={@error} role="alert" class="text-sm text-error">{error_message(@error)}</p>
+              <p :if={@saved} role="status" class="text-sm text-success">
+                {dgettext("admin", "Saved on the host. Restart Host Agent to apply the configuration.")}
+              </p>
 
-          <form :if={@file} id="host-config-file-form" phx-change="change" phx-submit="save" phx-target={@myself} class="space-y-3">
-            <p class="break-all font-mono text-xs text-on-surface-variant">{@file["path"]}</p>
-            <input type="hidden" name="host_config_file[revision]" value={@file["revision"]} />
-            <.dm_textarea
-              id="host-config-content"
-              name="host_config_file[content]"
-              label={dgettext("admin", "%{format} configuration", format: String.upcase(@file["format"]))}
-              helper={dgettext("admin", "The host keeps its token. Restart Host Agent after saving to apply changes.")}
-              value={@draft}
-              rows={16}
-              textarea_class="w-full font-mono text-sm"
-              spellcheck="false"
-              readonly={not is_nil(@operation)}
-              phx-debounce="300"
-            />
-            <div class="flex flex-wrap gap-2">
-              <.dm_btn id="save-host-config-file" type="submit" size="sm" variant="primary"
-                disabled={!@online or !@supported or @operation != nil or @error in [:conflict, :unconfirmed]}
-                phx-disable-with={dgettext("common", "Saving...")}>
-                {if @operation == :save, do: dgettext("common", "Saving..."), else: dgettext("admin", "Save file")}
-              </.dm_btn>
-              <.dm_btn id="reload-host-config-file" type="button" size="sm" variant="outline"
-                disabled={!@online or !@supported or @operation != nil}
-                data-confirm={@draft != @file["content"] && dgettext("admin", "Discard your edits and reload the file from the host?")}
-                phx-click="reload" phx-target={@myself}>
-                {dgettext("admin", "Reload file")}
+              <form :if={@file} id="host-config-file-form" phx-change="change" phx-submit="save" phx-target={@myself} class="w-full min-w-0 space-y-3">
+                <input type="hidden" name="host_config_file[revision]" value={@file["revision"]} />
+                <.dm_textarea
+                  id="host-config-content"
+                  name="host_config_file[content]"
+                  label={dgettext("admin", "%{format} configuration", format: String.upcase(@file["format"]))}
+                  label_class="sr-only"
+                  helper={dgettext("admin", "The host keeps its token. Restart Host Agent after saving to apply changes.")}
+                  value={@draft}
+                  rows={16}
+                  textarea_class="w-full font-mono text-sm"
+                  spellcheck="false"
+                  readonly={not is_nil(@operation)}
+                  phx-debounce="300"
+                />
+                <div class="flex flex-wrap gap-2">
+                  <.dm_btn id="save-host-config-file" type="submit" size="sm" variant="primary"
+                    disabled={!@online or !@supported or @operation != nil or @error in [:conflict, :unconfirmed]}
+                    phx-disable-with={dgettext("common", "Saving...")}>
+                    {if @operation == :save, do: dgettext("common", "Saving..."), else: dgettext("admin", "Save file")}
+                  </.dm_btn>
+                  <.dm_btn id="reload-host-config-file" type="button" size="sm" variant="outline"
+                    disabled={!@online or !@supported or @operation != nil}
+                    data-confirm={@draft != @file["content"] && dgettext("admin", "Discard your edits and reload the file from the host?")}
+                    phx-click="reload" phx-target={@myself}>
+                    {dgettext("admin", "Reload file")}
+                  </.dm_btn>
+                </div>
+              </form>
+
+              <.dm_btn :if={!@file and not is_nil(@error) and @online and @supported} type="button" size="sm" variant="outline"
+                disabled={@operation != nil} phx-click="reload" phx-target={@myself}>
+                {dgettext("common", "Retry")}
               </.dm_btn>
             </div>
-          </form>
-
-          <.dm_btn :if={!@file and not is_nil(@error) and @online and @supported} type="button" size="sm" variant="outline"
-            disabled={@operation != nil} phx-click="reload" phx-target={@myself}>
-            {dgettext("common", "Retry")}
-          </.dm_btn>
-        </div>
-      </.dm_card>
+          </.dm_settings_tile>
+        </.dm_settings_section>
+      </.dm_settings_list>
     </section>
     """
   end

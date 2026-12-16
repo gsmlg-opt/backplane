@@ -1,7 +1,7 @@
 defmodule Backplane.Admin.LLMLive do
   use Backplane.Admin, :live_view
 
-  alias Backplane.LLM.{ModelDiscovery, Provider, ProviderApi, ProviderPreset}
+  alias Backplane.LLM.{HostServices, ModelDiscovery, Provider, ProviderApi, ProviderPreset}
   alias Backplane.Repo
 
   @impl true
@@ -137,6 +137,7 @@ defmodule Backplane.Admin.LLMLive do
     selected =
       cond do
         not new? -> api.native_protocols
+        provider.host_service_id -> protocols(provider, api)
         defaults[:enabled] == false -> []
         true -> protocols(provider, api)
       end
@@ -156,7 +157,7 @@ defmodule Backplane.Admin.LLMLive do
       "client_version" => backend_config["client_version"] || "",
       "responses_websocket" =>
         to_string(
-          if(new?,
+          if(new? and is_nil(provider.host_service_id),
             do: Map.get(defaults, :responses_websocket, false),
             else: api.responses_websocket
           )
@@ -385,7 +386,16 @@ defmodule Backplane.Admin.LLMLive do
         supported_protocols(api.api_surface)
       )
 
-    Enum.uniq(defaults ++ api.native_protocols)
+    case HostServices.get(provider.host_service_id) do
+      nil ->
+        Enum.uniq(defaults ++ api.native_protocols)
+
+      service ->
+        Enum.filter(
+          supported_protocols(api.api_surface),
+          &Map.has_key?(service.endpoints, to_string(&1))
+        )
+    end
   end
 
   defp api_form(form, api) do
@@ -515,30 +525,59 @@ defmodule Backplane.Admin.LLMLive do
     </div>
 
     <div :if={@live_action in [:new, :edit]} id="llm-configuration-page" class="w-full min-w-0 space-y-6">
-      <.link patch={~p"/llama/llm"} class="text-sm text-primary underline">{dgettext("navigation", "Back to LLM")}</.link>
+      <.link patch={~p"/llama/llm"} class="link text-sm">{dgettext("navigation", "Back to LLM")}</.link>
       <h1 class="text-2xl font-bold">
         {if @live_action == :new, do: dgettext("admin", "Add LLM configuration"), else: dgettext("admin", "Edit LLM configuration")}
       </h1>
-      <p :if={is_nil(@editing)}>
-        {dgettext("admin", "Configure a Provider connection first, or edit its existing LLM configuration.")}
-        <.link navigate={~p"/llama/providers"} class="text-primary underline">{dgettext("admin", "Manage providers")}</.link>
-      </p>
+      <.dm_settings_list :if={is_nil(@editing)}>
+        <.dm_settings_section title={dgettext("admin", "Connection")}>
+          <.dm_settings_link_tile
+            navigate={~p"/llama/providers"}
+            title={dgettext("admin", "Manage providers")}
+            description={dgettext("admin", "Configure a Provider connection first, or edit its existing LLM configuration.")}
+          />
+        </.dm_settings_section>
+      </.dm_settings_list>
       <div :if={@errors != []} id="llm-errors" role="alert" class="text-sm text-error">
         <p :for={error <- @errors}>{error}</p>
       </div>
       <.form :if={@editing} for={@form} id="llm-form" phx-submit="save" class="space-y-6">
-        <.dm_select :if={@live_action == :new} id="llm-provider" name="llm[provider_id]" label={dgettext("admin", "Provider")} options={Enum.map(@available_providers, &{&1.id, &1.name})} value={@editing.id} phx-change="select_provider" />
-        <p :if={@live_action == :edit} class="font-medium">{@editing.name}</p>
-        <.dm_input :if={is_nil(@editing.host_service_id)} id="llm-models-path" field={@form[:models_path]} label={dgettext("admin", "Models path")} placeholder="/models" />
-        <p :if={is_nil(@editing.host_service_id)} class="text-xs text-on-surface-variant">{dgettext("admin", "Paths are relative to the Provider Base URL. Leave Models path blank to disable model discovery.")}</p>
-        <details id="llm-shared-headers" phx-mounted={JS.ignore_attributes(["open"])}>
-          <summary class="cursor-pointer text-sm">{dgettext("admin", "Shared headers (all APIs for this Provider)")}</summary>
-          <.dm_textarea id="llm-provider-default-headers" field={@form[:provider_default_headers]} label={dgettext("admin", "Shared Provider Headers")} rows={3} class="mt-3 font-mono" />
-          <p class="text-xs text-on-surface-variant">{dgettext("admin", "Protocol Default Headers override shared headers with the same name.")}</p>
-        </details>
-        <div class={["grid gap-4", length(@editing.apis) > 1 && "xl:grid-cols-2"]}>
-          <.api_fields :for={api <- @editing.apis} api={api} provider={@editing} form={api_form(@form, api)} />
-        </div>
+        <.dm_settings_list id="llm-settings">
+          <.dm_settings_section id="llm-connection-settings" title={dgettext("admin", "Connection")}>
+            <.dm_settings_tile title={dgettext("admin", "Provider")}>
+              <.dm_select
+                :if={@live_action == :new}
+                id="llm-provider"
+                name="llm[provider_id]"
+                label={dgettext("admin", "Provider")}
+                label_class="sr-only"
+                options={Enum.map(@available_providers, &{&1.id, &1.name})}
+                value={@editing.id}
+                phx-change="select_provider"
+              />
+              <span :if={@live_action == :edit} class="break-all font-medium">{@editing.name}</span>
+            </.dm_settings_tile>
+            <.dm_settings_tile
+              :if={is_nil(@editing.host_service_id)}
+              title={dgettext("admin", "Models path")}
+              description={dgettext("admin", "Paths are relative to the Provider Base URL. Leave Models path blank to disable model discovery.")}
+            >
+              <.dm_input id="llm-models-path" field={@form[:models_path]} label={dgettext("admin", "Models path")} label_class="sr-only" placeholder="/models" />
+            </.dm_settings_tile>
+            <.dm_settings_tile title={dgettext("admin", "Shared headers (all APIs for this Provider)")} stacked>
+              <details id="llm-shared-headers" class="w-full min-w-0" phx-mounted={JS.ignore_attributes(["open"])}>
+                <summary class="cursor-pointer text-sm">{dgettext("admin", "Edit headers")}</summary>
+                <.dm_textarea id="llm-provider-default-headers" field={@form[:provider_default_headers]}
+                  label={dgettext("admin", "Shared Provider Headers")} label_class="sr-only"
+                  helper={dgettext("admin", "Protocol Default Headers override shared headers with the same name.")}
+                  rows={3} class="mt-3" textarea_class="font-mono" />
+              </details>
+            </.dm_settings_tile>
+          </.dm_settings_section>
+          <div class={["grid min-w-0 items-start gap-4", length(@editing.apis) > 1 && "xl:grid-cols-2"]}>
+            <.api_fields :for={api <- @editing.apis} api={api} provider={@editing} form={api_form(@form, api)} />
+          </div>
+        </.dm_settings_list>
         <div class="flex gap-2">
           <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("admin", "Saving…")}>{dgettext("common", "Save")}</.dm_btn>
           <.dm_btn type="button" phx-click="cancel">{dgettext("common", "Cancel")}</.dm_btn>
@@ -551,30 +590,48 @@ defmodule Backplane.Admin.LLMLive do
 
   defp api_fields(assigns) do
     ~H"""
-    <fieldset class="space-y-4 rounded-md border border-outline-variant p-4">
-      <legend class="px-1 font-medium">{surface_label(@api.api_surface)}</legend>
-      <.dm_input :if={is_nil(@provider.host_service_id)} id={"llm-#{@api.api_surface}-path"} field={@form[:path]} label={dgettext("admin", "API path")} />
-      <p :if={@provider.host_service_id} class="text-xs text-on-surface-variant">{dgettext("admin", "The Host API Service supplies this endpoint.")}</p>
-      <.dm_textarea id={"llm-#{@api.api_surface}-default-headers"} field={@form[:default_headers]} label={dgettext("admin", "Default Headers")} rows={3} class="font-mono" />
-      <div :if={@api.api_surface == :antigravity} class="space-y-4">
-        <.dm_input id={"llm-#{@api.api_surface}-project-id"} field={@form[:project_id]} label={dgettext("admin", "Project ID")} />
-        <.dm_input id={"llm-#{@api.api_surface}-user-agent"} field={@form[:user_agent]} label={dgettext("admin", "User Agent")} />
-        <.dm_input id={"llm-#{@api.api_surface}-client-version"} field={@form[:client_version]} label={dgettext("admin", "Client Version")} />
-      </div>
-      <div class="space-y-2">
-        <div :for={protocol <- protocols(@provider, @api)}>
-          <input type="hidden" name={@form[protocol].name} value="false" />
-          <.dm_checkbox id={"llm-#{protocol}"} name={@form[protocol].name} value="true" label={protocol_label(protocol)} checked={selected?(@form, protocol)} />
-        </div>
-      </div>
-      <div :if={@api.api_surface == :openai} class="space-y-2">
-        <input type="hidden" name={@form[:responses_websocket].name} value="false" />
-        <.dm_checkbox id={"llm-#{@api.api_surface}-responses-websocket"} name={@form[:responses_websocket].name} label="Responses WebSocket" value="true" checked={selected?(@form, :responses_websocket)} />
-        <input type="hidden" name={@form[:responses_lifecycle].name} value="false" />
-        <.dm_checkbox id={"llm-#{@api.api_surface}-responses-lifecycle"} name={@form[:responses_lifecycle].name} label="Responses lifecycle" value="true" checked={selected?(@form, :responses_lifecycle)} />
-        <.dm_input id="llm-responses-route-ttl" field={@form[:responses_route_ttl_seconds]} type="number" label={dgettext("admin", "Responses route retention (seconds)")} min="60" max="2592000" />
-      </div>
-    </fieldset>
+    <.dm_settings_section id={"llm-#{@api.api_surface}-settings"} title={surface_label(@api.api_surface)}>
+      <.dm_settings_tile title={dgettext("admin", "API path")}>
+        <.dm_input :if={is_nil(@provider.host_service_id)} id={"llm-#{@api.api_surface}-path"}
+          field={@form[:path]} label={dgettext("admin", "API path")} label_class="sr-only" />
+        <span :if={@provider.host_service_id} class="text-sm text-on-surface-variant">
+          {dgettext("admin", "The Host API Service supplies this endpoint.")}
+        </span>
+      </.dm_settings_tile>
+      <.dm_settings_tile title={dgettext("admin", "Default Headers")} stacked>
+        <.dm_textarea id={"llm-#{@api.api_surface}-default-headers"} field={@form[:default_headers]}
+          label={dgettext("admin", "Default Headers")} label_class="sr-only"
+          rows={3} class="w-full min-w-0" textarea_class="font-mono" />
+      </.dm_settings_tile>
+      <%= if @api.api_surface == :antigravity do %>
+        <.dm_settings_tile title={dgettext("admin", "Project ID")}>
+          <.dm_input id="llm-antigravity-project-id" field={@form[:project_id]} label={dgettext("admin", "Project ID")} label_class="sr-only" />
+        </.dm_settings_tile>
+        <.dm_settings_tile title={dgettext("admin", "User Agent")}>
+          <.dm_input id="llm-antigravity-user-agent" field={@form[:user_agent]} label={dgettext("admin", "User Agent")} label_class="sr-only" />
+        </.dm_settings_tile>
+        <.dm_settings_tile title={dgettext("admin", "Client Version")}>
+          <.dm_input id="llm-antigravity-client-version" field={@form[:client_version]} label={dgettext("admin", "Client Version")} label_class="sr-only" />
+        </.dm_settings_tile>
+      <% end %>
+      <.dm_settings_switch_tile
+        :for={protocol <- protocols(@provider, @api)}
+        id={"llm-#{protocol}"}
+        name={@form[protocol].name}
+        title={protocol_label(protocol)}
+        checked={selected?(@form, protocol)}
+      />
+      <%= if @api.api_surface == :openai and is_nil(@provider.host_service_id) do %>
+        <.dm_settings_switch_tile id="llm-openai-responses-websocket" name={@form[:responses_websocket].name}
+          title="Responses WebSocket" checked={selected?(@form, :responses_websocket)} />
+        <.dm_settings_switch_tile id="llm-openai-responses-lifecycle" name={@form[:responses_lifecycle].name}
+          title="Responses lifecycle" checked={selected?(@form, :responses_lifecycle)} />
+        <.dm_settings_tile title={dgettext("admin", "Responses route retention (seconds)")}>
+          <.dm_input id="llm-responses-route-ttl" field={@form[:responses_route_ttl_seconds]} type="number"
+            label={dgettext("admin", "Responses route retention (seconds)")} label_class="sr-only" min="60" max="2592000" />
+        </.dm_settings_tile>
+      <% end %>
+    </.dm_settings_section>
     """
   end
 end

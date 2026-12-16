@@ -360,16 +360,18 @@ defmodule Backplane.Admin.ClientsLive do
             for={%{}}
             phx-submit="review-auth-bypass"
           >
-            <.dm_switch
-              id="client-auth-bypass"
-              name="bypass[enabled]"
-              label={dgettext("user", "Bypass client authentication")}
-              checked={@auth_bypass_enabled}
-              autofocus
-              helper={
-                dgettext("user", "Allow anonymous requests to the main MCP and LLM APIs, published marketplace reads, and Skill Protocol reads where OAuth is not required.")
-              }
-            />
+            <.dm_settings_list>
+              <.dm_settings_section title={dgettext("user", "Anonymous access")} heading_level={3}>
+                <.dm_settings_switch_tile
+                  id="client-auth-bypass"
+                  name="bypass[enabled]"
+                  title={dgettext("user", "Bypass client authentication")}
+                  checked={@auth_bypass_enabled}
+                  autofocus
+                  description={dgettext("user", "Allow anonymous requests to the main MCP and LLM APIs, published marketplace reads, and Skill Protocol reads where OAuth is not required.")}
+                />
+              </.dm_settings_section>
+            </.dm_settings_list>
           </.form>
           <p
             :if={is_boolean(@auth_bypass_confirmation)}

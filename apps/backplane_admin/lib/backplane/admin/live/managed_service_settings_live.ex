@@ -634,168 +634,106 @@ defmodule Backplane.Admin.ManagedServiceSettingsLive do
   defp render_web_search_settings_tab(assigns) do
     ~H"""
     <form id="web-search-settings-form" phx-submit="save" class="space-y-4">
-      <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "Fetch Backend")}</:title>
-        <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          <.dm_select
-            id="web-fetch-default-backend"
-            name="settings[fetch][default_backend]"
-            label={dgettext("admin", "Default Backend")}
-            options={@fetch_backend_options}
-            value={@fetch_default_backend}
-          />
-          <.outbound_proxy_select
-            id="web-fetch-direct-proxy"
-            name="settings[proxies][web_fetch.direct]"
-            label={dgettext("admin", "Direct fetch outbound proxy")}
-            value={@proxy_ids["web_fetch.direct"]}
-            options={@proxy_options}
-          />
-          <.dm_input
-            id="web-fetch-firecrawl-base-url"
-            name="settings[fetch][firecrawl][base_url]"
-            label={dgettext("admin", "Firecrawl Base URL")}
-            value={@firecrawl_base_url}
-          />
-          <.dm_select
-            id="web-fetch-firecrawl-credential"
-            name="settings[fetch][firecrawl][credential]"
-            label={dgettext("admin", "Firecrawl Credential")}
-            options={@firecrawl_credential_options}
-            value={@firecrawl_credential}
-          />
-          <.outbound_proxy_select
-            id="web-fetch-firecrawl-proxy"
-            name="settings[proxies][web_fetch.firecrawl]"
-            label={dgettext("admin", "Firecrawl outbound proxy")}
-            value={@proxy_ids["web_fetch.firecrawl"]}
-            options={@proxy_options}
-          />
-        </div>
-      </.dm_card>
-
-      <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "Search Backends")}</:title>
-        <p class="mb-4 text-sm text-on-surface-variant">
-          {dgettext(
-            "admin",
-            "Exa and Tavily provide advanced search. Ollama and MiniMax are disabled-by-default backup backends."
-          )}
-          {dgettext("admin", "Add or rotate API keys in")} <.link
-            navigate={~p"/system/credentials"}
-            class="text-primary underline"
-          >{dgettext("navigation", "System > Credentials")}</.link>.
-        </p>
-
-        <div class="mb-4 max-w-md">
-          <.dm_select
-            id="web-search-default-backend"
-            name="settings[default_backend]"
-            label={dgettext("admin", "Default Backend")}
-            options={@backend_options}
-            value={@default_backend}
-          />
-        </div>
-
-        <div class="space-y-5">
-          <div
-            :for={backend <- @backends}
-            class="grid grid-cols-1 gap-3 border-b border-outline-variant pb-5 last:border-b-0 last:pb-0 lg:grid-cols-4"
-          >
-            <div>
-              <div class="flex items-center gap-2">
-                <label class="flex items-center gap-2 font-medium">
-                  <input
-                    type="checkbox"
-                    name={"settings[backends][#{backend.id}][enabled]"}
-                    value="true"
-                    checked={backend.enabled}
-                    class="checkbox checkbox-sm checkbox-primary"
-                  />
-                  {backend.label}
-                </label>
-                <.dm_badge variant={if backend.configured?, do: "success", else: "ghost"}>
-                  {if backend.configured?,
-                    do: dgettext("admin", "Configured"),
-                    else: dgettext("admin", "No credential")}
-                </.dm_badge>
-              </div>
+      <.dm_settings_list id="web-search-settings">
+        <.dm_settings_section id="web-fetch-settings" title={dgettext("admin", "Fetch Backend")}>
+          <.dm_settings_tile title={dgettext("admin", "Default Backend")}>
+            <.dm_select id="web-fetch-default-backend" name="settings[fetch][default_backend]"
+              label={dgettext("admin", "Default Backend")} label_class="sr-only"
+              options={@fetch_backend_options} value={@fetch_default_backend} />
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Direct fetch outbound proxy")}>
+            <.outbound_proxy_select id="web-fetch-direct-proxy" name="settings[proxies][web_fetch.direct]"
+              label={dgettext("admin", "Direct fetch outbound proxy")} label_class="sr-only"
+              value={@proxy_ids["web_fetch.direct"]} options={@proxy_options} />
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Firecrawl Base URL")} stacked>
+            <div class="w-full min-w-0">
+              <.dm_input id="web-fetch-firecrawl-base-url" name="settings[fetch][firecrawl][base_url]"
+                label={dgettext("admin", "Firecrawl Base URL")} label_class="sr-only" value={@firecrawl_base_url} />
             </div>
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Firecrawl Credential")}>
+            <.dm_select id="web-fetch-firecrawl-credential" name="settings[fetch][firecrawl][credential]"
+              label={dgettext("admin", "Firecrawl Credential")} label_class="sr-only"
+              options={@firecrawl_credential_options} value={@firecrawl_credential} />
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Firecrawl outbound proxy")}>
+            <.outbound_proxy_select id="web-fetch-firecrawl-proxy" name="settings[proxies][web_fetch.firecrawl]"
+              label={dgettext("admin", "Firecrawl outbound proxy")} label_class="sr-only"
+              value={@proxy_ids["web_fetch.firecrawl"]} options={@proxy_options} />
+          </.dm_settings_tile>
+        </.dm_settings_section>
 
-            <.dm_input
-              id={"web-search-base-url-#{backend.id}"}
-              name={"settings[backends][#{backend.id}][base_url]"}
-              label={dgettext("admin", "Base URL")}
-              value={backend.configured_base_url}
-            />
-            <.dm_select
-              id={"web-search-credential-#{backend.id}"}
-              name={"settings[backends][#{backend.id}][credential]"}
-              label={dgettext("admin", "Credential")}
-              options={backend.credential_options}
-              value={backend.configured_credential}
-            />
-            <.outbound_proxy_select
-              id={"web-search-proxy-#{backend.id}"}
-              name={"settings[proxies][web_search.#{backend.id}]"}
-              label={dgettext("admin", "%{backend} outbound proxy", backend: backend.label)}
-              value={@proxy_ids["web_search.#{backend.id}"]}
-              options={@proxy_options}
-            />
-          </div>
-        </div>
-      </.dm_card>
+        <.dm_settings_section id="web-search-defaults" title={dgettext("admin", "Search Backends")}>
+          <:description_content>
+            {dgettext("admin", "Exa and Tavily provide advanced search. Ollama and MiniMax are disabled-by-default backup backends.")}
+            {dgettext("admin", "Add or rotate API keys in")}
+            <.link navigate={~p"/system/credentials"} class="link">{dgettext("navigation", "System > Credentials")}</.link>.
+          </:description_content>
+          <.dm_settings_tile title={dgettext("admin", "Default Backend")}>
+            <.dm_select id="web-search-default-backend" name="settings[default_backend]"
+              label={dgettext("admin", "Default Backend")} label_class="sr-only"
+              options={@backend_options} value={@default_backend} />
+          </.dm_settings_tile>
+        </.dm_settings_section>
 
-      <.dm_card variant="bordered">
-        <:title>{dgettext("admin", "X Search")}</:title>
-        <p class="mb-4 text-sm text-on-surface-variant">
-          {dgettext(
-            "admin",
-            "Uses xAI Grok's built-in X Search tool. Select a plain xAI API key credential or a Grok OAuth credential from"
-          )}
-          <.link navigate={~p"/system/credentials"} class="text-primary underline">
-            {dgettext("navigation", "System > Credentials")}
-          </.link>.
-        </p>
-
-        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div>
-            <div class="mb-2 flex items-center gap-2">
-              <h3 class="font-medium">{dgettext("admin", "xAI Credential")}</h3>
-              <.dm_badge variant={if @x_search_configured?, do: "success", else: "ghost"}>
-                {if @x_search_configured?,
-                  do: dgettext("admin", "Configured"),
-                  else: dgettext("admin", "No credential")}
-              </.dm_badge>
+        <.dm_settings_section :for={backend <- @backends} id={"web-search-settings-#{backend.id}"} title={backend.label} heading_level={3}>
+          <.dm_settings_switch_tile id={"web-search-enabled-#{backend.id}"}
+            title={dgettext("admin", "Enable %{backend}", backend: backend.label)}
+            description={dgettext("admin", "Changes apply when you save settings.")}
+            name={"settings[backends][#{backend.id}][enabled]"} checked={backend.enabled} />
+          <.dm_settings_tile title={dgettext("admin", "Credential status")}>
+            <.dm_badge variant={if backend.configured?, do: "success", else: "ghost"}>
+              {if backend.configured?, do: dgettext("admin", "Configured"), else: dgettext("admin", "No credential")}
+            </.dm_badge>
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Base URL")} stacked>
+            <div class="w-full min-w-0">
+              <.dm_input id={"web-search-base-url-#{backend.id}"} name={"settings[backends][#{backend.id}][base_url]"}
+                label={dgettext("admin", "Base URL")} label_class="sr-only" value={backend.configured_base_url} />
             </div>
-            <.dm_select
-              id="web-x-search-credential"
-              name="settings[x_search][credential]"
-              label={dgettext("admin", "xAI Credential")}
-              options={@x_search_credential_options}
-              value={@x_search_credential}
-            />
-          </div>
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Credential")}>
+            <.dm_select id={"web-search-credential-#{backend.id}"} name={"settings[backends][#{backend.id}][credential]"}
+              label={dgettext("admin", "Credential")} label_class="sr-only"
+              options={backend.credential_options} value={backend.configured_credential} />
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Outbound proxy")}>
+            <.outbound_proxy_select id={"web-search-proxy-#{backend.id}"} name={"settings[proxies][web_search.#{backend.id}]"}
+              label={dgettext("admin", "%{backend} outbound proxy", backend: backend.label)} label_class="sr-only"
+              value={@proxy_ids["web_search.#{backend.id}"]} options={@proxy_options} />
+          </.dm_settings_tile>
+        </.dm_settings_section>
 
-          <.dm_input
-            id="web-x-search-model"
-            name="settings[x_search][model]"
-            label={dgettext("admin", "Model")}
-            value={@x_search_model}
-            placeholder="grok-4.3"
-          />
-          <.outbound_proxy_select
-            id="web-x-search-proxy"
-            name="settings[proxies][web_x_search]"
-            label={dgettext("admin", "xAI outbound proxy")}
-            value={@proxy_ids["web_x_search"]}
-            options={@proxy_options}
-          />
-        </div>
-      </.dm_card>
+        <.dm_settings_section id="web-x-search-settings" title={dgettext("admin", "X Search")}>
+          <:description_content>
+            {dgettext("admin", "Uses xAI Grok's built-in X Search tool. Select a plain xAI API key credential or a Grok OAuth credential from")}
+            <.link navigate={~p"/system/credentials"} class="link">{dgettext("navigation", "System > Credentials")}</.link>.
+          </:description_content>
+          <.dm_settings_tile title={dgettext("admin", "Credential status")}>
+            <.dm_badge variant={if @x_search_configured?, do: "success", else: "ghost"}>
+              {if @x_search_configured?, do: dgettext("admin", "Configured"), else: dgettext("admin", "No credential")}
+            </.dm_badge>
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "xAI Credential")}>
+            <.dm_select id="web-x-search-credential" name="settings[x_search][credential]"
+              label={dgettext("admin", "xAI Credential")} label_class="sr-only"
+              options={@x_search_credential_options} value={@x_search_credential} />
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "Model")}>
+            <.dm_input id="web-x-search-model" name="settings[x_search][model]"
+              label={dgettext("admin", "Model")} label_class="sr-only" value={@x_search_model} placeholder="grok-4.3" />
+          </.dm_settings_tile>
+          <.dm_settings_tile title={dgettext("admin", "xAI outbound proxy")}>
+            <.outbound_proxy_select id="web-x-search-proxy" name="settings[proxies][web_x_search]"
+              label={dgettext("admin", "xAI outbound proxy")} label_class="sr-only"
+              value={@proxy_ids["web_x_search"]} options={@proxy_options} />
+          </.dm_settings_tile>
+        </.dm_settings_section>
+      </.dm_settings_list>
 
       <div class="flex gap-2 pt-2">
-        <.dm_btn type="submit" variant="primary">{dgettext("admin", "Save Settings")}</.dm_btn>
+        <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>{dgettext("admin", "Save Settings")}</.dm_btn>
         <.dm_btn navigate={~p"/mcp/managed"}>{dgettext("common", "Cancel")}</.dm_btn>
       </div>
     </form>
