@@ -66,7 +66,7 @@ defmodule Backplane.Proxy.ProtocolClient do
   defp timeout(%{timeout: timeout}) when is_integer(timeout) and timeout > 0, do: timeout
   defp timeout(_config), do: @default_timeout
 
-  defp transport_options(%{transport: "http", url: url} = config) do
+  defp transport_options(%{transport: "http"} = config) do
     static_headers =
       case config do
         %{headers: nil} -> %{}
@@ -76,7 +76,7 @@ defmodule Backplane.Proxy.ProtocolClient do
 
     {:streamable_http,
      [
-       url: url,
+       url: http_url(config),
        headers: static_headers,
        headers_provider: headers_provider(config),
        http_options: proxy_options(config)
@@ -99,6 +99,19 @@ defmodule Backplane.Proxy.ProtocolClient do
       end
 
     {:stdio, [command: command, args: args, env: env]}
+  end
+
+  # This URL supplies protocol framing only. Every HTTP operation is dispatched
+  # through the host adapter, which resolves the current service endpoint.
+  defp http_url(%{host_service_id: id}) when is_binary(id),
+    do: "http://host-agent.invalid/mcp"
+
+  defp http_url(%{url: url}), do: url
+
+  defp proxy_options(%{host_service_id: id}) when is_binary(id) do
+    service = Backplane.LLM.HostServices.get(id)
+    context = %{service_id: id, revision: service && service.revision}
+    [request_adapter: {Backplane.HostApi.McpClient, context}]
   end
 
   defp proxy_options(%{upstream_id: id}) when is_binary(id),

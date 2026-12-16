@@ -129,6 +129,12 @@ defmodule Backplane.LLM.Provider do
               end
 
             cond do
+              not Enum.any?(
+                ~w(openai_chat_completions openai_responses anthropic_messages),
+                &Map.has_key?(service.endpoints, &1)
+              ) ->
+                add_error(changeset, :host_service_id, "must provide a conversation API")
+
               Enum.any?(apis, &(&1.responses_websocket or &1.responses_lifecycle)) ->
                 add_error(
                   changeset,

@@ -151,7 +151,7 @@ defmodule Backplane.HostAgent.ApiForwarder do
   defp normalize_service(%{"id" => id, "revision" => revision, "endpoints" => endpoints})
        when is_map(endpoints) and is_integer(revision) and revision > 0 do
     valid? =
-      ApiRequest.valid_id?(id) and map_size(endpoints) in 1..4 and
+      ApiRequest.valid_id?(id) and map_size(endpoints) in 1..length(ApiRequest.apis()) and
         Enum.all?(endpoints, fn {api, url} ->
           api in ApiRequest.apis() and ApiRequest.valid_url?(url)
         end)

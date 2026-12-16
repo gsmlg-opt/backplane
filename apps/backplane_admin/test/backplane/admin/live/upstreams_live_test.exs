@@ -15,6 +15,74 @@ defmodule Backplane.Admin.UpstreamsLiveTest do
     assert html =~ "Upstream MCP Servers"
   end
 
+  test "shows upstream identity, enablement and connection fields in separate columns", %{
+    conn: conn
+  } do
+    {:ok, _upstream} = create_upstream(%{name: "paused-upstream", enabled: false})
+    {:ok, _view, html} = live(conn, "/mcp/upstreams")
+    tree = Floki.parse_fragment!(html)
+
+    row =
+      tree
+      |> Floki.find("#upstream-mcp-grid tbody tr")
+      |> Enum.find(
+        &(Floki.find(&1, "td:first-child") |> Floki.text() |> String.trim() == "paused-upstream")
+      )
+
+    cells = Floki.find(row, "td")
+
+    assert cells |> Enum.at(0) |> Floki.text() |> String.trim() == "paused-upstream"
+    assert cells |> Enum.at(1) |> Floki.text() |> String.trim() == "Disabled"
+    assert cells |> Enum.at(4) |> Floki.text() |> String.trim() == "http://127.0.0.1:4200/mcp"
+    assert cells |> Enum.at(5) |> Floki.text() |> String.trim() == "—"
+    assert Floki.attribute(Enum.at(cells, 1), "data-grid-value") == ["false"]
+  end
+
+  test "binds an upstream to a host MCP service without a gateway URL", %{conn: conn} do
+    {:ok, host} = Backplane.Skills.Hosts.create_agent(%{name: "mcp-test-host"})
+
+    {:ok, service} =
+      Backplane.LLM.HostServices.create(%{
+        host_id: host.id,
+        name: "Local tools",
+        endpoints: %{"mcp" => "http://localhost:8080/tools"}
+      })
+
+    {:ok, other} =
+      Backplane.LLM.HostServices.create(%{
+        host_id: host.id,
+        name: "LLM only",
+        endpoints: %{"openai_responses" => "http://localhost:8080/responses"}
+      })
+
+    {:ok, view, _} = live(conn, "/mcp/upstreams/new")
+
+    assert has_element?(
+             view,
+             "#upstream-host-service option[value='#{service.id}']",
+             "Local tools (mcp-test-host)"
+           )
+
+    refute has_element?(view, "#upstream-host-service option[value='#{other.id}']")
+    params = valid_form_params(%{"host_service_id" => service.id}) |> Map.delete("url")
+    render_change(view, "validate", %{"mcp_upstream" => params})
+    refute has_element?(view, "#upstream-url")
+    render_submit(view, "save", %{"mcp_upstream" => params})
+    assert_patch(view, "/mcp/upstreams")
+    upstream = Upstreams.get_by_name("form-upstream")
+    assert upstream.host_service_id == service.id
+    assert is_nil(upstream.url)
+    assert {:error, changeset} = Backplane.LLM.HostServices.delete(service)
+    assert changeset.errors[:id]
+    assert {:error, host_error} = Backplane.Skills.Hosts.delete_agent(host)
+    assert host_error.errors[:id]
+    assert Backplane.Skills.Hosts.get_host(host.id)
+    {:ok, view, _} = live(conn, "/mcp/upstreams/#{upstream.id}/edit")
+    assert has_element?(view, "#upstream-host-service option[value='#{service.id}'][selected]")
+    render_change(view, "validate", %{"mcp_upstream" => Map.put(params, "host_service_id", "")})
+    assert has_element?(view, "#upstream-url")
+  end
+
   test "renders new upstream form", %{conn: conn} do
     {:ok, view, html} = live(conn, "/mcp/upstreams/new")
 
@@ -116,7 +184,10 @@ defmodule Backplane.Admin.UpstreamsLiveTest do
 
     {:ok, view, _html} = live(conn, "/mcp/upstreams")
 
-    assert has_element?(view, ~s(#upstream-mcp-grid [data-grid-toolbar] a[href="/mcp/upstreams/new"]))
+    assert has_element?(
+             view,
+             ~s(#upstream-mcp-grid [data-grid-toolbar] a[href="/mcp/upstreams/new"])
+           )
 
     view
     |> element("[phx-click='toggle'][phx-value-id='#{upstream.id}']")
@@ -194,9 +265,10 @@ defmodule Backplane.Admin.UpstreamsLiveTest do
 
     tree = Floki.parse_fragment!(html)
 
-    [transport_options, status_options] =
+    [enabled_options, transport_options, status_options] =
       Floki.attribute(tree, "#upstream-mcp-grid th[data-filter-options]", "data-filter-options")
 
+    assert Enum.map(JSON.decode!(enabled_options), & &1["value"]) == ["true", "false"]
     assert Enum.map(JSON.decode!(transport_options), & &1["value"]) == ["http", "stdio"]
     assert %{"label" => "Disconnected", "value" => "disconnected"} in JSON.decode!(status_options)
 

@@ -4,11 +4,11 @@ defmodule Backplane.HostProtocol.Capabilities do
   @api ~w(host_api.v2 host_api.v1)
   @bundle ~w(skill_bundle.v2 skill_bundle.v1)
 
-  def offer("json_v2"), do: %{"host_api" => %{"protocol" => "host_api.v1"}}
+  def offer("json_v2"), do: %{"host_api" => %{"mcp" => true, "protocol" => "host_api.v1"}}
 
   def offer("etf_v1") do
     %{
-      "host_api" => %{"protocol" => "host_api.v1", "versions" => @api},
+      "host_api" => %{"mcp" => true, "protocol" => "host_api.v1", "versions" => @api},
       "skill_bundle" => %{"versions" => @bundle}
     }
   end

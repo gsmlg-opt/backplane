@@ -3,6 +3,7 @@ defmodule Backplane.Admin.UpstreamsLive do
 
   import Backplane.Admin.Components.OutboundProxySelect
 
+  alias Backplane.LLM.HostServices
   alias Backplane.McpProtocol.Protocol.Registry, as: ProtocolRegistry
   alias Backplane.Proxy.{McpUpstream, Pool, Upstreams}
   alias Backplane.PubSubBroadcaster
@@ -113,7 +114,8 @@ defmodule Backplane.Admin.UpstreamsLive do
 
       %McpUpstream{} = upstream ->
         case Upstreams.update(upstream, params) do
-          {:ok, _} ->
+          {:ok, updated} ->
+            if upstream.host_service_id != updated.host_service_id, do: stop_runtime(upstream)
             Backplane.Admin.Audit.record("upstream.update", "upstream", upstream.id)
 
             {:noreply,
@@ -209,6 +211,7 @@ defmodule Backplane.Admin.UpstreamsLive do
     assign(socket,
       loading: false,
       upstreams: upstreams,
+      host_services: HostServices.options(:mcp),
       runtime_status: runtime_map
     )
   end
@@ -348,6 +351,22 @@ defmodule Backplane.Admin.UpstreamsLive do
 
   defp parse_headers(val) when is_map(val), do: val
 
+  defp service_label(options, id) do
+    case List.keyfind(options, id, 0) do
+      {_, name} -> name
+      nil -> dgettext("admin", "Unavailable Host Agent service")
+    end
+  end
+
+  defp host_options(options, current) do
+    options =
+      if current in [nil, ""] or List.keymember?(options, current, 0),
+        do: options,
+        else: [{current, service_label(options, current)} | options]
+
+    [{"", dgettext("admin", "Direct HTTP")} | options]
+  end
+
   defp transport_value(form) do
     Phoenix.HTML.Form.input_value(form, :transport) || "http"
   end
@@ -451,9 +470,11 @@ defmodule Backplane.Admin.UpstreamsLive do
           <thead class="bg-surface-container-high text-on-surface">
             <tr>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Name")}</th>
+              <th data-filter-options={JSON.encode!(enum_options(:enabled))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Enabled")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Prefix")}</th>
               <th data-filter-options={JSON.encode!(enum_options(~w(http stdio)))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Transport")}</th>
-              <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Connection")}</th>
+              <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "URL or Host Agent service")}</th>
+              <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Command")}</th>
               <th data-filter-options={JSON.encode!(enum_options([{"none", "—"} | Enum.map(~w(connected connecting degraded disconnected)a, &{&1, status_label(&1)})]))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Tools")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Actions")}</th>
@@ -463,7 +484,11 @@ defmodule Backplane.Admin.UpstreamsLive do
             <tr :for={upstream <- @upstreams} class="hover:bg-surface-container-high">
               <td class="px-3 py-1.5 align-middle">
                 <span class="font-medium">{upstream.name}</span>
-                <.dm_badge :if={!upstream.enabled} variant="ghost" class="ml-1">{dgettext("common", "disabled")}</.dm_badge>
+              </td>
+              <td class="px-3 py-1.5 align-middle" data-grid-value={to_string(upstream.enabled)}>
+                <.dm_badge variant={if upstream.enabled, do: "success", else: "ghost"} size="sm">
+                  {if upstream.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
+                </.dm_badge>
               </td>
               <td class="px-3 py-1.5 align-middle">
                 <span class="text-xs text-on-surface-variant font-mono">{upstream.prefix}::</span>
@@ -471,9 +496,11 @@ defmodule Backplane.Admin.UpstreamsLive do
               <td class="px-3 py-1.5 align-middle">
                 <.dm_badge variant="info" soft size="sm">{upstream.transport}</.dm_badge>
               </td>
-              <td class="px-3 py-1.5 align-middle max-w-xs truncate">
-                <span :if={upstream.url} class="text-on-surface">{upstream.url}</span>
-                <span :if={upstream.command} class="text-on-surface">{upstream.command}</span>
+              <td class="px-3 py-1.5 align-middle">
+                <code class="break-all">{if upstream.host_service_id, do: service_label(@host_services, upstream.host_service_id), else: upstream.url || "—"}</code>
+              </td>
+              <td class="px-3 py-1.5 align-middle">
+                <code class="break-all">{upstream.command || "—"}</code>
               </td>
               <td class="px-3 py-1.5 align-middle">
                 <.dm_popover
@@ -692,15 +719,28 @@ defmodule Backplane.Admin.UpstreamsLive do
           </div>
 
           <div :if={transport_value(@form) == "http"} class="space-y-4">
-            <.dm_input
-              id="upstream-url"
-              name="mcp_upstream[url]"
-              label={dgettext("admin", "URL")}
-              value={@form[:url].value || ""}
-              placeholder="https://example.com/mcp"
+            <.dm_select
+              id="upstream-host-service"
+              name="mcp_upstream[host_service_id]"
+              label={dgettext("admin", "Host Agent MCP service")}
+              options={host_options(@host_services, @form[:host_service_id].value)}
+              value={@form[:host_service_id].value || ""}
             />
-            <.form_error field={@form[:url]} />
-            <.outbound_proxy_select field={@form[:outbound_proxy_id]} />
+            <.form_error field={@form[:host_service_id]} />
+            <p :if={@form[:host_service_id].value not in [nil, ""]} class="text-sm text-on-surface-variant">
+              {dgettext("admin", "After saving, select Connect to discover tools through the Host Agent.")}
+            </p>
+            <div :if={@form[:host_service_id].value in [nil, ""]} class="space-y-4">
+              <.dm_input
+                id="upstream-url"
+                name="mcp_upstream[url]"
+                label={dgettext("admin", "URL")}
+                value={@form[:url].value || ""}
+                placeholder="https://example.com/mcp"
+              />
+              <.form_error field={@form[:url]} />
+              <.outbound_proxy_select field={@form[:outbound_proxy_id]} />
+            </div>
           </div>
 
           <div>

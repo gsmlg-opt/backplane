@@ -237,7 +237,7 @@ defmodule Backplane.HostApi.Transport do
 
   defp wire_request(%{"headers" => headers, "api" => api} = payload, timeout, protocol)
        when is_integer(timeout) and timeout in 1..300_000 and
-              api in ~w(openai_embeddings openai_chat_completions openai_responses anthropic_messages) do
+              api in ~w(openai_embeddings openai_chat_completions openai_responses anthropic_messages mcp) do
     with true <- valid_headers?(headers),
          {:ok, body} <- request_body(payload) do
       payload = Map.drop(payload, ["body", "body_base64"])

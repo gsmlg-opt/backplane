@@ -123,7 +123,7 @@ defmodule Backplane.HostAgent.MemoryDisabledConnectionTest do
     assert_receive {:hub_event, peer, "phx_join", offer}, 2_000
 
     assert offer == %{
-             "host_api" => %{"protocol" => "host_api.v1"},
+             "host_api" => %{"mcp" => true, "protocol" => "host_api.v1"},
              "skill_actions" => true,
              "skill_controls" => true
            }

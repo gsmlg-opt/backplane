@@ -84,6 +84,7 @@ defmodule Backplane.Proxy.Upstreams do
       transport: upstream.transport,
       protocol_version: upstream.protocol_version || "2025-11-25",
       url: upstream.url,
+      host_service_id: upstream.host_service_id,
       upstream_id: upstream.id,
       command: upstream.command,
       args: upstream.args || [],

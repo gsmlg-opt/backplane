@@ -103,6 +103,32 @@ defmodule Backplane.Admin.ProviderNewLive do
   end
 
   defp create_apis(provider_id, preset, params) do
+    case HostServices.get(params["host_service_id"]) do
+      nil -> create_preset_apis(provider_id, preset, params)
+      service -> create_host_apis(provider_id, service)
+    end
+  end
+
+  defp create_host_apis(provider_id, service) do
+    [
+      {:openai, ~w(openai_chat_completions openai_responses)},
+      {:anthropic, ~w(anthropic_messages)}
+    ]
+    |> Enum.reduce_while(:ok, fn {surface, protocols}, :ok ->
+      case Enum.find_value(protocols, &service.endpoints[&1]) do
+        nil ->
+          {:cont, :ok}
+
+        url ->
+          case create_empty_api(provider_id, surface, url) do
+            :ok -> {:cont, :ok}
+            error -> {:halt, error}
+          end
+      end
+    end)
+  end
+
+  defp create_preset_apis(provider_id, preset, params) do
     preset
     |> ProviderPreset.surfaces()
     |> Enum.reduce_while(:ok, fn {surface, _defaults}, :ok ->
@@ -117,27 +143,30 @@ defmodule Backplane.Admin.ProviderNewLive do
     defaults = ProviderPreset.surfaces(preset)[surface]
     base_url = api_base_url(preset, defaults, params["base_url"])
 
-    if not blank?(defaults.base_url) or defaults.enabled or
-         (surface == :openai and not blank?(params["host_service_id"])) do
-      attrs = %{
-        provider_id: provider_id,
-        api_surface: surface,
-        native_protocols: [],
-        base_url: base_url,
-        enabled: true,
-        default_headers: %{},
-        model_discovery_enabled: false,
-        model_discovery_path: nil,
-        responses_websocket: false,
-        backend_config: %{}
-      }
-
-      case ProviderApi.create(attrs) do
-        {:ok, _api} -> :ok
-        {:error, changeset} -> {:error, changeset_errors(changeset)}
-      end
+    if not blank?(defaults.base_url) or defaults.enabled do
+      create_empty_api(provider_id, surface, base_url)
     else
       :ok
+    end
+  end
+
+  defp create_empty_api(provider_id, surface, base_url) do
+    attrs = %{
+      provider_id: provider_id,
+      api_surface: surface,
+      native_protocols: [],
+      base_url: base_url,
+      enabled: true,
+      default_headers: %{},
+      model_discovery_enabled: false,
+      model_discovery_path: nil,
+      responses_websocket: false,
+      backend_config: %{}
+    }
+
+    case ProviderApi.create(attrs) do
+      {:ok, _api} -> :ok
+      {:error, changeset} -> {:error, changeset_errors(changeset)}
     end
   end
 
@@ -395,7 +424,7 @@ defmodule Backplane.Admin.ProviderNewLive do
             <div>
               <.dm_select id="provider-host-service" name="provider[host_service_id]" label={dgettext("admin", "Host API Service")}
                 options={@host_service_options} value={@form[:host_service_id].value || ""} />
-              <p class="mt-1 text-xs text-on-surface-variant">{dgettext("admin", "Select Custom for host APIs. Endpoint URLs come from the service; credentials are optional for unauthenticated local services.")}</p>
+              <p class="mt-1 text-xs text-on-surface-variant">{dgettext("admin", "The service supplies its API types and endpoint URLs. Credentials are optional for unauthenticated local services.")}</p>
               <.error errors={@errors} field="host_service_id" />
             </div>
 
@@ -411,10 +440,12 @@ defmodule Backplane.Admin.ProviderNewLive do
           </div>
         </.dm_card>
 
-        <.outbound_proxy_select :if={@form[:host_service_id].value in [nil, ""]} field={@form[:outbound_proxy_id]} error={@errors["outbound_proxy_id"]} />
-        <.dm_input id="provider-base-url" field={@form[:base_url]} label={dgettext("admin", "Base URL")} />
-        <.error errors={@errors} field="base_url" />
-        <p class="text-sm text-on-surface-variant">{dgettext("admin", "Default address for new API configurations. Configure protocol URLs and headers in LLM.")}</p>
+        <div :if={@form[:host_service_id].value in [nil, ""]} class="space-y-2">
+          <.outbound_proxy_select field={@form[:outbound_proxy_id]} error={@errors["outbound_proxy_id"]} />
+          <.dm_input id="provider-base-url" field={@form[:base_url]} label={dgettext("admin", "Base URL")} />
+          <.error errors={@errors} field="base_url" />
+          <p class="text-sm text-on-surface-variant">{dgettext("admin", "Default address for new API configurations. Configure protocol URLs and headers in LLM.")}</p>
+        </div>
 
         <div class="flex gap-2">
           <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("admin", "Creating…")}>{dgettext("admin", "Create Provider")}</.dm_btn>

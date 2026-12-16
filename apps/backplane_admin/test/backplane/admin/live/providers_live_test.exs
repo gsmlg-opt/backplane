@@ -3,7 +3,7 @@ defmodule Backplane.Admin.ProvidersLiveTest do
 
   import Phoenix.LiveViewTest
 
-  alias Backplane.LLM.{Provider, ProviderApi, ProviderModel, ProviderModelSurface}
+  alias Backplane.LLM.{HostServices, Provider, ProviderApi, ProviderModel, ProviderModelSurface}
   alias Backplane.LLM.OpenAICodex
   alias Backplane.LLM.OpenAI.Service
   alias Backplane.Repo
@@ -45,6 +45,60 @@ defmodule Backplane.Admin.ProvidersLiveTest do
   end
 
   describe "provider connections" do
+    test "a host service creates its declared API families independently of the preset", %{
+      conn: conn
+    } do
+      {:ok, host, _, _} =
+        Backplane.Skills.Hosts.create_agent_with_token(%{"name" => "provider-host"})
+
+      {:ok, service} =
+        HostServices.create(%{
+          host_id: host.id,
+          name: "local-inference",
+          endpoints: %{
+            "openai_responses" => "http://localhost:8000/custom/responses",
+            "anthropic_messages" => "http://localhost:8000/custom/messages",
+            "mcp" => "http://localhost:8000/mcp"
+          }
+        })
+
+      {:ok, mcp_service} =
+        HostServices.create(%{
+          host_id: host.id,
+          name: "local-mcp",
+          endpoints: %{"mcp" => "http://localhost:8001/mcp"}
+        })
+
+      {:ok, view, _} = live(conn, "/llama/providers/new?preset=openai")
+      assert has_element?(view, "#provider-host-service option[value='#{service.id}']")
+      refute has_element?(view, "#provider-host-service option[value='#{mcp_service.id}']")
+
+      view
+      |> form("#provider-form", %{
+        "provider" => %{
+          "name" => "host-connection",
+          "credential" => "",
+          "base_url" => "",
+          "host_service_id" => service.id
+        }
+      })
+      |> render_submit()
+
+      assert_redirect(view, "/llama/providers")
+      provider = Repo.get_by!(Provider, name: "host-connection")
+      assert provider.host_service_id == service.id
+      assert is_nil(provider.credential)
+      apis = ProviderApi.list_for_provider(provider.id)
+      assert Enum.map(apis, & &1.api_surface) == [:anthropic, :openai]
+
+      assert Enum.map(apis, & &1.base_url) == [
+               service.endpoints["anthropic_messages"],
+               service.endpoints["openai_responses"]
+             ]
+
+      assert Enum.all?(apis, &(&1.native_protocols == [] and not &1.model_discovery_enabled))
+    end
+
     test "grid refresh reads changes made since the list opened", %{conn: conn} do
       {provider, _, _} = create_provider_with_apis("existing-connection")
       {:ok, view, _html} = live(conn, "/llama/providers")

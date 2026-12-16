@@ -7,11 +7,12 @@ defmodule Backplane.LLM.HostService do
   @type t :: %__MODULE__{}
   @primary_key {:id, :binary_id, autogenerate: true}
   @timestamps_opts [type: :utc_datetime_usec]
-  @protocols ~w(openai_embeddings openai_chat_completions openai_responses anthropic_messages)
+  @protocols ~w(openai_embeddings openai_chat_completions openai_responses anthropic_messages mcp)
 
   schema "host_api_services" do
     field(:host_id, :binary_id)
     field(:name, :string)
+    field(:base_url, :string)
     field(:enabled, :boolean, default: true)
     field(:endpoints, :map, default: %{})
     field(:revision, :integer, default: 1)
@@ -22,10 +23,15 @@ defmodule Backplane.LLM.HostService do
 
   def changeset(service, attrs) do
     service
-    |> cast(attrs, [:host_id, :name, :enabled, :endpoints])
+    |> cast(attrs, [:host_id, :name, :base_url, :enabled, :endpoints])
     |> update_change(:name, &String.trim/1)
     |> validate_required([:host_id, :name, :enabled])
     |> validate_length(:name, max: 128)
+    |> validate_change(:base_url, fn field, url ->
+      if valid_url?(url) and is_nil(URI.parse(url).query),
+        do: [],
+        else: [{field, "Enter an HTTP(S) address without credentials, query or fragment"}]
+    end)
     |> validate_endpoint_configuration()
     |> foreign_key_constraint(:host_id)
     |> unique_constraint([:host_id, :name])
@@ -39,7 +45,8 @@ defmodule Backplane.LLM.HostService do
     )
   end
 
-  defp validate_endpoints(:endpoints, endpoints) when map_size(endpoints) in 1..4 do
+  defp validate_endpoints(:endpoints, endpoints)
+       when map_size(endpoints) in 1..length(@protocols)//1 do
     if Enum.all?(endpoints, fn {api, url} -> api in @protocols and valid_url?(url) end),
       do: [],
       else: [

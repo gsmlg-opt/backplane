@@ -79,6 +79,10 @@ defmodule Backplane.LLM.HostServices do
       name: :embedding_providers_host_service_id_fkey,
       message: "is used by an embedding provider; detach the provider first"
     )
+    |> Ecto.Changeset.foreign_key_constraint(:id,
+      name: :mcp_upstreams_host_service_id_fkey,
+      message: "is used by an MCP upstream; detach the upstream first"
+    )
     |> Repo.delete()
     |> broadcast()
   end
@@ -114,11 +118,24 @@ defmodule Backplane.LLM.HostServices do
   end
 
   def options(api \\ nil) do
-    list()
-    |> Enum.filter(&(is_nil(api) or Map.has_key?(&1.endpoints, to_string(api))))
-    |> Enum.map(
-      &{&1.id, "#{&1.name} (#{&1.host_id})#{if &1.enabled, do: "", else: " [disabled]"}"}
+    protocols =
+      if api,
+        do: [to_string(api)],
+        else: ~w(openai_chat_completions openai_responses anthropic_messages)
+
+    Repo.all(
+      from s in HostService,
+        join: h in "skill_hosts",
+        on: h.id == s.host_id,
+        order_by: [h.name, s.name],
+        select: {s, h.name}
     )
+    |> Enum.filter(fn {service, _} ->
+      Enum.any?(protocols, &Map.has_key?(service.endpoints, &1))
+    end)
+    |> Enum.map(fn {service, host} ->
+      {service.id, "#{service.name} (#{host})#{if service.enabled, do: "", else: " [disabled]"}"}
+    end)
   end
 
   defp broadcast({:ok, service} = result) do

@@ -10,12 +10,13 @@ defmodule Backplane.HostAgent.ApiRequest do
     :service_id,
     :api,
     :endpoint_url,
+    :method,
     :headers,
     :body,
     :timeout_ms
   ]
 
-  @apis ~w(openai_embeddings openai_chat_completions openai_responses anthropic_messages)
+  @apis ~w(openai_embeddings openai_chat_completions openai_responses anthropic_messages mcp)
   @max_request_bytes 384 * 1024
   @max_response_bytes 50_000_000
   @chunk_bytes 48 * 1024
@@ -55,6 +56,7 @@ defmodule Backplane.HostAgent.ApiRequest do
          true <- valid_id?(id) and valid_id?(service_id) and api in @apis,
          %{endpoints: endpoints, revision: ^revision} <- Map.get(services, service_id),
          {:ok, endpoint} <- endpoint(endpoints, api),
+         {:ok, method} <- request_method(api, Map.get(payload, "method", "POST")),
          {:ok, body} <- decode_body(protocol, payload),
          {:ok, headers} <- request_headers(Map.get(payload, "headers", [])),
          timeout when is_integer(timeout) and timeout in 1..300_000 <-
@@ -65,6 +67,7 @@ defmodule Backplane.HostAgent.ApiRequest do
          request_id: id,
          service_id: service_id,
          api: api,
+         method: method,
          endpoint_url: endpoint,
          headers: headers,
          body: body,
@@ -108,9 +111,9 @@ defmodule Backplane.HostAgent.ApiRequest do
     idle_timeout = min(request.timeout_ms, 120_000)
 
     fetch_options = [
-      method: "POST",
+      method: request.method,
       headers: request.headers,
-      body: request.body,
+      body: if(request.method == "POST", do: request.body),
       redirect: :manual,
       decode_body: false,
       stream_response: true,
@@ -218,6 +221,10 @@ defmodule Backplane.HostAgent.ApiRequest do
         {:error, :cancelled, transfer}
     end
   end
+
+  defp request_method(_, "POST"), do: {:ok, "POST"}
+  defp request_method("mcp", method) when method in ["GET", "DELETE"], do: {:ok, method}
+  defp request_method(_, _), do: {:error, :invalid_request}
 
   defp decode_body("host_api.v2", %{"body" => body} = payload)
        when not is_map_key(payload, "body_base64") and is_binary(body) and

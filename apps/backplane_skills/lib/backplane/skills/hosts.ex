@@ -296,6 +296,10 @@ defmodule Backplane.Skills.Hosts do
               name: :embedding_providers_host_service_id_fkey,
               message: "has API services used by embedding providers; detach the providers first"
             )
+            |> Ecto.Changeset.foreign_key_constraint(:id,
+              name: :mcp_upstreams_host_service_id_fkey,
+              message: "has API services used by MCP upstreams; detach the upstreams first"
+            )
 
           case Repo.delete(deletion) do
             {:ok, deleted} -> deleted

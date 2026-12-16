@@ -7,13 +7,16 @@ defmodule Backplane.Api.HostApiChannel do
   alias Backplane.HostApi.Transport
   alias Backplane.LLM.HostServices
 
-  def join(%{assigns: %{host_api_protocol: protocol}} = socket, _payload)
+  def join(%{assigns: %{host_api_protocol: protocol}} = socket, payload)
       when protocol in ["host_api.v1", "host_api.v2"] do
     host = socket.assigns.host.id
     :ok = Transport.connect(host, self(), protocol, Transport)
     Phoenix.PubSub.subscribe(Backplane.PubSub, "host_api_services:#{host}")
     send(self(), :host_api_services)
-    assign(socket, :host_api, true)
+
+    socket
+    |> assign(:host_api, true)
+    |> assign(:host_mcp, match?(%{"host_api" => %{"mcp" => true}}, payload))
   end
 
   def join(socket, _payload) do
@@ -30,7 +33,7 @@ defmodule Backplane.Api.HostApiChannel do
     with true <- socket.assigns.host_api,
          {:ok, ready} <- registration(services),
          expected =
-           Map.new(HostServices.snapshot(socket.assigns.host.id), &{&1["id"], &1["revision"]}),
+           Map.new(snapshot(socket), &{&1["id"], &1["revision"]}),
          true <- ready == expected,
          :ok <- Transport.ready(socket.assigns.host.id, self(), ready) do
       {:reply, {:ok, %{"ok" => true}}, socket}
@@ -65,7 +68,7 @@ defmodule Backplane.Api.HostApiChannel do
 
       push(socket, "api_services", %{
         "protocol" => socket.assigns.host_api_protocol,
-        "services" => HostServices.snapshot(host)
+        "services" => snapshot(socket)
       })
     end
 
@@ -79,6 +82,7 @@ defmodule Backplane.Api.HostApiChannel do
 
     with true <-
            socket.assigns.host_api and socket.assigns.host_api_protocol == payload["protocol"],
+         true <- payload["api"] != "mcp" or socket.assigns.host_mcp,
          {:ok, service, _url} <- HostServices.endpoint(payload["service_id"], payload["api"]),
          true <- service.host_id == host and service.revision == payload["service_revision"] do
       push(socket, "api_request", payload)
@@ -105,6 +109,18 @@ defmodule Backplane.Api.HostApiChannel do
   def cancel(socket, id) do
     if socket.assigns.host_api, do: push(socket, "api_cancel", %{"request_id" => id})
     {:noreply, socket}
+  end
+
+  defp snapshot(socket) do
+    services = HostServices.snapshot(socket.assigns.host.id)
+
+    if socket.assigns.host_mcp do
+      services
+    else
+      services
+      |> Enum.map(&update_in(&1["endpoints"], fn endpoints -> Map.delete(endpoints, "mcp") end))
+      |> Enum.reject(&(&1["endpoints"] == %{}))
+    end
   end
 
   defp registration(services) do

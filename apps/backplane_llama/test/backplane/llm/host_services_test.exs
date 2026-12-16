@@ -191,6 +191,22 @@ defmodule Backplane.LLM.HostServicesTest do
     assert resolved.host_service_id == service.id
   end
 
+  test "conversation providers reject MCP-only and embedding-only services", c do
+    for protocol <- ["mcp", "openai_embeddings"] do
+      assert {:ok, service} =
+               HostServices.create(%{
+                 host_id: c.host_id,
+                 name: protocol,
+                 endpoints: %{protocol => "http://localhost:9000/service"}
+               })
+
+      assert {:error, changeset} =
+               Provider.create(%{name: "non-conversation", host_service_id: service.id})
+
+      assert ["must provide a conversation API"] = errors_on(changeset).host_service_id
+    end
+  end
+
   test "moving an existing provider to a host requires disabling unsupported transports", c do
     credential = "host-lifecycle-#{System.unique_integer([:positive])}"
     {:ok, _} = Credentials.store(credential, "test-host-lifecycle-key", "llm")

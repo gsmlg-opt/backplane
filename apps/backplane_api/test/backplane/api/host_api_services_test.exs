@@ -19,12 +19,77 @@ defmodule Backplane.Api.HostApiServicesTest do
     RateLimiter
   }
 
+  alias Backplane.Proxy.{Pool, Upstreams}
+  alias Backplane.Registry.ToolRegistry
   alias Backplane.Settings.Credentials
   alias Backplane.Skills.Hosts
 
   defmodule Upstream do
     import Plug.Conn
     def init(opts), do: opts
+
+    def call(%{method: "POST"} = conn, {owner, :mcp}) do
+      {:ok, body, conn} = read_body(conn)
+      rpc = Formata.JSON.decode!(body)
+
+      send(
+        owner,
+        {:local_rpc, conn.request_path, rpc["method"], get_req_header(conn, "mcp-session-id")}
+      )
+
+      conn = put_resp_content_type(conn, "application/json")
+
+      respond = fn conn, result ->
+        result =
+          if get_req_header(conn, "mcp-protocol-version") == ["2026-07-28"],
+            do: Map.put(result, :resultType, "complete"),
+            else: result
+
+        send_resp(
+          conn,
+          200,
+          Formata.JSON.encode!(%{jsonrpc: "2.0", id: rpc["id"], result: result})
+        )
+      end
+
+      case rpc["method"] do
+        "server/discover" ->
+          respond.(conn, %{
+            resultType: "complete",
+            supportedVersions: ["2026-07-28"],
+            capabilities: %{tools: %{}},
+            ttlMs: 0,
+            cacheScope: "private",
+            _meta: %{"io.modelcontextprotocol/serverInfo" => %{name: "local", version: "1"}}
+          })
+
+        "initialize" ->
+          respond.(put_resp_header(conn, "mcp-session-id", "agent-session"), %{
+            protocolVersion: "2025-11-25",
+            serverInfo: %{name: "local", version: "1"},
+            capabilities: %{tools: %{}}
+          })
+
+        "notifications/initialized" ->
+          send_resp(conn, 202, "")
+
+        "tools/list" ->
+          respond.(conn, %{
+            tools: [%{name: "echo", description: "Echo", inputSchema: %{type: "object"}}]
+          })
+
+        "tools/call" ->
+          respond.(conn, %{content: [%{type: "text", text: rpc["params"]["arguments"]["value"]}]})
+
+        "ping" ->
+          respond.(conn, %{})
+      end
+    end
+
+    def call(conn, {owner, :mcp}) do
+      send(owner, {:local_method, conn.method, conn.request_path})
+      send_resp(conn, 405, "")
+    end
 
     def call(conn, {owner, :raw_echo}) do
       {:ok, body, conn} = read_body(conn)
@@ -323,6 +388,72 @@ defmodule Backplane.Api.HostApiServicesTest do
     assert {:error, :not_connected} = Transport.open(c.host.id, service.id, 1, payload)
   end
 
+  test "legacy agents keep Llama endpoints when MCP is configured", c do
+    url = "http://localhost:8181"
+    service = service(c, %{"mcp" => url <> "/mcp", "openai_responses" => url <> "/responses"})
+
+    assert {:error, :service_unavailable} =
+             Backplane.HostApi.McpClient.request(
+               %{service_id: service.id, revision: 1},
+               %{method: :post, headers: [], body: "{}"},
+               []
+             )
+
+    assert {:ok, id} =
+             Transport.open(c.host.id, service.id, 1, %{
+               "api" => "openai_responses",
+               "headers" => [],
+               "body" => "{}"
+             })
+
+    assert_push("api_request", %{"request_id" => ^id})
+    :ok = Transport.cancel(id)
+  end
+
+  for {version, first_method, session} <- [
+        {"2025-11-25", "initialize", ["agent-session"]},
+        {"2026-07-28", "server/discover", []}
+      ] do
+    @tag version: version, first_method: first_method, session: session
+    test "a host MCP upstream discovers and calls shared tools through the agent socket (#{version})",
+         %{version: version, first_method: first_method, session: session} do
+      {:ok, host, _, token} = Hosts.create_agent_with_token(%{"name" => "mcp-socket"})
+      url = upstream(:mcp) <> "/custom/tools"
+
+      {:ok, service} =
+        HostServices.create(%{host_id: host.id, name: "toolbox", endpoints: %{"mcp" => url}})
+
+      connect_agent(host, token, service)
+
+      {:ok, upstream} =
+        Upstreams.create(%{
+          name: "test-local",
+          prefix: "localfixture",
+          protocol_version: version,
+          transport: "http",
+          host_service_id: service.id
+        })
+
+      {:ok, pid} = Pool.start_upstream(Upstreams.runtime_config(upstream))
+
+      try do
+        assert_receive {:local_rpc, "/custom/tools", ^first_method, []}, 3000
+        assert_receive {:local_rpc, "/custom/tools", "tools/list", ^session}, 3000
+        eventually(fn -> ToolRegistry.resolve("localfixture::echo") != :not_found end)
+        assert {:upstream, ^pid, tool, timeout} = ToolRegistry.resolve("localfixture::echo")
+
+        assert {:ok, %{"content" => [%{"text" => "from host"}]}} =
+                 Backplane.Proxy.Upstream.forward(pid, tool, %{"value" => "from host"}, timeout)
+
+        assert_receive {:local_rpc, "/custom/tools", "tools/call", ^session}
+        {:ok, _} = HostServices.update(service, %{enabled: false})
+        eventually(fn -> ToolRegistry.resolve("localfixture::echo") == :not_found end)
+      after
+        Pool.stop_upstream(pid)
+      end
+    end
+  end
+
   test "real host socket callbacks register, stream large responses and receive configuration changes",
        c do
     {:ok, host, _, token} = Hosts.create_agent_with_token(%{"name" => "real-host-api-socket"})
@@ -338,36 +469,7 @@ defmodule Backplane.Api.HostApiServicesTest do
 
     model = llm_model(service, :openai_chat_completions, :openai)
 
-    endpoint =
-      start_supervised!(
-        Supervisor.child_spec(
-          {Gaoxy.HTTP, plug: {Backplane.Api.Endpoint, []}, ip: {127, 0, 0, 1}, port: 0},
-          id: :host_api_public
-        )
-      )
-
-    %{local: {:ok, {_, port}}} = Gaoxy.info(endpoint, :http)
-
-    unless Process.whereis(Backplane.HostAgent.ApiForwarderSupervisor) do
-      start_supervised!(
-        {DynamicSupervisor,
-         name: Backplane.HostAgent.ApiForwarderSupervisor, strategy: :one_for_one}
-      )
-    end
-
-    socket =
-      start_supervised!(
-        {Phoenix.SocketClient,
-         name: __MODULE__.LiveSocket,
-         url: "ws://127.0.0.1:#{port}/host-agent/socket/websocket?host_id=#{host.id}",
-         headers: [{"X-Backplane-Host-Token", token}],
-         reconnect?: false,
-         default_channel_module: Backplane.HostAgent.AgentChannel}
-      )
-
-    eventually(fn -> Phoenix.SocketClient.connected?(socket) end)
-    assert {:ok, _, _channel} = Backplane.HostAgent.Channel.join(socket, host.id)
-    eventually(fn -> ready_revision(host.id, service.id) == 1 end)
+    port = connect_agent(host, token, service)
 
     for path <- ["/real/chat", "/real/updated"] do
       if path == "/real/updated" do
@@ -473,6 +575,41 @@ defmodule Backplane.Api.HostApiServicesTest do
     assert {:error, :not_found} = Transport.ack(id)
     assert {:error, :not_connected} = Transport.open(host.id, service.id, 1, payload)
     refute_receive {:raw_upstream, _}, 100
+  end
+
+  defp connect_agent(host, token, service) do
+    endpoint =
+      start_supervised!(
+        Supervisor.child_spec(
+          {Gaoxy.HTTP, plug: {Backplane.Api.Endpoint, []}, ip: {127, 0, 0, 1}, port: 0},
+          id: :host_api_public
+        )
+      )
+
+    %{local: {:ok, {_, port}}} = Gaoxy.info(endpoint, :http)
+
+    unless Process.whereis(Backplane.HostAgent.ApiForwarderSupervisor) do
+      start_supervised!(
+        {DynamicSupervisor,
+         name: Backplane.HostAgent.ApiForwarderSupervisor, strategy: :one_for_one}
+      )
+    end
+
+    socket =
+      start_supervised!(
+        {Phoenix.SocketClient,
+         name: __MODULE__.LiveSocket,
+         url: "ws://127.0.0.1:#{port}/host-agent/socket/websocket?host_id=#{host.id}",
+         headers: [{"X-Backplane-Host-Token", token}],
+         reconnect?: false,
+         default_channel_module: Backplane.HostAgent.AgentChannel}
+      )
+
+    eventually(fn -> Phoenix.SocketClient.connected?(socket) end)
+    assert {:ok, _, _channel} = Backplane.HostAgent.Channel.join(socket, host.id)
+    eventually(fn -> ready_revision(host.id, service.id) == 1 end)
+
+    port
   end
 
   defp install_raw_bundle(host, channel, tmp_dir) do

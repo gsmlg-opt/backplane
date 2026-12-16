@@ -900,10 +900,12 @@ defmodule Backplane.Admin.ProviderShowLive do
             </div>
           </div>
 
-          <.outbound_proxy_select :if={@provider_form[:host_service_id].value in [nil, ""]} field={@provider_form[:outbound_proxy_id]} error={@provider_errors["outbound_proxy_id"]} />
-          <.dm_input id="provider-base-url" field={@provider_form[:base_url]} label={dgettext("admin", "Base URL")} />
-          <.error errors={@provider_errors} field="base_url" />
-          <p class="text-sm text-on-surface-variant">{dgettext("admin", "Default address for new API configurations. Existing API URLs and headers are managed in LLM.")}</p>
+          <div :if={@provider_form[:host_service_id].value in [nil, ""]} class="space-y-2">
+            <.outbound_proxy_select field={@provider_form[:outbound_proxy_id]} error={@provider_errors["outbound_proxy_id"]} />
+            <.dm_input id="provider-base-url" field={@provider_form[:base_url]} label={dgettext("admin", "Base URL")} />
+            <.error errors={@provider_errors} field="base_url" />
+            <p class="text-sm text-on-surface-variant">{dgettext("admin", "Default address for new API configurations. Existing API URLs and headers are managed in LLM.")}</p>
+          </div>
 
           <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("admin", "Saving…")}>{dgettext("admin", "Save Provider")}</.dm_btn>
         </.form>

@@ -45,6 +45,49 @@ defmodule Backplane.Proxy.ProtocolClientTest do
   end
 
   describe "client_options/1" do
+    test "pins host service revision and routes every HTTP operation through its adapter" do
+      host_id = Ecto.UUID.generate()
+      now = DateTime.utc_now()
+
+      Repo.insert_all("skill_hosts", [
+        %{
+          id: Ecto.UUID.dump!(host_id),
+          name: "mcp-host-#{host_id}",
+          inserted_at: now,
+          updated_at: now
+        }
+      ])
+
+      assert {:ok, service} =
+               Backplane.LLM.HostServices.create(%{
+                 host_id: host_id,
+                 name: "local-mcp",
+                 endpoints: %{"mcp" => "http://localhost:9000/private/mcp"}
+               })
+
+      options =
+        http_config(host_service_id: service.id, upstream_id: Ecto.UUID.generate())
+        |> ProtocolClient.client_options()
+
+      assert {:streamable_http, transport} = options[:transport]
+      assert transport[:url] == "http://host-agent.invalid/mcp"
+
+      assert transport[:http_options] == [
+               request_adapter:
+                 {Backplane.HostApi.McpClient, %{service_id: service.id, revision: 1}}
+             ]
+
+      assert {:ok, changed} = Backplane.LLM.HostServices.update(service, %{name: "renamed"})
+
+      assert {:streamable_http, fresh} =
+               http_config(host_service_id: service.id)
+               |> ProtocolClient.client_options()
+               |> Keyword.fetch!(:transport)
+
+      assert fresh[:http_options][:request_adapter] ==
+               {Backplane.HostApi.McpClient, %{service_id: changed.id, revision: 2}}
+    end
+
     test "builds the exact package contract for an HTTP client" do
       config = http_config(timeout: 12_345, headers: %{"X-Static" => "configured"})
 

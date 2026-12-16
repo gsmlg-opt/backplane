@@ -150,6 +150,13 @@ defmodule Backplane.LLM.ProviderApi do
             protocols = get_field(changeset, :native_protocols) || []
             enabled = get_field(changeset, :enabled)
 
+            endpoint_protocols =
+              case get_field(changeset, :api_surface) do
+                :openai -> [:openai_chat_completions, :openai_responses]
+                :anthropic -> [:anthropic_messages]
+                _ -> []
+              end
+
             changeset =
               if enabled and
                    not Enum.all?(protocols, &Map.has_key?(service.endpoints, to_string(&1))),
@@ -169,7 +176,11 @@ defmodule Backplane.LLM.ProviderApi do
             |> put_change(
               :base_url,
               Enum.find_value(protocols, &service.endpoints[to_string(&1)]) ||
-                List.first(Map.values(service.endpoints))
+                Enum.find_value(endpoint_protocols, &service.endpoints[to_string(&1)]) ||
+                Enum.find_value(
+                  ~w(openai_chat_completions openai_responses anthropic_messages),
+                  &service.endpoints[&1]
+                )
             )
             |> put_change(:model_discovery_enabled, false)
             |> put_change(:model_discovery_path, nil)

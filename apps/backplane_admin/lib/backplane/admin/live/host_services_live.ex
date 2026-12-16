@@ -49,7 +49,15 @@ defmodule Backplane.Admin.HostServicesLive do
 
   def handle_event("add_service", _params, socket) do
     {:noreply,
-     assign(socket, editing: nil, form: to_form(%{"name" => ""}, as: :service), errors: %{})}
+     assign(socket,
+       editing: nil,
+       form: service_form(%{"name" => "", "base_url" => "", "types" => []}),
+       errors: %{}
+     )}
+  end
+
+  def handle_event("validate_service", %{"service" => params}, socket) do
+    {:noreply, assign(socket, form: service_form(params, socket.assigns.form), errors: %{})}
   end
 
   def handle_event(
@@ -57,18 +65,28 @@ defmodule Backplane.Admin.HostServicesLive do
         %{"service" => params},
         %{assigns: %{form: %Phoenix.HTML.Form{}}} = socket
       ) do
+    form = service_form(params, socket.assigns.form)
+
     attrs = %{
       "host_id" => socket.assigns.host.id,
       "name" => params["name"],
-      "endpoints" =>
-        Map.new(socket.assigns.protocols, &{&1, String.trim(params[&1] || "")})
-        |> Map.reject(fn {_api, url} -> url == "" end)
+      "base_url" => base_url(form.params),
+      "endpoints" => endpoints(form.params)
     }
 
     result =
-      case socket.assigns.editing do
-        nil -> HostServices.create(attrs)
-        service -> HostServices.update(service, attrs)
+      if attrs["base_url"] != "" do
+        case socket.assigns.editing do
+          nil -> HostServices.create(attrs)
+          service -> HostServices.update(service, attrs)
+        end
+      else
+        {:invalid_address,
+         %{
+           base_url: [
+             dgettext("errors", "Enter an HTTP(S) address without credentials, query or fragment")
+           ]
+         }}
       end
 
     case result do
@@ -82,7 +100,10 @@ defmodule Backplane.Admin.HostServicesLive do
          |> reload()}
 
       {:error, changeset} ->
-        {:noreply, assign(socket, form: to_form(params, as: :service), errors: errors(changeset))}
+        {:noreply, assign(socket, form: form, errors: errors(changeset))}
+
+      {:invalid_address, errors} ->
+        {:noreply, assign(socket, form: form, errors: errors)}
     end
   end
 
@@ -94,10 +115,9 @@ defmodule Backplane.Admin.HostServicesLive do
         {:noreply, put_flash(socket, :error, dgettext("errors", "API service not found"))}
 
       service ->
-        params = Map.put(service.endpoints, "name", service.name)
+        params = service_params(service)
 
-        {:noreply,
-         assign(socket, editing: service, form: to_form(params, as: :service), errors: %{})}
+        {:noreply, assign(socket, editing: service, form: service_form(params), errors: %{})}
     end
   end
 
@@ -148,7 +168,10 @@ defmodule Backplane.Admin.HostServicesLive do
              put_flash(
                socket,
                :error,
-               dgettext("errors", "Detach providers before deleting this service")
+               dgettext(
+                 "errors",
+                 "Detach providers and MCP upstreams before deleting this service"
+               )
              )}
         end
     end
@@ -174,12 +197,76 @@ defmodule Backplane.Admin.HostServicesLive do
     Ecto.Changeset.traverse_errors(changeset, fn {message, _opts} -> message end)
   end
 
+  defp service_form(params, previous \\ nil) do
+    previous_paths = if previous, do: previous.params["paths"], else: %{}
+
+    paths =
+      Map.new(HostService.protocols(), &{&1, default_path(&1)})
+      |> Map.merge(previous_paths || %{})
+      |> Map.merge(params["paths"] || %{})
+
+    params
+    |> Map.put("paths", paths)
+    |> Map.put("types", Enum.filter(List.wrap(params["types"]), &(&1 in HostService.protocols())))
+    |> to_form(as: :service)
+  end
+
+  defp service_params(service) do
+    {_api, first_url} = Enum.sort(service.endpoints) |> hd()
+    base_url = service.base_url || address(first_url)
+
+    paths =
+      Map.new(service.endpoints, fn {api, url} ->
+        {api,
+         if(url == base_url or String.starts_with?(url, base_url <> "/"),
+           do: String.replace_prefix(url, base_url, ""),
+           else: url
+         )}
+      end)
+
+    %{
+      "name" => service.name,
+      "base_url" => base_url,
+      "types" => Map.keys(service.endpoints),
+      "paths" => paths
+    }
+  end
+
+  defp address(url), do: Regex.run(~r/\Ahttps?:\/\/[^\/?#]+/i, url) |> hd()
+
+  defp base_url(params), do: String.trim(params["base_url"] || "") |> String.trim_trailing("/")
+
+  defp endpoints(params) do
+    base_url = base_url(params)
+
+    Map.new(params["types"], fn api ->
+      path = String.trim(params["paths"][api] || "")
+
+      url =
+        cond do
+          String.starts_with?(path, ["http://", "https://"]) -> path
+          path == "" or String.starts_with?(path, "/") -> base_url <> path
+          true -> path
+        end
+
+      {api, url}
+    end)
+  end
+
+  defp default_path("openai_embeddings"), do: "/v1/embeddings"
+  defp default_path("openai_chat_completions"), do: "/v1/chat/completions"
+  defp default_path("openai_responses"), do: "/v1/responses"
+  defp default_path("anthropic_messages"), do: "/v1/messages"
+  defp default_path("mcp"), do: "/mcp"
+
   defp label("openai_embeddings"), do: dgettext("admin", "OpenAI Embeddings")
   defp label("openai_chat_completions"), do: dgettext("admin", "OpenAI Chat Completions")
   defp label("openai_responses"), do: dgettext("admin", "OpenAI Responses")
   defp label("anthropic_messages"), do: dgettext("admin", "Anthropic Messages")
 
-  defp endpoint_label(api), do: dgettext("admin", "%{api} endpoint URL", api: label(api))
+  defp label("mcp"), do: dgettext("admin", "MCP")
+
+  defp endpoint_label(api), do: dgettext("admin", "%{api} path", api: label(api))
 
   @impl true
   def render(assigns) do
@@ -190,7 +277,7 @@ defmodule Backplane.Admin.HostServicesLive do
           <div>
             <h2 id="host-api-services-heading" class="text-xl font-semibold">{dgettext("admin", "API Services")}</h2>
             <p class="mt-2 text-sm text-on-surface-variant">
-              {dgettext("admin", "Configure exact endpoints reachable from this host. Select the service in an LLM or Embedding provider.")}
+              {dgettext("admin", "Configure local services reachable from this host. Select them in Llama providers or MCP upstreams.")}
             </p>
           </div>
           <.dm_btn id="add-host-api-service" type="button" variant="primary" class="shrink-0 self-start"
@@ -254,15 +341,27 @@ defmodule Backplane.Admin.HostServicesLive do
         close_label={dgettext("common", "Close")}>
         <:title>{if @editing, do: dgettext("admin", "Edit API Service"), else: dgettext("admin", "Add API Service")}</:title>
         <:body class="min-h-0 overscroll-contain">
-          <.form for={@form} id="host-api-service-form" phx-submit="save_service" class="space-y-4">
+          <.form for={@form} id="host-api-service-form" phx-change="validate_service" phx-submit="save_service" class="space-y-4">
             <.dm_input id="host-api-service-name" name="service[name]" label={dgettext("common", "Name")}
               value={@form[:name].value} errors={Map.get(@errors, :name, [])} autofocus required />
-            <div :for={api <- @protocols}>
-              <.dm_input id={"host-api-service-#{api}"} name={"service[#{api}]"} label={endpoint_label(api)}
-                value={@form[api].value} placeholder="http://127.0.0.1:8000/v1/..." />
+            <.dm_input id="host-api-service-address" name="service[base_url]" label={dgettext("admin", "Address")}
+              value={@form[:base_url].value} errors={Map.get(@errors, :base_url, [])}
+              placeholder="http://127.0.0.1:8000" required />
+            <fieldset class="min-w-0 space-y-2">
+              <legend class="text-sm font-medium">{dgettext("admin", "Types")}</legend>
+              <input type="hidden" name="service[types][]" value="" />
+              <div class="grid gap-2 sm:grid-cols-2">
+                <.dm_checkbox :for={api <- @protocols} id={"host-api-service-type-#{api}"}
+                  name="service[types][]" value={api} hidden_input={false}
+                  checked={api in @form[:types].value} label={label(api)} />
+              </div>
+            </fieldset>
+            <div :for={api <- @protocols} :if={api in @form[:types].value}>
+              <.dm_input id={"host-api-service-#{api}"} name={"service[paths][#{api}]"} label={endpoint_label(api)}
+                value={@form.params["paths"][api]} placeholder={default_path(api)} />
             </div>
-            <p :for={error <- Map.values(Map.drop(@errors, [:name])) |> List.flatten()} role="alert" class="text-sm text-error">{error}</p>
-            <p class="text-sm text-on-surface-variant">{dgettext("admin", "Leave unsupported APIs empty. URLs are used exactly as configured.")}</p>
+            <p :for={error <- Map.values(Map.drop(@errors, [:name, :base_url])) |> List.flatten()} role="alert" class="text-sm text-error">{error}</p>
+            <p class="text-sm text-on-surface-variant">{dgettext("admin", "Select supported types and configure each path from this address. Full HTTP(S) endpoint URLs are also accepted.")}</p>
           </.form>
         </:body>
         <:footer>

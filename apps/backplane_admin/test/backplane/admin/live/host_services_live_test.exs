@@ -50,7 +50,7 @@ defmodule Backplane.Admin.HostServicesLiveTest do
     assert has_element?(overview, "#host-agent-menu #agent-tab-overview[aria-current=page]")
   end
 
-  test "configures explicit APIs on a host and edits and deletes the service", %{
+  test "configures selected API types and paths on a host and edits and deletes the service", %{
     conn: conn,
     host: host
   } do
@@ -62,13 +62,28 @@ defmodule Backplane.Admin.HostServicesLiveTest do
 
     view |> element("#add-host-api-service") |> render_click()
     assert has_element?(view, "dialog#host-api-service-modal #host-api-service-form")
+    assert has_element?(view, "#host-api-service-address")
+    refute has_element?(view, "#host-api-service-openai_responses")
+    assert has_element?(view, "#host-api-service-type-mcp")
+
+    view
+    |> form("#host-api-service-form", %{
+      "service" => %{"types" => ["openai_responses", "anthropic_messages"]}
+    })
+    |> render_change()
+
+    assert has_element?(view, "#host-api-service-openai_responses[value='/v1/responses']")
+    refute has_element?(view, "#host-api-service-openai_embeddings")
 
     view
     |> form("#host-api-service-form", %{
       "service" => %{
         "name" => "my-local-api",
-        "openai_responses" => "http://127.0.0.1:8000/native/responses",
-        "anthropic_messages" => "http://127.0.0.1:8000/native/messages"
+        "base_url" => "http://127.0.0.1:8000/",
+        "paths" => %{
+          "openai_responses" => "/native/responses",
+          "anthropic_messages" => "/native/messages"
+        }
       }
     })
     |> render_submit()
@@ -105,7 +120,8 @@ defmodule Backplane.Admin.HostServicesLiveTest do
     |> form("#host-api-service-form", %{"service" => %{"name" => "renamed"}})
     |> render_submit()
 
-    assert %{name: "renamed", enabled: false} = HostServices.get(service.id)
+    assert %{name: "renamed", enabled: false, endpoints: endpoints} = HostServices.get(service.id)
+    assert endpoints == service.endpoints
     refute has_element?(view, "#host-api-service-modal")
     view |> element("#delete-host-api-service-#{service.id}") |> render_click()
     assert [] = HostServices.list_for_host(host.id)
@@ -121,7 +137,7 @@ defmodule Backplane.Admin.HostServicesLiveTest do
     html =
       view
       |> form("#host-api-service-form", %{
-        "service" => %{"name" => "missing"}
+        "service" => %{"name" => "missing", "base_url" => "http://127.0.0.1:8000"}
       })
       |> render_submit()
 
@@ -151,6 +167,100 @@ defmodule Backplane.Admin.HostServicesLiveTest do
     assert render_click(view, "edit_service", %{"id" => service.id}) =~ "API service not found"
     assert render_click(view, "delete_service", %{"id" => service.id}) =~ "API service not found"
     assert HostServices.get(service.id)
+  end
+
+  test "configures MCP alongside Llama APIs and drops deselected paths", %{conn: conn, host: host} do
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/services")
+    view |> element("#add-host-api-service") |> render_click()
+
+    view
+    |> form("#host-api-service-form", %{
+      "service" => %{
+        "name" => "shared-local",
+        "base_url" => "http://localhost:9000/local",
+        "types" => ["mcp", "openai_responses"]
+      }
+    })
+    |> render_change()
+
+    assert has_element?(view, "#host-api-service-mcp[value='/mcp']")
+
+    view
+    |> form("#host-api-service-form", %{"service" => %{"paths" => %{"mcp" => "/tools/mcp"}}})
+    |> render_submit()
+
+    assert [service] = HostServices.list_for_host(host.id)
+
+    assert service.endpoints == %{
+             "mcp" => "http://localhost:9000/local/tools/mcp",
+             "openai_responses" => "http://localhost:9000/local/v1/responses"
+           }
+
+    view |> element("#edit-host-api-service-#{service.id}") |> render_click()
+
+    assert has_element?(view, "#host-api-service-address[value='http://localhost:9000/local']")
+    assert has_element?(view, "#host-api-service-mcp[value='/tools/mcp']")
+
+    view
+    |> form("#host-api-service-form", %{"service" => %{"types" => ["mcp"]}})
+    |> render_change()
+
+    refute has_element?(view, "#host-api-service-openai_responses")
+    view |> form("#host-api-service-form") |> render_submit()
+
+    assert HostServices.get(service.id).endpoints == %{
+             "mcp" => "http://localhost:9000/local/tools/mcp"
+           }
+  end
+
+  test "preserves existing endpoint URLs on different addresses when editing", %{
+    conn: conn,
+    host: host
+  } do
+    endpoints = %{
+      "openai_responses" => "http://127.0.0.1:8000/custom/responses?version=2",
+      "anthropic_messages" => "http://127.0.0.1:9000/messages"
+    }
+
+    {:ok, service} =
+      HostServices.create(%{host_id: host.id, name: "legacy", endpoints: endpoints})
+
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/services")
+    view |> element("#edit-host-api-service-#{service.id}") |> render_click()
+
+    view
+    |> form("#host-api-service-form", %{"service" => %{"name" => "renamed-legacy"}})
+    |> render_submit()
+
+    assert HostServices.get(service.id).endpoints == endpoints
+  end
+
+  test "keeps invalid addresses open with selected types and entered paths", %{
+    conn: conn,
+    host: host
+  } do
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/services")
+    view |> element("#add-host-api-service") |> render_click()
+
+    view
+    |> form("#host-api-service-form", %{"service" => %{"types" => ["mcp"]}})
+    |> render_change()
+
+    html =
+      view
+      |> form("#host-api-service-form", %{
+        "service" => %{
+          "name" => "invalid",
+          "base_url" => "ftp://localhost:9000",
+          "paths" => %{"mcp" => "/tools"}
+        }
+      })
+      |> render_submit()
+
+    assert html =~ "Enter an HTTP(S) address"
+    assert has_element?(view, "#host-api-service-type-mcp[checked]")
+    assert has_element?(view, "#host-api-service-mcp[value='/tools']")
+    assert HostServices.list_for_host(host.id) == []
   end
 
   test "selects a host service for an LLM provider without a credential", %{
@@ -197,9 +307,7 @@ defmodule Backplane.Admin.HostServicesLiveTest do
         "apis" => %{
           "openai" => %{
             "openai_chat_completions" => "true",
-            "openai_responses" => "true",
-            "responses_websocket" => "false",
-            "responses_lifecycle" => "false"
+            "openai_responses" => "true"
           }
         }
       }
@@ -209,6 +317,8 @@ defmodule Backplane.Admin.HostServicesLiveTest do
     assert_patch(llm, "/llama/llm")
     assert [api] = ProviderApi.list_for_provider(provider.id)
     assert Enum.sort(api.native_protocols) == [:openai_chat_completions, :openai_responses]
+    refute api.responses_websocket
+    refute api.responses_lifecycle
     assert api.base_url in Map.values(service.endpoints)
     refute api.model_discovery_enabled
     {:ok, edit, _} = live(conn, "/llama/providers/#{provider.id}")

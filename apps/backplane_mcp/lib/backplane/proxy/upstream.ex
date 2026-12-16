@@ -185,6 +185,7 @@ defmodule Backplane.Proxy.Upstream do
         prefix: config.prefix,
         transport: config.transport,
         config: config,
+        host_service_revision: subscribe_host_service(config),
         client: ProtocolClient.client_name(config.prefix),
         client_supervisor: nil,
         client_monitor: nil,
@@ -342,6 +343,17 @@ defmodule Backplane.Proxy.Upstream do
 
   @impl true
   def handle_info(_message, %{stopping: true} = state), do: {:noreply, state}
+
+  def handle_info(:host_api_services_changed, state) do
+    service = Backplane.LLM.HostServices.get(Map.get(state.config, :host_service_id))
+    revision = service && service.revision
+
+    if revision == state.host_service_revision do
+      {:noreply, state}
+    else
+      {:noreply, disconnect(%{state | host_service_revision: revision}, :host_service_changed)}
+    end
+  end
 
   def handle_info({:control_result, ref, result}, %{control_operation: %{ref: ref} = op} = state) do
     {:noreply, settle_control(state, op, result)}
@@ -1408,6 +1420,19 @@ defmodule Backplane.Proxy.Upstream do
       ClientLeaseManager.cleanup(self())
       {:error, :client_lease_manager_unavailable}
   end
+
+  defp subscribe_host_service(%{host_service_id: id}) when is_binary(id) do
+    case Backplane.LLM.HostServices.get(id) do
+      nil ->
+        nil
+
+      service ->
+        Phoenix.PubSub.subscribe(Backplane.PubSub, "host_api_services:#{service.host_id}")
+        service.revision
+    end
+  end
+
+  defp subscribe_host_service(_config), do: nil
 
   defp detach_client(%{pool_owned: true}, client_supervisor) do
     ClientLeaseManager.detach_client(self(), client_supervisor)

@@ -114,6 +114,7 @@ defmodule Backplane.Proxy.McpUpstreamTest do
                transport: "http",
                protocol_version: "2026-07-28",
                url: "https://example.test/mcp",
+               host_service_id: nil,
                command: nil,
                args: ["--flag"],
                timeout: 12_345,

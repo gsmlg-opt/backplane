@@ -201,7 +201,7 @@ defmodule Backplane.HostAgent.ChannelTest do
     assert_receive {:join, _, "host_agent:host-disabled", payload}
 
     assert payload == %{
-             "host_api" => %{"protocol" => "host_api.v1"},
+             "host_api" => %{"mcp" => true, "protocol" => "host_api.v1"},
              "skill_actions" => true,
              "skill_controls" => true
            }
@@ -235,7 +235,7 @@ defmodule Backplane.HostAgent.ChannelTest do
              "config_file" => %{"protocol" => "config_file.v1"},
              "skill_actions" => true,
              "skill_controls" => true,
-             "host_api" => %{"protocol" => "host_api.v1"}
+             "host_api" => %{"mcp" => true, "protocol" => "host_api.v1"}
            }
   end
 
@@ -253,7 +253,7 @@ defmodule Backplane.HostAgent.ChannelTest do
     assert_receive {:join, _, "host_agent:host-1", payload}
 
     assert payload == %{
-             "host_api" => %{"protocol" => "host_api.v1"},
+             "host_api" => %{"mcp" => true, "protocol" => "host_api.v1"},
              "skill_actions" => true,
              "skill_controls" => true,
              "memory_v2" => %{"extensions" => ["hermes_capture.v1", "openclaw_capture.v1"]}
