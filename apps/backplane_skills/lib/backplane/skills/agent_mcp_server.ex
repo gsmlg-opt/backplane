@@ -67,12 +67,22 @@ defmodule Backplane.Skills.AgentMcpServer do
         put_change(changeset, :host_ids, [])
 
       get_field(changeset, :host_ids) in [nil, []] ->
-        add_error(changeset, :host_ids, "select at least one host")
+        if orphan_toggle?(changeset),
+          do: changeset,
+          else: add_error(changeset, :host_ids, "select at least one host")
 
       true ->
         update_change(changeset, :host_ids, &Enum.uniq/1)
     end
   end
+
+  defp orphan_toggle?(%{
+         data: %{__meta__: %{state: :loaded}, global: false, host_ids: []},
+         params: params
+       }),
+       do: Map.keys(params) == ["enabled"]
+
+  defp orphan_toggle?(_changeset), do: false
 
   defp validate_transport_fields(changeset) do
     case get_field(changeset, :transport) do

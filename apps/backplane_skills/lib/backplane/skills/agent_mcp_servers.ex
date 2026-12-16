@@ -28,7 +28,16 @@ defmodule Backplane.Skills.AgentMcpServers do
   def set_builtin_enabled(prefix, enabled) when is_boolean(enabled) do
     if List.keymember?(@builtins, prefix, 0) do
       with :ok <- Settings.set(builtin_key(prefix), enabled) do
-        broadcast_changed({:ok, prefix})
+        builtin_id = "builtin:" <> prefix
+
+        host_ids =
+          Repo.all(
+            from h in Host,
+              where: is_nil(h.mcp_selection) or ^builtin_id in h.mcp_selection,
+              select: h.id
+          )
+
+        broadcast_changed({:ok, prefix}, host_ids)
       end
     else
       {:error, :unknown_service}
@@ -152,16 +161,28 @@ defmodule Backplane.Skills.AgentMcpServers do
   defp persist(server, attrs) do
     result =
       Repo.transact(fn ->
-        if server.id do
-          Repo.get!(lock(AgentMcpServer, "FOR UPDATE"), server.id)
-          persist_scope(get!(server.id), attrs)
-        else
-          persist_scope(server, attrs)
+        server = if server.id, do: lock_server(server.id), else: server
+        previous_host_ids = selected_host_ids(server)
+
+        with {:ok, saved} <- persist_scope(server, attrs) do
+          {:ok, {saved, Enum.uniq(previous_host_ids ++ selected_host_ids(saved))}}
         end
       end)
 
-    broadcast_changed(result)
-    result
+    publish_result(result)
+  end
+
+  defp lock_server(id) do
+    Repo.get!(lock(AgentMcpServer, "FOR UPDATE"), id)
+    get!(id)
+  end
+
+  defp selected_host_ids(%AgentMcpServer{id: nil}), do: []
+
+  defp selected_host_ids(%AgentMcpServer{} = server) do
+    query = from h in Host, where: ^server.id in h.mcp_selection, select: h.id
+    query = if server.global, do: query, else: where(query, [h], h.id in ^server.host_ids)
+    Repo.all(query)
   end
 
   defp persist_scope(server, attrs) do
@@ -197,9 +218,17 @@ defmodule Backplane.Skills.AgentMcpServers do
   @doc "Delete an agent MCP server config."
   @spec delete(AgentMcpServer.t()) :: {:ok, AgentMcpServer.t()} | {:error, Ecto.Changeset.t()}
   def delete(%AgentMcpServer{} = server) do
-    result = Repo.delete(server)
-    broadcast_changed(result)
-    result
+    result =
+      Repo.transact(fn ->
+        current = lock_server(server.id)
+        host_ids = selected_host_ids(current)
+
+        with {:ok, deleted} <- Repo.delete(current) do
+          {:ok, {deleted, host_ids}}
+        end
+      end)
+
+    publish_result(result)
   end
 
   @doc "Build a changeset for an agent MCP server."
@@ -208,11 +237,19 @@ defmodule Backplane.Skills.AgentMcpServers do
     AgentMcpServer.changeset(server, attrs)
   end
 
-  defp broadcast_changed({:ok, _server}) do
-    if Process.whereis(Backplane.PubSub) do
-      Phoenix.PubSub.broadcast(Backplane.PubSub, @topic, :agent_mcp_servers_changed)
-    end
+  defp publish_result({:ok, {server, host_ids}}) do
+    broadcast_changed({:ok, server}, host_ids)
+    {:ok, server}
   end
 
-  defp broadcast_changed(_), do: :ok
+  defp publish_result(error), do: error
+
+  defp broadcast_changed({:ok, _server}, host_ids) do
+    if Process.whereis(Backplane.PubSub) do
+      Phoenix.PubSub.broadcast(Backplane.PubSub, @topic, :agent_mcp_servers_changed)
+      Enum.each(host_ids, &request_reload/1)
+    end
+
+    :ok
+  end
 end

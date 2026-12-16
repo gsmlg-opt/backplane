@@ -166,7 +166,8 @@ are preserved, and the gateway release keeps its existing distribution defaults.
 Clients connect to the Host Agent's `/mcp` endpoint. In **MCP → Host Agent
 MCP**, **Hosted** manages the catalog of MCP servers that run on hosts. Use
 **System → Host Agents → [host] → MCP** to choose which hosted servers a specific
-host provides. The host applies hosted changes on its next sync.
+host provides. The gateway asks affected online hosts to reload hosted changes
+immediately. Offline hosts pick them up on their next sync.
 
 In **Proxied**, select rows to batch-enable or disable managed and upstream
 MCP servers globally. Each host inherits the enabled servers. To disable
