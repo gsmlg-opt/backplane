@@ -6,6 +6,11 @@ defmodule Backplane.Umbrella.MixProject do
   def project do
     [
       apps_path: "apps",
+      # credo:disable-for-next-line Credo.Check.Design.TagTODO
+      # TODO(upstream): duskmoon-dev/duskmoon-bundler#55
+      # WORKAROUND(upstream): duskmoon-dev/duskmoon-bundler#55
+      # Remove once DevServer keeps the vendor cache rooted during umbrella reloads.
+      build_path: Path.expand("_build", __DIR__),
       version: @version,
       start_permanent: Mix.env() == :prod,
       listeners: [Phoenix.CodeReloader],
