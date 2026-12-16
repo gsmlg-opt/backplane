@@ -13,6 +13,7 @@ defmodule Backplane.Skills.HostStatus do
 
   schema "skill_host_statuses" do
     field(:host_id, :binary_id)
+    field(:skill_key, :string)
     field(:skill_id, :string)
     field(:skill_slug, :string)
     field(:skill_name, :string)
@@ -37,9 +38,26 @@ defmodule Backplane.Skills.HostStatus do
   def changeset(status, attrs) do
     status
     |> cast(attrs, @required_fields ++ @optional_fields)
+    |> put_skill_key()
     |> validate_required(@required_fields)
     |> foreign_key_constraint(:host_id)
     |> foreign_key_constraint(:skill_id)
-    |> unique_constraint([:host_id, :skill_name])
+    |> unique_constraint([:host_id, :skill_key])
+  end
+
+  defp put_skill_key(%{data: %__MODULE__{skill_key: key}} = changeset) when is_binary(key),
+    do: changeset
+
+  defp put_skill_key(changeset) do
+    key =
+      Enum.find_value([{:skill_id, "id:"}, {:skill_slug, "slug:"}, {:skill_name, "name:"}], fn
+        {field, prefix} ->
+          case get_field(changeset, field) do
+            value when is_binary(value) and value != "" -> prefix <> value
+            _ -> nil
+          end
+      end)
+
+    put_change(changeset, :skill_key, key)
   end
 end
