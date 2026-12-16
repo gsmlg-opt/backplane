@@ -561,11 +561,13 @@ defmodule Backplane.Admin.AuthRbacLive do
             {dgettext("user", "No RBAC roles configured. Select Add to create one.")}
           </:caption>
           <:col :let={role} label={dgettext("user", "Role")}>
-            <div class="font-medium">{role.label || role.name}</div>
-            <code class="text-xs text-on-surface-variant">{role.name}</code>
+            <div class="font-medium">{role.label || "—"}</div>
+          </:col>
+          <:col :let={role} label={dgettext("common", "Name")}>
+            <code class="break-all text-xs text-on-surface-variant">{role.name}</code>
           </:col>
           <:col :let={role} label={dgettext("common", "Type")} filter_options={enum_options([{true, dgettext("user", "System")}, {false, dgettext("user", "Custom")}])}>
-            <.dm_badge data-grid-value={to_string(role.system)} variant={if role.system, do: "info", else: "neutral"}>
+            <.dm_badge soft size="sm" data-grid-value={to_string(role.system)} variant={if role.system, do: "info", else: "neutral"}>
               {if role.system, do: dgettext("user", "System"), else: dgettext("user", "Custom")}
             </.dm_badge>
           </:col>

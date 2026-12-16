@@ -313,7 +313,14 @@ defmodule Backplane.Admin.ProviderShowLive do
   end
 
   defp assign_models(socket, provider) do
-    assign(socket, provider: provider, model_groups: antigravity_model_groups(provider))
+    google_apis = Enum.filter(provider.apis, &(&1.api_surface == :google))
+
+    assign(socket,
+      provider: provider,
+      model_groups: antigravity_model_groups(provider),
+      google_apis: google_apis,
+      google_metadata: google_model_metadata(provider.models, google_apis)
+    )
   end
 
   defp normalize_provider(%Provider{} = provider) do
@@ -759,10 +766,6 @@ defmodule Backplane.Admin.ProviderShowLive do
   defp enabled_text(true), do: dgettext("common", "Enabled")
   defp enabled_text(false), do: dgettext("common", "Disabled")
 
-  defp google_apis(provider) do
-    Enum.filter(provider.apis, &(&1.api_surface == :google))
-  end
-
   defp google_api_version(api) do
     if String.contains?(api.base_url || "", "/v1beta"),
       do: "v1beta",
@@ -777,10 +780,15 @@ defmodule Backplane.Admin.ProviderShowLive do
     end
   end
 
-  defp google_model_metadata(model, provider) do
-    google_api_ids = MapSet.new(google_apis(provider), & &1.id)
+  defp google_model_metadata(_models, []), do: %{}
 
-    case Enum.filter(model.surfaces || [], &MapSet.member?(google_api_ids, &1.provider_api_id)) do
+  defp google_model_metadata(models, apis) do
+    api_ids = MapSet.new(apis, & &1.id)
+    Map.new(models, &{&1.id, model_metadata(&1, api_ids)})
+  end
+
+  defp model_metadata(model, api_ids) do
+    case Enum.filter(model.surfaces || [], &MapSet.member?(api_ids, &1.provider_api_id)) do
       [] -> nil
       surfaces -> Enum.reduce(surfaces, model.metadata || %{}, &Map.merge(&2, &1.metadata || %{}))
     end
@@ -834,7 +842,7 @@ defmodule Backplane.Admin.ProviderShowLive do
             </.dm_badge>
             <span :if={@provider.preset_key}>{dgettext("admin", "Preset: %{key}", key: @provider.preset_key)}</span>
             <span>{dgettext("admin", "Credential:")} <code>{@provider.credential}</code></span>
-            <span :if={google_apis(@provider) != []}>
+            <span :if={@google_apis != []}>
               {dgettext("admin", "Credential auth: %{type}", type: google_credential_auth_type(@provider))}
             </span>
           </div>
@@ -911,10 +919,10 @@ defmodule Backplane.Admin.ProviderShowLive do
         </.form>
       </.dm_card>
 
-      <.dm_card :if={@live_action == :models and google_apis(@provider) != []} variant="bordered" class="mb-6">
+      <.dm_card :if={@live_action == :models and @google_apis != []} variant="bordered" class="mb-6">
         <:title>{dgettext("admin", "Directory refresh")}</:title>
         <div class="space-y-2 text-sm">
-          <div :for={api <- google_apis(@provider)}>
+          <div :for={api <- @google_apis}>
             <span class="font-medium">Google GenerateContent:</span>
             <span>{dgettext("admin", "API version: %{version}.", version: google_api_version(api))}</span>
             <span :if={api.last_discovered_at}>
@@ -1070,29 +1078,33 @@ defmodule Backplane.Admin.ProviderShowLive do
           zebra
         >
           <:col :let={model} label={dgettext("admin", "Model")}>
-            <div class="min-w-0">
-              <code class="block truncate text-sm">{model.model}</code>
-              <span :if={model.display_name} class="mt-1 block text-sm text-on-surface-variant">
-                {model.display_name}
-              </span>
-              <.google_model_metadata
-                :if={google_model_metadata(model, @provider)}
-                metadata={google_model_metadata(model, @provider)}
-              />
-              <.antigravity_model_metadata_popover
-                :if={antigravity_model_metadata(model, @provider)}
-                metadata={antigravity_model_metadata(model, @provider)}
-                model={model}
-              />
-            </div>
+            <code class="break-all text-sm">{model.model}</code>
+          </:col>
+          <:col :let={model} label={dgettext("admin", "Display name")}>
+            {model.display_name || "—"}
+          </:col>
+          <:col :if={@google_apis != []} :let={model} label={dgettext("admin", "Native resource")}>
+            <code class="break-all">{metadata_value(@google_metadata[model.id] || %{}, ["name", "resource_name"])}</code>
+          </:col>
+          <:col :if={@google_apis != []} :let={model} label={dgettext("admin", "Input token limit")} value_type="number">
+            {metadata_value(@google_metadata[model.id] || %{}, ["inputTokenLimit", "context_window"])}
+          </:col>
+          <:col :if={@google_apis != []} :let={model} label={dgettext("admin", "Output token limit")} value_type="number">
+            {metadata_value(@google_metadata[model.id] || %{}, ["outputTokenLimit", "max_output_tokens"])}
+          </:col>
+          <:col :if={@google_apis != []} :let={model} label={dgettext("admin", "Supported methods")}>
+            {metadata_list(@google_metadata[model.id] || %{}, "supportedGenerationMethods")}
+          </:col>
+          <:col :if={@google_apis != []} label={dgettext("admin", "Advanced capabilities")}>
+            {dgettext("admin", "Unknown")}
           </:col>
           <:col :let={model} label={dgettext("common", "Status")} filter_options={enum_options(:enabled)}>
-            <.dm_badge data-grid-value={to_string(model.enabled)} variant={enabled_variant(model.enabled)} size="sm">
+            <.dm_badge soft data-grid-value={to_string(model.enabled)} variant={enabled_variant(model.enabled)} size="sm">
               {enabled_text(model.enabled)}
             </.dm_badge>
           </:col>
           <:col :let={model} label={dgettext("admin", "Source")} filter_options={enum_options(Ecto.Enum.values(ProviderModel, :source))}>
-            <.dm_badge variant="neutral" size="sm">{model.source}</.dm_badge>
+            <.dm_badge variant="neutral" size="sm" soft>{model.source}</.dm_badge>
           </:col>
           <:col :let={model} label={dgettext("admin", "API surfaces")}>
             <div class="flex flex-wrap gap-2">
@@ -1104,6 +1116,7 @@ defmodule Backplane.Admin.ProviderShowLive do
                     else: "neutral"
                 }
                 size="sm"
+                soft
               >
                 {if surface_enabled?(model, api),
                   do: dgettext("admin", "%{api} on", api: api_label(api.api_surface)),
@@ -1112,11 +1125,10 @@ defmodule Backplane.Admin.ProviderShowLive do
             </div>
           </:col>
           <:col :let={model} label={dgettext("admin", "Routing")}>
-            <div :if={google_model_metadata(model, @provider)} class="flex flex-wrap gap-2">
-              <.dm_badge variant="success" size="sm">{dgettext("admin", "Native Google GenerateContent")}</.dm_badge>
-              <.dm_badge variant="neutral" size="sm">{dgettext("admin", "Translation unavailable")}</.dm_badge>
-            </div>
-            <span :if={!google_model_metadata(model, @provider)} class="text-on-surface-variant">{dgettext("admin", "Unknown")}</span>
+            {if @google_metadata[model.id], do: dgettext("admin", "Native Google GenerateContent"), else: dgettext("admin", "Unknown")}
+          </:col>
+          <:col :if={@google_apis != []} :let={model} label={dgettext("admin", "Translation")}>
+            {if @google_metadata[model.id], do: dgettext("admin", "Translation unavailable"), else: dgettext("admin", "Unknown")}
           </:col>
           <:col :let={model} label={dgettext("common", "Actions")}>
             <div class="flex items-center gap-1">
@@ -1216,30 +1228,13 @@ defmodule Backplane.Admin.ProviderShowLive do
     """
   end
 
-  attr(:metadata, :map, required: true)
-
-  defp google_model_metadata(assigns) do
-    ~H"""
-    <dl class="mt-2 space-y-1 text-xs text-on-surface-variant">
-      <div>{dgettext("admin", "Native resource:")} <code>{metadata_value(@metadata, ["name", "resource_name"])}</code></div>
-      <div>{dgettext("admin", "Input token limit: %{value}", value: metadata_value(@metadata, ["inputTokenLimit", "context_window"]))}</div>
-      <div>{dgettext("admin", "Output token limit: %{value}", value: metadata_value(@metadata, ["outputTokenLimit", "max_output_tokens"]))}</div>
-      <div>{dgettext("admin", "Supported methods: %{value}", value: metadata_list(@metadata, "supportedGenerationMethods"))}</div>
-      <div>{dgettext("admin", "Advanced capabilities: Unknown")}</div>
-    </dl>
-    """
-  end
-
   defp antigravity_model_metadata(model, provider) do
     api_ids =
       provider.apis
       |> Enum.filter(&(&1.api_surface == :antigravity))
       |> MapSet.new(& &1.id)
 
-    case Enum.filter(model.surfaces || [], &MapSet.member?(api_ids, &1.provider_api_id)) do
-      [] -> nil
-      surfaces -> Enum.reduce(surfaces, model.metadata || %{}, &Map.merge(&2, &1.metadata || %{}))
-    end
+    model_metadata(model, api_ids)
   end
 
   attr(:metadata, :map, required: true)
@@ -1289,7 +1284,7 @@ defmodule Backplane.Admin.ProviderShowLive do
 
   defp model_form(assigns) do
     ~H"""
-    <.form for={@form} phx-submit={@submit} phx-change={@change} class="space-y-4">
+    <.form id={"provider-#{@submit}-form"} for={@form} phx-submit={@submit} phx-change={@change} class="space-y-4">
       <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div>
           <.dm_input

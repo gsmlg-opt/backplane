@@ -375,6 +375,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
     selection ++
       [
         %{id: "name", sort: %{}},
+        %{id: "invocation"},
         %{id: "description"},
         %{id: "slug"},
         %{filter_field: "source_kind", filter_options: sources ++ upstreams},
@@ -749,6 +750,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
                   />
                 </th>
                 <th role="columnheader" scope="col">{dgettext("common", "Name")}</th>
+                <th role="columnheader" scope="col">{dgettext("admin", "Model invocation")}</th>
                 <th role="columnheader" scope="col">{dgettext("common", "Description")}</th>
                 <th role="columnheader" scope="col">{dgettext("admin", "Slug")}</th>
                 <th role="columnheader" scope="col">{dgettext("admin", "Source")}</th>
@@ -775,11 +777,13 @@ defmodule Backplane.Admin.SkillBrowseLive do
                 <td role="cell">
                   <.link
                     patch={~p"/skills/browse/#{skill.id}?#{browse_params(assigns)}"}
-                    class="font-medium text-primary hover:underline no-underline"
+                    class="link font-medium wrap-anywhere"
                   >
                     {skill.name}
                   </.link>
-                  <.manual_only_badge :if={skill.disable_model_invocation} />
+                </td>
+                <td role="cell" data-label={dgettext("admin", "Model invocation")}>
+                  <.invocation_policy manual_only={skill.disable_model_invocation} />
                 </td>
                 <td role="cell" class="max-w-[200px]">
                   <%= if skill.description && skill.description != "" do %>

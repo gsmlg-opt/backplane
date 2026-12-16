@@ -398,13 +398,22 @@ defmodule Backplane.Admin.LogsLiveTest do
       provider_name: "minimax"
     })
 
-    {:ok, _view, html} = live_with_sandbox(conn, "/system/logs/llm")
+    {:ok, view, html} = live_with_sandbox(conn, "/system/logs/llm")
 
     assert html =~ "Client"
     assert html =~ client.name
     assert html =~ ~r/<th[^>]*>\s*Client\s*<\/th>.*<th[^>]*>\s*Provider\s*<\/th>/s
     assert html =~ "minimax"
-    assert html =~ "minimax/MiniMax-M3 (fast)"
+
+    assert has_element?(
+             view,
+             "#llm-logs-table td[data-label='Model'] a[data-grid-value=fast]",
+             "fast"
+           )
+
+    assert has_element?(view, "#llm-logs-table td[data-label='Model'] a", "minimax/MiniMax-M3")
+    assert has_element?(view, "#llm-logs-table td[data-label='Resolved model']", "MiniMax-M3")
+    refute has_element?(view, "#llm-logs-table td[data-label='Resolved model']", "fast")
     refute html =~ "minimax/MiniMax-M3 (minimax/MiniMax-M3)"
     assert html =~ "Input Tokens"
     assert html =~ "Cached Tokens"
@@ -919,7 +928,9 @@ defmodule Backplane.Admin.LogsLiveTest do
     assert html =~
              ~r/<th[^>]*>\s*Client\s*<\/th>.*<th[^>]*>\s*Provider\s*<\/th>.*<th[^>]*>\s*Method\s*<\/th>.*<th[^>]*>\s*Tool\s*<\/th>/s
 
-    assert html =~ "MCP Inspector 2.4.0"
+    assert has_element?(view, "#mcp-logs-table td[data-label=Client] button", "MCP Inspector")
+    refute has_element?(view, "#mcp-logs-table td[data-label=Client] button", "2.4.0")
+    assert has_element?(view, "#mcp-logs-table td[data-label='Client version']", "2.4.0")
     assert html =~ "alpha, managed, zeta"
     assert html =~ "alpha::read, managed::now, zeta::list"
     assert html =~ missing_client_id
@@ -966,10 +977,11 @@ defmodule Backplane.Admin.LogsLiveTest do
     assert has_element?(
              view,
              "#{cell} button[command='toggle-popover'][commandfor='#{popover}']",
-             "MCP Inspector 2.4.0"
+             "MCP Inspector"
            )
 
-    assert has_element?(view, "##{popover}[popover] dd", "MCP Inspector 2.4.0")
+    assert has_element?(view, "##{popover}[popover] dd", "MCP Inspector")
+    assert has_element?(view, "#mcp-logs-table td[data-label='Client version']", "2.4.0")
     assert has_element?(view, "##{popover} dd", "2001:db8::20")
     assert has_element?(view, "#mcp-log-client-#{unidentified.id} dd", client_id)
     assert has_element?(view, "#mcp-log-client-#{unidentified.id} dd", "Unavailable")
@@ -1077,6 +1089,9 @@ defmodule Backplane.Admin.LogsLiveTest do
     render_click(view, "jobs-page", %{"current" => "3"})
     assert_patch(view, "/system/logs/jobs?page=3&page_size=10")
     assert has_element?(view, "#jobs-pagination .pagination-next[disabled]")
+    assert has_element?(view, "#jobs-table td[data-label='Attempt']")
+    assert has_element?(view, "#jobs-table td[data-label='Max attempts']")
+    refute has_element?(view, "#jobs-table td[data-label='Attempt']", "/")
     assert has_element?(view, "#jobs-table tbody tr", "PagingFixtures.Worker1")
     refute has_element?(view, "#jobs-table tbody tr", "PagingFixtures.Worker22")
 

@@ -112,21 +112,16 @@ defmodule Backplane.Admin.ProvidersLive do
       <div :if={@providers != []} class="relative overflow-x-auto">
         <.admin_data_grid id="llm-providers-table" data={@providers} hover zebra>
           <:col :let={provider} label={dgettext("admin", "Provider")}>
-            <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <.link
-                  navigate={~p"/llama/providers/#{provider.id}"}
-                  class="truncate font-medium text-primary hover:underline"
-                >
-                  {provider.name}
-                </.link>
-                <.dm_badge variant={provider_enabled_badge(provider.enabled)} size="sm">
-                  {provider_enabled_text(provider.enabled)}
-                </.dm_badge>
-              </div>
-            </div>
+            <.link navigate={~p"/llama/providers/#{provider.id}"} class="break-words font-medium text-on-surface underline decoration-outline underline-offset-2 hover:decoration-current">
+              {provider.name}
+            </.link>
           </:col>
-          <:col :let={provider} label={dgettext("admin", "Preset")} filter_options={preset_filter_options(@providers)}>
+          <:col :let={provider} label={dgettext("common", "Status")} width={104} filter_options={enum_options(:enabled)}>
+            <.dm_badge data-grid-value={to_string(provider.enabled)} variant={provider_enabled_badge(provider.enabled)} size="sm" soft>
+              {provider_enabled_text(provider.enabled)}
+            </.dm_badge>
+          </:col>
+          <:col :let={provider} label={dgettext("admin", "Preset")} width={144} filter_options={preset_filter_options(@providers)}>
             {provider.preset_key || "—"}
           </:col>
           <:col :let={provider} label={dgettext("admin", "Credential")}>

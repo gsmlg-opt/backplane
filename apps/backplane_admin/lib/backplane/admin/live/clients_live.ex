@@ -500,16 +500,14 @@ defmodule Backplane.Admin.ClientsLive do
             <span class="break-all font-medium">{client.name}</span>
           </:col>
           <:col :let={client} label={dgettext("common", "Status")} filter_options={enum_options(:active)}>
-            <div class="flex flex-wrap gap-1">
-              <.dm_badge data-grid-value={to_string(client.active)} variant={if client.active, do: "success", else: "error"} size="sm">
-                {if client.active,
-                  do: dgettext("common", "Active"),
-                  else: dgettext("common", "Inactive")}
-              </.dm_badge>
-              <.dm_badge :if={is_nil(client.token_digest)} variant="warning" size="sm">
-                {dgettext("user", "Not issued")}
-              </.dm_badge>
-            </div>
+            <.dm_badge soft data-grid-value={to_string(client.active)} variant={if client.active, do: "success", else: "error"} size="sm">
+              {if client.active, do: dgettext("common", "Active"), else: dgettext("common", "Inactive")}
+            </.dm_badge>
+          </:col>
+          <:col :let={client} label={dgettext("user", "Token")} filter_options={enum_options([{true, dgettext("user", "Issued")}, {false, dgettext("user", "Not issued")}])}>
+            <.dm_badge data-grid-value={to_string(not is_nil(client.token_digest))} variant={if client.token_digest, do: "neutral", else: "warning"} size="sm" soft>
+              {if client.token_digest, do: dgettext("user", "Issued"), else: dgettext("user", "Not issued")}
+            </.dm_badge>
           </:col>
           <:col :let={client} label={dgettext("user", "Scopes")}>
             <div class="flex flex-wrap gap-1">

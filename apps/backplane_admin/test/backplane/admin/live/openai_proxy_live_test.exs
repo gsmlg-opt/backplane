@@ -73,6 +73,14 @@ defmodule Backplane.Admin.OpenAIProxyLiveTest do
     assert service.default_model == "decision-model"
     assert service.enabled
     assert has_element?(view, "#openai-services-table", "native-openai/decision-model")
+    assert has_element?(view, "#openai-services-table th:nth-child(2)", "Credential")
+    assert has_element?(view, "#openai-services-table td:nth-child(2)", credential)
+    refute has_element?(view, "#openai-services-table td:nth-child(1)", credential)
+    assert has_element?(view, "#openai-services-table th:nth-child(3)", "Model policy")
+    assert has_element?(view, "#openai-services-table td:nth-child(3)", "Allowlist")
+    assert has_element?(view, "#openai-services-table th:nth-child(5)", "Default model")
+    assert has_element?(view, "#openai-services-table td:nth-child(5)", "decision-model")
+    refute has_element?(view, "#openai-services-table td:nth-child(4)", "Default:")
     assert html =~ credential
     refute html =~ "upstream-secret-never-render"
     refute Service.get(speech.id).enabled
@@ -229,13 +237,44 @@ defmodule Backplane.Admin.OpenAIProxyLiveTest do
     assert service.model_policy == :passthrough
     refute service.image_generation_enabled
     assert service.image_edit_enabled
-    assert has_element?(view, "#openai-services-table", "Generation: Off")
+    assert has_element?(view, "#openai-services-table th:nth-child(8)", "Generation")
+
+    assert has_element?(
+             view,
+             "#openai-services-table td:nth-child(8) [data-grid-value='false']",
+             "Disabled"
+           )
+
+    assert has_element?(view, "#openai-services-table th:nth-child(9)", "Image editing")
+
+    assert has_element?(
+             view,
+             "#openai-services-table td:nth-child(9) [data-grid-value='true']",
+             "Enabled"
+           )
+
+    refute has_element?(view, "#openai-services-table td:nth-child(7)", "Generation")
     assert [] = Backplane.LLM.ProviderModel.list_for_provider(provider.id)
 
     assert {:error, :model_unavailable} =
              Service.resolve(:images, "native-openai/arbitrary-image", :image_generation)
 
     assert {:ok, _} = Service.resolve(:images, "native-openai/arbitrary-image", :image_edit)
+
+    {:ok, _} = Service.update(service, %{models: ["inactive-allowlist-entry"]})
+    render_click(view, "refresh_grid")
+
+    assert has_element?(
+             view,
+             "#openai-services-table td[data-label='Model policy']",
+             "Client-supplied model"
+           )
+
+    refute has_element?(
+             view,
+             "#openai-services-table td[data-label='Models']",
+             "inactive-allowlist-entry"
+           )
   end
 
   test "Images can configure Codex OAuth without probing and shows the last MCP result", %{
@@ -298,6 +337,24 @@ defmodule Backplane.Admin.OpenAIProxyLiveTest do
 
     {:ok, reloaded, html} = live(conn, "/llama/openai/images")
     assert has_element?(reloaded, "#openai-services-table", "Last MCP operation")
+    assert has_element?(reloaded, "#openai-services-table td:nth-child(10)", "codex")
+    assert has_element?(reloaded, "#openai-services-table td:nth-child(11)", "decision-model")
+    assert has_element?(reloaded, "#openai-services-table td:nth-child(12)", "generate")
+    assert has_element?(reloaded, "#openai-services-table td:nth-child(13)", "failed")
+    assert has_element?(reloaded, "#openai-services-table td:nth-child(14) time[datetime]")
+
+    assert has_element?(
+             reloaded,
+             "#openai-services-table td:nth-child(15)",
+             "upstream_unauthorized"
+           )
+
+    refute has_element?(
+             reloaded,
+             "#openai-services-table td:nth-child(7)",
+             "upstream_unauthorized"
+           )
+
     assert html =~ "upstream_unauthorized"
     refute html =~ "private-idem"
     refute html =~ "private test payload"

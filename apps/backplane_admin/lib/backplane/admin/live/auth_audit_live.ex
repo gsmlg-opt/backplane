@@ -54,17 +54,25 @@ defmodule Backplane.Admin.AuthAuditLive do
         <.admin_data_grid id="auth-audit-table" data={@events} hover zebra keyword_field="search" filter_event="filter" filter_values={@filters}>
           <:col :let={event} label={dgettext("user", "Event")} filter_field="event_type">
             <div class="font-medium">{event.event_type}</div>
-            <code class="text-xs text-on-surface-variant">{event.id}</code>
+          </:col>
+          <:col :let={event} label={dgettext("user", "Event ID")}>
+            <code class="break-all text-xs text-on-surface-variant">{event.id}</code>
           </:col>
           <:col :let={event} label={dgettext("user", "Severity")} filter_field="severity"
             filter_options={for severity <- ~w(info warning error), do: %{value: severity, label: severity}}>
             <.dm_badge variant={severity_variant(event.severity)}>{event.severity}</.dm_badge>
           </:col>
-          <:col :let={event} label={dgettext("user", "Actor")}>
-            <span class="text-sm">{actor_label(event)}</span>
+          <:col :let={event} label={dgettext("user", "Actor type")}>
+            {event.actor_type || dgettext("user", "system")}
           </:col>
-          <:col :let={event} label={dgettext("user", "Target")} filter_field="target_type">
-            <span class="text-sm">{target_label(event)}</span>
+          <:col :let={event} label={dgettext("user", "Actor ID")}>
+            <code class="break-all text-xs">{event.actor_id || "—"}</code>
+          </:col>
+          <:col :let={event} label={dgettext("user", "Target type")} filter_field="target_type">
+            {event.target_type || dgettext("common", "none")}
+          </:col>
+          <:col :let={event} label={dgettext("user", "Target ID")}>
+            <code class="break-all text-xs">{event.target_id || "—"}</code>
           </:col>
           <:col :let={event} label={dgettext("user", "Metadata")}>
             <span class="text-sm text-on-surface-variant">{metadata_summary(event.metadata)}</span>
@@ -77,14 +85,6 @@ defmodule Backplane.Admin.AuthAuditLive do
     </div>
     """
   end
-
-  defp actor_label(%{actor_type: nil}), do: dgettext("user", "system")
-  defp actor_label(%{actor_type: type, actor_id: nil}), do: type
-  defp actor_label(%{actor_type: type, actor_id: id}), do: "#{type}:#{id}"
-
-  defp target_label(%{target_type: nil}), do: dgettext("common", "none")
-  defp target_label(%{target_type: type, target_id: nil}), do: type
-  defp target_label(%{target_type: type, target_id: id}), do: "#{type}:#{id}"
 
   defp metadata_summary(metadata) when metadata == %{}, do: dgettext("common", "none")
 

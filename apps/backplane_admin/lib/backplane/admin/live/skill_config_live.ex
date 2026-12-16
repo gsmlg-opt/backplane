@@ -352,11 +352,13 @@ defmodule Backplane.Admin.SkillConfigLive do
           </:col>
           <:col :let={skill} label={dgettext("admin", "Skill")} class="min-w-36 wrap-anywhere">
             {skill.name}
-            <Backplane.Admin.SkillComponents.manual_only_badge :if={skill.disable_model_invocation} />
+          </:col>
+          <:col :let={skill} label={dgettext("admin", "Model invocation")}>
+            <Backplane.Admin.SkillComponents.invocation_policy manual_only={skill.disable_model_invocation} />
           </:col>
           <:col :let={skill} label={dgettext("admin", "Status")} filter_field="status"
             filter_options={enum_options([{"disabled", dgettext("admin", "Disabled")} | Skill.publication_statuses()])}>
-            <.dm_badge data-grid-value={if skill.enabled, do: skill.publication_status, else: "disabled"} variant={status_variant(skill)} size="sm">
+            <.dm_badge data-grid-value={if skill.enabled, do: skill.publication_status, else: "disabled"} variant={status_variant(skill)} size="sm" soft>
               {if skill.enabled, do: skill.publication_status, else: dgettext("admin", "Disabled")}
             </.dm_badge>
           </:col>
@@ -367,7 +369,7 @@ defmodule Backplane.Admin.SkillConfigLive do
           </:col>
           <:col :let={skill} label={dgettext("admin", "Always return")}>
             <% always_return = always_return?(skill, @loading_tags, @changes) %>
-            <.dm_badge variant={if always_return, do: "primary", else: "neutral"} size="sm" class="whitespace-nowrap">
+            <.dm_badge variant={if always_return, do: "primary", else: "neutral"} size="sm" soft class="whitespace-nowrap">
               {if always_return, do: dgettext("admin", "Always return"), else: dgettext("admin", "Search only")}
             </.dm_badge>
           </:col>

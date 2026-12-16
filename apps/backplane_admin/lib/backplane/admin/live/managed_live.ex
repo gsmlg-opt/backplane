@@ -173,7 +173,8 @@ defmodule Backplane.Admin.ManagedLive do
         <h1 class="text-2xl font-bold">{dgettext("admin", "Managed Services")}</h1>
       </div>
 
-      <.enhance_data_grid id="managed-services-grid" class="overflow-x-auto">
+      <.enhance_data_grid id="managed-services-grid" class="overflow-x-auto"
+        columns={[%{id: "name"}, %{id: "prefix"}, %{id: "description"}, %{id: "status"}, %{id: "tool_count", value_type: "number"}, %{id: "tools"}, %{id: "actions"}]}>
         <table class="min-w-full text-sm">
           <thead class="bg-surface-container-high text-on-surface">
             <tr>
@@ -181,6 +182,7 @@ defmodule Backplane.Admin.ManagedLive do
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Prefix")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Description")}</th>
               <th data-filter-options={JSON.encode!(enum_options(:enabled))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
+              <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Tool count")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Tools")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Actions")}</th>
             </tr>
@@ -197,10 +199,11 @@ defmodule Backplane.Admin.ManagedLive do
                   {if service.enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
                 </.dm_badge>
               </td>
+              <td class="px-3 py-1.5 align-middle" data-grid-value={service.tool_count}>
+                {service.tool_count}
+              </td>
               <td class="px-3 py-1.5 align-middle">
-                <span :if={!service.enabled or service.tools == []} class="text-on-surface-variant">
-                  {dngettext("admin", "1 tool", "%{count} tools", service.tool_count)}
-                </span>
+                <span :if={!service.enabled or service.tools == []} class="text-on-surface-variant">—</span>
                 <div :if={service.enabled and service.tools != []} class="flex flex-wrap gap-1">
                   <.link
                     :for={tool <- service.tools}

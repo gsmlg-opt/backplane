@@ -406,36 +406,64 @@ defmodule Backplane.Admin.OpenAIProxyLive do
         <div :if={@services != []} class="overflow-x-auto">
           <.admin_data_grid style="min-width: 42rem" id="openai-services-table" data={@services} hover zebra>
             <:col :let={service} label={dgettext("admin", "Provider")}>
-              <div class="break-all font-medium">{service.provider.name}</div>
-              <p :if={service.kind == :images} class="text-xs">{image_backend(service.provider)}</p>
-              <div class="break-all text-xs text-on-surface-variant">{dgettext("admin", "Credential: %{name}", name: service.provider.credential)}</div>
+              <span class="break-all font-medium">{service.provider.name}</span>
+            </:col>
+            <:col :let={service} label={dgettext("admin", "Credential")}>
+              <code class="break-all">{service.provider.credential || "—"}</code>
+            </:col>
+            <:col :if={@kind == :images} :let={service} label={dgettext("admin", "Backend")}>
+              {image_backend(service.provider)}
+            </:col>
+            <:col :let={service} label={dgettext("admin", "Model policy")} filter_options={enum_options([{:passthrough, dgettext("admin", "Client-supplied model")}, {:allowlist, dgettext("admin", "Allowlist")}])}>
+              <span data-grid-value={service.model_policy}>
+                {if service.model_policy == :passthrough, do: dgettext("admin", "Client-supplied model"), else: dgettext("admin", "Allowlist")}
+              </span>
             </:col>
             <:col :let={service} label={dgettext("admin", "Models")}>
-              <p :if={service.model_policy == :passthrough} class="text-sm">{dgettext("admin", "Client-supplied model")}</p>
               <code :if={service.model_policy == :allowlist} :for={model <- service.models} class="block break-all text-xs">
                 {service.provider.name}/{model}
               </code>
-              <p :if={@kind != :live && service.default_model} class="mt-1 text-xs text-on-surface-variant">
-                {dgettext("admin", "Default: %{model}", model: service.default_model)}
-              </p>
+              <span :if={service.model_policy != :allowlist or service.models == []}>—</span>
+            </:col>
+            <:col :if={@kind != :live} :let={service} label={dgettext("admin", "Default model")}>
+              <code class="break-all">{service.default_model || "—"}</code>
             </:col>
             <:col :let={service} label={dgettext("common", "Status")} filter_options={enum_options(@status_labels)}>
-              <.dm_badge data-grid-value={@statuses[service.id]} variant={if @statuses[service.id] == :configured, do: "info", else: "neutral"}>
+              <.dm_badge soft size="sm" data-grid-value={@statuses[service.id]} variant={if @statuses[service.id] == :configured, do: "info", else: "neutral"}>
                 {@status_labels[@statuses[service.id]]}
               </.dm_badge>
-              <p :if={service.kind == :images} class="mt-1 text-xs text-on-surface-variant">
-                {dgettext("admin", "Generation: %{state}", state: if(service.image_generation_enabled, do: "On", else: "Off"))}
-                · {dgettext("admin", "Edit: %{state}", state: if(service.image_edit_enabled, do: "On", else: "Off"))}
-              </p>
-              <div :if={service.kind == :images} class="mt-1 break-words text-xs text-on-surface-variant">
-                <%= if operation = @last_operations[service.id] do %>
-                  <p>{dgettext("admin", "Last MCP operation")} · {operation.backend}/{operation.model}</p>
-                  <p>{operation.action} · {operation.status} · <time datetime={DateTime.to_iso8601(operation.updated_at)}>{Calendar.strftime(operation.updated_at, "%Y-%m-%d %H:%M UTC")}</time></p>
-                  <code :if={operation.error_code}>{operation.error_code}</code>
-                <% else %>
-                  <p>{dgettext("admin", "Upstream image access unverified")}</p>
-                <% end %>
-              </div>
+            </:col>
+            <:col :if={@kind == :images} :let={service} label={dgettext("admin", "Generation")} filter_options={enum_options(:enabled)}>
+              <.dm_badge soft data-grid-value={to_string(service.image_generation_enabled)} variant={if service.image_generation_enabled, do: "success", else: "neutral"} size="sm">
+                {if service.image_generation_enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
+              </.dm_badge>
+            </:col>
+            <:col :if={@kind == :images} :let={service} label={dgettext("admin", "Image editing")} filter_options={enum_options(:enabled)}>
+              <.dm_badge soft data-grid-value={to_string(service.image_edit_enabled)} variant={if service.image_edit_enabled, do: "success", else: "neutral"} size="sm">
+                {if service.image_edit_enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}
+              </.dm_badge>
+            </:col>
+            <:col :if={@kind == :images} :let={service} label={dgettext("admin", "Last MCP backend")}>
+              {get_in(@last_operations, [service.id, :backend]) || "—"}
+            </:col>
+            <:col :if={@kind == :images} :let={service} label={dgettext("admin", "Last MCP model")}>
+              <code class="break-all">{get_in(@last_operations, [service.id, :model]) || "—"}</code>
+            </:col>
+            <:col :if={@kind == :images} :let={service} label={dgettext("admin", "Last MCP action")}>
+              {get_in(@last_operations, [service.id, :action]) || "—"}
+            </:col>
+            <:col :if={@kind == :images} :let={service} label={dgettext("admin", "Last MCP operation status")}>
+              {get_in(@last_operations, [service.id, :status]) || dgettext("admin", "Upstream image access unverified")}
+            </:col>
+            <:col :if={@kind == :images} :let={service} label={dgettext("admin", "Last MCP update")} value_type="timestamp">
+              <%= if operation = @last_operations[service.id] do %>
+                <time datetime={DateTime.to_iso8601(operation.updated_at)}>{Calendar.strftime(operation.updated_at, "%Y-%m-%d %H:%M UTC")}</time>
+              <% else %>
+                —
+              <% end %>
+            </:col>
+            <:col :if={@kind == :images} :let={service} label={dgettext("admin", "Last MCP error")}>
+              <code class="break-all">{get_in(@last_operations, [service.id, :error_code]) || "—"}</code>
             </:col>
             <:col :let={service} label={dgettext("common", "Actions")}>
               <div class="flex items-center gap-1">

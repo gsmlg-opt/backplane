@@ -89,7 +89,7 @@ defmodule Backplane.Admin.PluginsLive do
 
   def handle_event("table-filter", params, %{assigns: %{live_action: action}} = socket)
       when action in [:marketplace, :upstreams] do
-    fields = if action == :marketplace, do: ~w(source), else: ~w(status sync)
+    fields = if action == :marketplace, do: ~w(source), else: ~w(builtin status sync)
     filters = GridQuery.filters(params, [], fields)
 
     {:noreply,
@@ -576,6 +576,7 @@ defmodule Backplane.Admin.PluginsLive do
         :upstreams ->
           socket.assigns.sources
           |> upstream_rows()
+          |> matching_rows(socket.assigns.list_filters["builtin"], &to_string(&1.builtin))
           |> matching_rows(socket.assigns.list_filters["status"], &to_string(&1.enabled))
           |> matching_rows(
             socket.assigns.list_filters["sync"],
@@ -1063,10 +1064,13 @@ defmodule Backplane.Admin.PluginsLive do
         <div class="overflow-x-auto">
           <.admin_data_grid id="plugin-sources" data={@list_page.rows} class="!w-max min-w-full" compact hover zebra pagination={false} filter_event="table-filter" filter_values={@list_filters}>
             <:col :let={row} label={dgettext("admin", "Source")} class="whitespace-nowrap">
-              <div class="flex items-center gap-2">
-                <span class="font-medium">{row.name}</span>
-                <.dm_badge :if={row.builtin} variant="neutral">{dgettext("admin", "Built-in")}</.dm_badge>
-              </div>
+              <span class="font-medium">{row.name}</span>
+            </:col>
+            <:col :let={row} label={dgettext("common", "Type")} filter_field="builtin"
+              filter_options={enum_options([{true, dgettext("admin", "Built-in")}, {false, dgettext("admin", "Custom")}])}>
+              <.dm_badge data-grid-value={to_string(row.builtin)} variant="neutral" size="sm" soft>
+                {if row.builtin, do: dgettext("admin", "Built-in"), else: dgettext("admin", "Custom")}
+              </.dm_badge>
             </:col>
             <:col :let={row} label={dgettext("admin", "Description")} class="min-w-56 max-w-xs">
               {upstream_text(row.description)}

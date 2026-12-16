@@ -294,7 +294,9 @@ defmodule Backplane.Admin.EndpointsLive do
             </:toolbar>
             <:col :let={endpoint} id="name" label={dgettext("common", "Name")} pin="left" width={128}>
               <div class="break-words font-medium">{endpoint.name}</div>
-              <p :if={endpoint.description} class="text-xs text-on-surface-variant">{endpoint.description}</p>
+            </:col>
+            <:col :let={endpoint} label={dgettext("admin", "Description")}>
+              <span class="break-words text-on-surface-variant">{endpoint.description || "—"}</span>
             </:col>
             <:col :let={endpoint} label={dgettext("admin", "Features")}>
               <div class="flex flex-wrap gap-1">
@@ -304,10 +306,16 @@ defmodule Backplane.Admin.EndpointsLive do
                   {dgettext("admin", "None")}
                 </span>
               </div>
-              <div :for={url <- urls(endpoint)} id={"endpoint-urls-#{endpoint.name}-#{String.downcase(url.feature)}"} class="mt-2 min-w-0">
+            </:col>
+            <:col :let={endpoint} label={dgettext("admin", "URLs")}>
+              <div :for={url <- urls(endpoint)} id={"endpoint-urls-#{endpoint.name}-#{String.downcase(url.feature)}"}>
                 <code class="block break-all text-xs">{url.url}</code>
-                <code class="block break-all text-xs text-on-surface-variant">{url.metadata}</code>
               </div>
+            </:col>
+            <:col :let={endpoint} label={dgettext("admin", "Metadata URLs")}>
+              <code :for={url <- urls(endpoint)} id={"endpoint-metadata-#{endpoint.name}-#{String.downcase(url.feature)}"} class="block break-all text-xs text-on-surface-variant">
+                {url.metadata}
+              </code>
             </:col>
             <:col :let={endpoint} label={dgettext("admin", "MCP services")}>
               <code :for={prefix <- endpoint.mcp_prefixes} class="block text-xs">{prefix}</code>

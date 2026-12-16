@@ -99,6 +99,18 @@ defmodule Backplane.Admin.SkillLiveTest do
                )
 
         refute has_element?(list, "#{table} tr:has(a[href*='automatic']) #{badge}")
+        refute has_element?(list, "#{table} td:has(a[href*='manual-only']) #{badge}")
+
+        assert has_element?(
+                 list,
+                 "#{table} tr:has(a[href*='manual-only']) td[data-label='Model invocation'] #{badge}"
+               )
+
+        assert has_element?(
+                 list,
+                 "#{table} tr:has(a[href*='automatic']) td[data-label='Model invocation']",
+                 "Allowed"
+               )
 
         path = "/skills/#{page}/#{URI.encode_www_form(skill.id)}"
         {:ok, detail, _} = live(conn, path)
@@ -146,7 +158,7 @@ defmodule Backplane.Admin.SkillLiveTest do
       })
 
       {:ok, view, _html} = live(conn, "/skills/browse")
-      source_column = "#skills-browse-table tbody tr > td:nth-child(5)"
+      source_column = "#skills-browse-table tbody tr > td:nth-child(6)"
 
       assert has_element?(view, source_column, "upstream:Browser Tools")
       assert has_element?(view, source_column, "GitHub")
@@ -949,7 +961,17 @@ defmodule Backplane.Admin.SkillLiveTest do
       assert has_element?(view, ~s(#select-source-#{source.id}[data-grid-row-id="#{source.id}"]))
       assert has_element?(view, ~s(#skill-upstream-table a[href="#{source.url}"]), source.url)
       assert has_element?(view, ~s(#skill-upstream-table [data-grid-value="partial"]), "partial")
-      assert has_element?(view, "#skill-upstream-table details", "File missing")
+      assert has_element?(view, ~s(#skill-upstream-table td[data-label="Source type"]), "github")
+      assert has_element?(view, ~s(#skill-upstream-table td[data-label="Branch"]), "main")
+      assert has_element?(view, ~s(#skill-upstream-table td[data-label="Path"]), "skills/")
+
+      assert has_element?(
+               view,
+               ~s(#skill-upstream-table td[data-label="Sync error"] details),
+               "File missing"
+             )
+
+      refute has_element?(view, ~s(#skill-upstream-table td[data-label="Status"]), "File missing")
     end
 
     test "sync all repairs tags and attempts every source even after leaving the page", %{

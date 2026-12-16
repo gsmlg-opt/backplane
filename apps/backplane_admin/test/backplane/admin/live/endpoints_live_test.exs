@@ -50,7 +50,9 @@ defmodule Backplane.Admin.EndpointsLiveTest do
     assert endpoint.enabled
     assert endpoint.mcp_prefixes == ["day"]
     assert has_element?(view, "#endpoints-table-grid [data-grid-toolbar] #add-endpoint[aria-label]")
-    assert has_element?(view, "#endpoints-table", "chatgpt")
+    assert has_element?(view, "#endpoints-table td[data-label=Name]", "chatgpt")
+    assert has_element?(view, "#endpoints-table td[data-label=Description]", "ChatGPT")
+    refute has_element?(view, "#endpoints-table td[data-label=Name]", "ChatGPT")
     assert has_element?(view, "#endpoints-table", "Enabled")
     assert has_element?(view, "#endpoints-table", "All clients")
 
@@ -176,9 +178,25 @@ defmodule Backplane.Admin.EndpointsLiveTest do
   test "URLs are shown only for enabled features", %{conn: conn} do
     create!(%{mcp_enabled: true})
     {:ok, view, _} = live(conn, "/system/endpoints")
-    assert has_element?(view, "#endpoint-urls-chatgpt-mcp code", "/endpoints/chatgpt/mcp")
-    assert has_element?(view, "#endpoint-urls-chatgpt-mcp code", "oauth-protected-resource")
+    assert has_element?(view, "td[data-label=Features]", "MCP")
+    refute has_element?(view, "td[data-label=Features] code")
+
+    assert has_element?(
+             view,
+             "td[data-label='URLs'] #endpoint-urls-chatgpt-mcp code",
+             "/endpoints/chatgpt/mcp"
+           )
+
+    refute has_element?(view, "td[data-label='URLs']", "oauth-protected-resource")
+
+    assert has_element?(
+             view,
+             "td[data-label='Metadata URLs'] #endpoint-metadata-chatgpt-mcp",
+             "oauth-protected-resource"
+           )
+
     refute has_element?(view, "#endpoint-urls-chatgpt-llm")
+    refute has_element?(view, "#endpoint-metadata-chatgpt-llm")
   end
 
   test "allowlisted entries missing from options show Unavailable and stay selected", %{

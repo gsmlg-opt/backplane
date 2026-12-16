@@ -307,32 +307,36 @@ defmodule Backplane.Admin.CodexCatalogLive do
         <div class="overflow-x-auto">
           <.admin_data_grid id="codex-catalog-table" data={@entries} hover zebra>
             <:col :let={entry} label={dgettext("admin", "Model")}>
-              <div class="min-w-40 font-medium">{entry.public_model_id}</div>
-              <div class="text-xs text-on-surface-variant">{entry.display_name || dgettext("admin", "No display name")}</div>
+              <code class="break-all">{entry.public_model_id}</code>
+            </:col>
+            <:col :let={entry} label={dgettext("admin", "Display name")}>
+              {entry.display_name || dgettext("admin", "No display name")}
             </:col>
             <:col :let={entry} label={dgettext("admin", "Provider")}>
-              <div class="min-w-40">{source_provider(entry.source_model)}</div>
-              <code class="text-xs text-on-surface-variant">{entry.source_model}</code>
+              {source_provider(entry.source_model)}
+            </:col>
+            <:col :let={entry} label={dgettext("admin", "Source model")}>
+              <code class="break-all text-xs">{entry.source_model}</code>
             </:col>
             <:col :let={entry} label={dgettext("admin", "Context")}>{context_window(entry)}</:col>
             <:col :let={entry} label={dgettext("admin", "Reasoning")}><span class="text-xs">{reasoning_summary(entry)}</span></:col>
             <:col :let={entry} label={dgettext("admin", "Exposure")} filter_options={enum_options([dgettext("admin", "Exposed"), dgettext("admin", "Hidden"), dgettext("admin", "Unavailable"), dgettext("admin", "Legacy entry")])}>
-              <div class="flex items-center gap-2">
+              <% exposure = status(entry, @invalid_entries) %>
+              <span class="text-xs whitespace-nowrap" data-grid-value={exposure}>{exposure}</span>
+            </:col>
+            <:col :let={entry} label={dgettext("common", "Actions")}>
+              <div class="flex items-center gap-1">
                 <.dm_tooltip :let={tooltip_attrs} content={if entry.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
                   <.dm_btn {tooltip_attrs} type="button" size="xs" shape="circle" variant={if entry.enabled, do: "success", else: "outline"} phx-click="toggle" phx-value-id={entry.id} disabled={@busy != nil or (not imported?(entry) and not entry.enabled)} aria-label={if entry.enabled, do: dgettext("admin", "Disable %{name}", name: entry.public_model_id), else: dgettext("admin", "Enable %{name}", name: entry.public_model_id)}>
                     <.dm_mdi name={if entry.enabled, do: "check", else: "minus"} class="h-4 w-4" />
                   </.dm_btn>
                 </.dm_tooltip>
-                <% exposure = status(entry, @invalid_entries) %>
-                <span class="text-xs whitespace-nowrap" data-grid-value={exposure}>{exposure}</span>
+                <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Remove")} position="bottom">
+                  <.dm_btn {tooltip_attrs} type="button" size="xs" shape="circle" variant="error" phx-click="delete" phx-value-id={entry.id} disabled={@busy != nil} data-confirm={dgettext("admin", "Remove this Codex catalog entry?")} aria-label={dgettext("admin", "Remove %{name}", name: entry.public_model_id)}>
+                    <.dm_mdi name="delete" class="h-4 w-4" />
+                  </.dm_btn>
+                </.dm_tooltip>
               </div>
-            </:col>
-            <:col :let={entry} label={dgettext("common", "Actions")}>
-              <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Remove")} position="bottom">
-                <.dm_btn {tooltip_attrs} type="button" size="xs" shape="circle" variant="error" phx-click="delete" phx-value-id={entry.id} disabled={@busy != nil} data-confirm={dgettext("admin", "Remove this Codex catalog entry?")} aria-label={dgettext("admin", "Remove %{name}", name: entry.public_model_id)}>
-                  <.dm_mdi name="delete" class="h-4 w-4" />
-                </.dm_btn>
-              </.dm_tooltip>
             </:col>
           </.admin_data_grid>
         </div>

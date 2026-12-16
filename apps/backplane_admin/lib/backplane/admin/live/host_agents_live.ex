@@ -592,6 +592,10 @@ defmodule Backplane.Admin.HostAgentsLive do
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Agent Version")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Last Connected")}</th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Last Sync")}</th>
+              <th scope="col" class="px-3 py-2 text-left font-semibold"
+                data-filter-options={JSON.encode!(enum_options(Enum.map(~w(pending success conflict busy failed)a, &{&1, sync_label(&1)})))}>
+                {dgettext("admin", "Sync result")}
+              </th>
               <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Actions")}</th>
             </tr>
           </thead>
@@ -615,8 +619,8 @@ defmodule Backplane.Admin.HostAgentsLive do
               <td class="px-3 py-2 align-top">{entry.connect_ip || "-"}</td>
               <td class="px-3 py-2 align-top">{agent_version(entry)}</td>
               <td class="px-3 py-2 align-top">{relative_time(entry.connected_at)}</td>
-              <td class="px-3 py-2 align-top">
-                {relative_time(entry.last_sync)}
+              <td class="px-3 py-2 align-top">{relative_time(entry.last_sync)}</td>
+              <td class="px-3 py-2 align-top" data-grid-value={@agent_syncs[entry.host.id]}>
                 <div :if={@agent_syncs[entry.host.id]} role="status"
                   class={["text-xs", @agent_syncs[entry.host.id] in [:failed, :busy, :conflict] && "text-error"]}>
                   {sync_label(@agent_syncs[entry.host.id])}
@@ -1135,12 +1139,13 @@ defmodule Backplane.Admin.HostAgentsLive do
                 <th data-filter-options={JSON.encode!(enum_options(memory_runtime_options()))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Runtime")}</th>
                 <th data-filter-options={JSON.encode!(enum_options([dgettext("admin", "Installed"), dgettext("admin", "Invalid")]))} scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Status")}</th>
                 <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Target")}</th>
+                <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("admin", "Next steps")}</th>
                 <th scope="col" class="px-3 py-2 text-left font-semibold">{dgettext("common", "Actions")}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-outline-variant">
               <tr :if={@plugin_rows == []} id="host-plugin-installations-empty">
-                <td colspan="5" class="px-3 py-4 text-center text-on-surface-variant">
+                <td colspan="6" class="px-3 py-4 text-center text-on-surface-variant">
                   {dgettext("admin", "No Memory installations to display.")}
                 </td>
               </tr>
@@ -1154,10 +1159,9 @@ defmodule Backplane.Admin.HostAgentsLive do
                 </td>
                 <td class="px-3 py-2 align-top">
                   <code class="text-xs break-all">{row["target_path"]}</code>
-                  <div :if={next_steps(row) != []} class="mt-2 space-y-1">
-                    <div class="text-xs font-medium">{dgettext("admin", "Next steps")}</div>
-                    <code :for={step <- next_steps(row)} class="block text-xs break-all">{step}</code>
-                  </div>
+                </td>
+                <td class="px-3 py-2 align-top">
+                  <code :for={step <- next_steps(row)} class="block text-xs break-all">{step}</code>
                 </td>
                 <td class="px-3 py-2 align-top">
                   <form id={"remove-plugin-#{row["runtime"]}"} phx-submit="remove_plugin">

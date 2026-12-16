@@ -378,7 +378,12 @@ defmodule Backplane.Admin.PluginsLiveTest do
     refute has_element?(view, "#builtin-marketplaces-heading")
     refute has_element?(view, "#configured-marketplaces-heading")
     preset = hd(Presets.list())
-    assert has_element?(view, "#plugin-sources", preset.name)
+    assert has_element?(view, "#plugin-sources td[data-label=Source]", preset.name)
+    refute has_element?(view, "#plugin-sources td[data-label=Source]", "Built-in")
+    assert has_element?(view, "#plugin-sources td[data-label=Type]", "Built-in")
+    render_hook(view, "table-filter", %{"builtin" => ["false"]})
+    refute has_element?(view, "#plugin-sources td[data-label=Source]", preset.name)
+    render_hook(view, "table-filter", %{"builtin" => ["true"]})
     assert has_element?(view, "#toggle-preset-#{preset.id}")
     refute has_element?(view, "#plugin-source-#{preset.id} [phx-click=delete-source]")
 

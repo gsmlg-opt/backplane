@@ -137,8 +137,11 @@ defmodule Backplane.Admin.LogsLlmLive do
           <:col :let={row} label={dgettext("admin", "Provider")}>{row.provider_name || "-"}</:col>
           <:col :let={row} label={dgettext("admin", "Model")} filter_field="model">
             <.link data-grid-value={row.requested_model || ""} navigate={@current_path <> "/" <> row.id} class="font-mono text-xs text-primary underline">
-              {model_label(row)}
+              {row.requested_model || "-"}
             </.link>
+          </:col>
+          <:col :let={row} label={dgettext("admin", "Resolved model")}>
+            <code class="break-all text-xs">{row.resolved_model || "-"}</code>
           </:col>
           <:col :let={row} label={dgettext("admin", "Protocol")}>{protocol_label(row.api_surface)}</:col>
           <:col :let={row} label={dgettext("admin", "Operation")}>{operation_label(row.operation)}</:col>

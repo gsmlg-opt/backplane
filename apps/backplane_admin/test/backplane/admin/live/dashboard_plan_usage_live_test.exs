@@ -114,13 +114,29 @@ defmodule Backplane.Admin.DashboardPlanUsageLiveTest do
     cred = Repo.get_by!(Backplane.Settings.Credential, name: "minimax-test-cred")
     Backplane.Settings.Credentials.Vault.put(cred)
 
-    {:ok, _view, html} = live(conn, "/dashboard/usage/plans")
+    {:ok, view, html} = live(conn, "/dashboard/usage/plans")
     assert html =~ "My MiniMax Plan"
-    assert html =~ "general"
-    assert html =~ "94% remaining"
-    assert html =~ "88% remaining"
-    assert html =~ "1m 0s left"
-    assert html =~ "4d 14h left"
+    grid = "table[id^='minimax-models-']"
+    assert has_element?(view, "#{grid} td[data-label=Category]", "general")
+
+    assert has_element?(
+             view,
+             "#{grid} td[data-label='Current (5h)'] [data-grid-value='94']",
+             "94% remaining"
+           )
+
+    assert has_element?(
+             view,
+             "#{grid} td[data-label=Weekly] [data-grid-value='88']",
+             "88% remaining"
+           )
+
+    assert has_element?(view, "#{grid} td[data-label='5h time left']", "1m 0s left")
+    assert has_element?(view, "#{grid} td[data-label='Weekly time left']", "4d 14h left")
+
+    for column <- ["5h start", "5h end", "Weekly start", "Weekly end"] do
+      assert has_element?(view, "#{grid} td[data-label='#{column}'] local-time[datetime]")
+    end
   end
 
   test "renders Claude Code OAuth usage windows", %{conn: conn} do

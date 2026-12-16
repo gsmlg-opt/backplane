@@ -31,8 +31,16 @@ defmodule Backplane.Admin.ManagedLiveTest do
   test "renders math in managed services", %{conn: conn} do
     {:ok, _record} = Config.save(%{enabled: true})
 
-    {:ok, _view, html} = live(conn, "/mcp/managed")
+    {:ok, view, html} = live(conn, "/mcp/managed")
 
+    assert has_element?(view, "#managed-services-grid th", "Tool count")
+    tree = Floki.parse_fragment!(html)
+    rows = Floki.find(tree, "#managed-services-grid tbody tr")
+    row = Enum.find(rows, &(Floki.text(Floki.find(&1, "td:first-child")) == "Math"))
+    cells = Floki.find(row, "td")
+    assert Enum.at(cells, 4) |> Floki.text() |> String.trim() == "1"
+    assert Floki.find(Enum.at(cells, 4), "a") == []
+    assert Floki.find(Enum.at(cells, 5), "a[href='/mcp/managed/math/tool/evaluate']") != []
     assert html =~ "Managed Services"
     assert html =~ "Math"
     assert html =~ "math::"

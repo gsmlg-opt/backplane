@@ -592,10 +592,13 @@ defmodule Backplane.Admin.SkillUploadLive do
           </.dm_tooltip>
         </:toolbar>
         <:col :let={skill} label={dgettext("common", "Name")}>
-          <.link patch={~p"/skills/upload/#{skill.id}"} class="font-medium text-primary hover:underline">
+          <.link patch={~p"/skills/upload/#{skill.id}"} class="link font-medium wrap-anywhere">
             {skill.name}
           </.link>
-          <.manual_only_badge :if={skill.disable_model_invocation} />
+        </:col>
+        <:col :let={skill} label={dgettext("admin", "Model invocation")}
+          filter_options={enum_options([dgettext("admin", "Allowed"), dgettext("admin", "Manual only")])}>
+          <.invocation_policy manual_only={skill.disable_model_invocation} />
         </:col>
         <:col :let={skill} label={dgettext("common", "Description")}>
           <div :if={skill.description && skill.description != ""} class="group relative max-w-[240px]">

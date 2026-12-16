@@ -96,10 +96,23 @@ defmodule Backplane.Admin.EmbeddingLiveTest do
         enabled: false
       })
 
-    {:ok, _view, html} = live(conn, "/llama/embedding")
-    assert html =~ "Disabled"
-    assert html =~ "restricted-embedding/allowed-model"
-    refute html =~ "Client-supplied model"
+    {:ok, view, _html} = live(conn, "/llama/embedding")
+    table = "#openai-services-table"
+    assert has_element?(view, "#{table} td[data-label='Status']", "Disabled")
+
+    assert has_element?(
+             view,
+             "#{table} td[data-label='Models']",
+             "restricted-embedding/allowed-model"
+           )
+
+    assert has_element?(
+             view,
+             "#{table} td[data-label='Model policy'] [data-grid-value=allowlist]",
+             "Allowlist"
+           )
+
+    refute has_element?(view, "#{table} tbody", "Client-supplied model")
   end
 
   test "standalone embedding connection forms save and clear a named outbound proxy", %{
@@ -128,6 +141,24 @@ defmodule Backplane.Admin.EmbeddingLiveTest do
     assert [provider] = Embedding.list_providers()
     assert provider.outbound_proxy_id == proxy.id
     [model] = provider.models
+    assert has_element?(view, "#embedding-models-table th:nth-child(2)", "Display name")
+    assert has_element?(view, "#embedding-models-table td:nth-child(1)", "vector-remote/vec")
+    assert has_element?(view, "#embedding-models-table th:nth-child(5)", "Provider status")
+
+    assert has_element?(
+             view,
+             "#embedding-models-table td:nth-child(5) [data-grid-value='true']",
+             "Enabled"
+           )
+
+    assert has_element?(view, "#embedding-models-table th:nth-child(6)", "Model status")
+
+    assert has_element?(
+             view,
+             "#embedding-models-table td:nth-child(6) [data-grid-value='true']",
+             "Enabled"
+           )
+
     view |> element("#edit-embedding-model-#{model.id}") |> render_click()
 
     assert has_element?(

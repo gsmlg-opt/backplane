@@ -116,6 +116,26 @@ defmodule Backplane.Admin.SkillConfigLiveTest do
              Backplane.Admin.Audit.list(%{action: "skill.search_categories_updated"})
   end
 
+  test "skill identity and model invocation policy have separate columns", %{conn: conn} do
+    Repo.insert!(%Skill{
+      id: "skill/manual-config",
+      slug: "manual-config",
+      name: "Manual Config",
+      meta: %{"disable-model-invocation" => true},
+      content: "---\nname: manual-config\ndisable-model-invocation: true\n---\n\nBody"
+    })
+
+    {:ok, view, _} = live(conn, "/skills/config")
+    assert has_element?(view, ~s(td[data-label="Skill"]), "Manual Config")
+    refute has_element?(view, ~s(td[data-label="Skill"] [title="disable-model-invocation: true"]))
+
+    assert has_element?(
+             view,
+             ~s(td[data-label="Model invocation"] [title="disable-model-invocation: true"]),
+             "Manual only"
+           )
+  end
+
   test "validation preserves input and staged Always return selections", %{conn: conn} do
     skill =
       Repo.insert!(%Skill{

@@ -155,8 +155,9 @@ defmodule Backplane.Admin.LogsMcpLive do
       <div :if={!@loading and !@error} id="mcp-logs-table-scroll" class="min-w-0 w-full overflow-x-auto">
         <.admin_data_grid id="mcp-logs-table" data={@records} pagination={false} filter_values={log_grid_filter_values(@filters, @grid_fields)} hover zebra>
           <:col :let={row} label={dgettext("admin", "Client")}>
-            <.client_cell client={client_label(row)} source_ip={row.remote_ip} id={"mcp-log-client-#{row.id}"} />
+            <.client_cell client={client_name(row)} source_ip={row.remote_ip} id={"mcp-log-client-#{row.id}"} />
           </:col>
+          <:col :let={row} label={dgettext("admin", "Client version")}>{row.client_version || "-"}</:col>
           <:col :let={row} label={dgettext("admin", "Provider")} filter_field="upstream_name">{provider_label(row, @tool_call_labels)}</:col>
           <:col :let={row} label={dgettext("admin", "Method")} filter_field="rpc_method">
             <.link data-grid-value={row.rpc_method || ""} navigate={~p"/system/logs/mcp/#{row.id}"} class="font-mono text-xs text-primary underline">
@@ -272,8 +273,10 @@ defmodule Backplane.Admin.LogsMcpLive do
     if is_binary(version) and version != "", do: "#{name} #{version}", else: name
   end
 
-  defp client_label(%{client_id: client_id}) when is_binary(client_id), do: client_id
-  defp client_label(_), do: nil
+  defp client_label(row), do: client_name(row)
+
+  defp client_name(%{client_name: name}) when is_binary(name) and name != "", do: name
+  defp client_name(%{client_id: client_id}), do: client_id
 
   defp provider_label(%{event_id: event_id}, tool_call_labels) do
     case get_in(tool_call_labels, [event_id, :providers]) || [] do

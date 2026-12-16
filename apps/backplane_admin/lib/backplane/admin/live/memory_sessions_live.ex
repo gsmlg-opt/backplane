@@ -65,8 +65,11 @@ defmodule Backplane.Admin.MemorySessionsLive do
           <:col :let={s} label={dgettext("admin", "Events")}>{s.event_count}</:col>
           <:col :let={s} label={dgettext("admin", "Distillation")} filter_options={enum_options([{"", dgettext("common", "None")} | ~w(pending running completed failed blocked)])}>
             <span :if={s.distillation} data-grid-value={s.distillation.status} id={"distill-status-#{s.session.subject_id}"}>
-              {s.distillation.status} ({s.distillation.mode})
+              {s.distillation.status}
             </span>
+          </:col>
+          <:col :let={s} label={dgettext("admin", "Distillation mode")}>
+            <span :if={s.distillation} id={"distill-mode-#{s.session.subject_id}"}>{s.distillation.mode}</span>
           </:col>
           <:col :let={s} label={dgettext("errors", "Error")}>
             <span

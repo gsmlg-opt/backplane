@@ -407,6 +407,17 @@ defmodule Backplane.Admin.AdminSettingsSplitLiveTest do
 
       {:ok, view, _html} = live(conn, "/system/credentials")
 
+      assert has_element?(view, "#credentials-table td[data-label=Kind]", "llm")
+      refute has_element?(view, "#credentials-table td[data-label=Kind]", "anthropic_oauth")
+
+      assert has_element?(
+               view,
+               "#credentials-table td[data-label='Auth Type']",
+               "anthropic_oauth"
+             )
+
+      assert has_element?(view, "#credentials-table td[data-label='Auth Type']", "API Key")
+
       assert has_element?(
                view,
                ~s(a.btn-circle[href="/system/credentials/plain-action-key/edit"][aria-label="Edit plain-action-key"])

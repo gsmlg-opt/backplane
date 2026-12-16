@@ -83,8 +83,9 @@ defmodule Backplane.Admin.ClientsLiveTest do
     row = "#clients-table tbody tr"
     assert has_element?(view, "#clients-table th", "Token issued at")
     assert has_element?(view, "#{row} td", client.name)
-    assert has_element?(view, "#{row} td", "Active")
-    assert has_element?(view, "#{row} td", "Not issued")
+    assert has_element?(view, "#{row} td[data-label=Status]", "Active")
+    refute has_element?(view, "#{row} td[data-label=Status]", "Not issued")
+    assert has_element?(view, "#{row} td[data-label=Token] [data-grid-value=false]", "Not issued")
     assert has_element?(view, "#{row} td", "skill::*")
     assert has_element?(view, "#{row} td", "Never")
     assert has_element?(view, "#toggle-client-#{client.id}[command=show-modal]")

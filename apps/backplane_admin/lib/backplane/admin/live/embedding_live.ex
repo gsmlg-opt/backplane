@@ -259,11 +259,8 @@ defmodule Backplane.Admin.EmbeddingLive do
   defp enabled_variant(true), do: "success"
   defp enabled_variant(false), do: "neutral"
 
-  defp provider_status_text(true), do: dgettext("admin", "Provider Enabled")
-  defp provider_status_text(false), do: dgettext("admin", "Provider Disabled")
-
-  defp model_status_text(true), do: dgettext("admin", "Model Enabled")
-  defp model_status_text(false), do: dgettext("admin", "Model Disabled")
+  defp enabled_text(true), do: dgettext("common", "Enabled")
+  defp enabled_text(false), do: dgettext("common", "Disabled")
 
   defp error(assigns) do
     ~H"""
@@ -314,26 +311,26 @@ defmodule Backplane.Admin.EmbeddingLive do
           zebra
         >
           <:col :let={model} label={dgettext("admin", "Model")}>
-            <div class="min-w-0">
-              <code class="block truncate text-sm">{Embedding.model_id(model)}</code>
-              <span class="mt-1 block text-sm text-on-surface-variant">{display_name(model)}</span>
-            </div>
+            <code class="break-all text-sm">{Embedding.model_id(model)}</code>
+          </:col>
+          <:col :let={model} label={dgettext("admin", "Display name")}>
+            {display_name(model)}
           </:col>
           <:col :let={model} label={dgettext("admin", "Provider")}>
             <span class="font-medium">{model.provider.name}</span>
           </:col>
           <:col :let={model} label={dgettext("admin", "Base URL")}>
-            <code class="block max-w-sm truncate text-xs">{model.provider.base_url}</code>
+            <code class="break-all text-xs">{model.provider.base_url}</code>
           </:col>
-          <:col :let={model} label={dgettext("common", "Status")}>
-            <div class="flex flex-wrap gap-2">
-              <.dm_badge variant={enabled_variant(model.provider.enabled)} size="sm">
-                {provider_status_text(model.provider.enabled)}
-              </.dm_badge>
-              <.dm_badge variant={enabled_variant(model.enabled)} size="sm">
-                {model_status_text(model.enabled)}
-              </.dm_badge>
-            </div>
+          <:col :let={model} label={dgettext("admin", "Provider status")} filter_options={enum_options(:enabled)}>
+            <.dm_badge soft data-grid-value={to_string(model.provider.enabled)} variant={enabled_variant(model.provider.enabled)} size="sm">
+              {enabled_text(model.provider.enabled)}
+            </.dm_badge>
+          </:col>
+          <:col :let={model} label={dgettext("admin", "Model status")} filter_options={enum_options(:enabled)}>
+            <.dm_badge soft data-grid-value={to_string(model.enabled)} variant={enabled_variant(model.enabled)} size="sm">
+              {enabled_text(model.enabled)}
+            </.dm_badge>
           </:col>
           <:col :let={model} label={dgettext("common", "Actions")}>
             <div class="flex items-center gap-1">

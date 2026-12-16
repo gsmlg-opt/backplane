@@ -1244,15 +1244,28 @@ defmodule Backplane.Admin.SettingsLive do
     |> Kernel.||(dgettext("errors", "invalid alias"))
   end
 
-  defp device_oauth_auth_type?(auth_type),
-    do:
-      auth_type in [
-        "anthropic_oauth",
-        "openai_oauth",
-        "google_oauth",
-        "xai_oauth",
-        "figma_oauth"
-      ]
+  @device_auth_types ~w(anthropic_oauth openai_oauth google_oauth xai_oauth figma_oauth)
+  @oauth_types ["oauth2_client_credentials" | @device_auth_types]
+
+  defp device_oauth_auth_type?(auth_type), do: auth_type in @device_auth_types
+
+  defp credential_auth_type(%{kind: "script"}), do: nil
+
+  defp credential_auth_type(credential) do
+    case (credential.metadata || %{})["auth_type"] do
+      type when type in [nil, "api_key"] -> "api_key"
+      type when type in @oauth_types -> type
+      _ -> nil
+    end
+  end
+
+  defp auth_type_options do
+    enum_options(Enum.map(["api_key" | @oauth_types], &{&1, auth_type_label(&1)}))
+  end
+
+  defp auth_type_label("api_key"), do: dgettext("admin", "API Key")
+  defp auth_type_label(type) when type in @oauth_types, do: type
+  defp auth_type_label(nil), do: "—"
 
   defp maybe_oauth_status(name, auth_type) do
     if device_oauth_auth_type?(auth_type) do
@@ -1677,24 +1690,12 @@ defmodule Backplane.Admin.SettingsLive do
                   <code>{cred.name}</code>
                 </:col>
                 <:col :let={cred} label={dgettext("admin", "Kind")} filter_options={enum_options(@kind_options)}>
-                  <div class="flex items-center gap-1">
-                    <.dm_badge data-grid-value={cred.kind} variant="neutral">{cred.kind}</.dm_badge>
-                    <.dm_badge
-                      :if={
-                        (cred.metadata || %{})["auth_type"] in [
-                          "anthropic_oauth",
-                          "openai_oauth",
-                          "google_oauth",
-                          "xai_oauth",
-                          "figma_oauth",
-                          "oauth2_client_credentials"
-                        ]
-                      }
-                      variant="info"
-                    >
-                      {(cred.metadata || %{})["auth_type"]}
-                    </.dm_badge>
-                  </div>
+                  <.dm_badge soft size="sm" data-grid-value={cred.kind} variant="neutral">{cred.kind}</.dm_badge>
+                </:col>
+                <:col :let={cred} label={dgettext("admin", "Auth Type")}
+                  filter_options={auth_type_options()}>
+                  <% type = credential_auth_type(cred) %>
+                  <span data-grid-value={type}>{auth_type_label(type)}</span>
                 </:col>
                 <:col :let={cred} label={dgettext("admin", "Hint")}>
                   <code class="text-on-surface-variant">{cred.hint}</code>

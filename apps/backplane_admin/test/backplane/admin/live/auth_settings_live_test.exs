@@ -85,7 +85,7 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
         severity: "info"
       })
 
-    {:ok, _error_event} =
+    {:ok, error_event} =
       Auth.Audit.record(
         "token.refresh_reuse_detected",
         %{actor_type: "oauth_client", actor_id: "client-1"},
@@ -103,6 +103,12 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     assert html =~ "token.refresh_reuse_detected"
     assert html =~ "error"
     refute html =~ "login.success"
+    assert has_element?(view, "#auth-audit-table td[data-label='Event ID']", error_event.id)
+    assert has_element?(view, "#auth-audit-table td[data-label='Actor type']", "oauth_client")
+    assert has_element?(view, "#auth-audit-table td[data-label='Actor ID']", "client-1")
+    assert has_element?(view, "#auth-audit-table td[data-label='Target type']", "oauth_token")
+    assert has_element?(view, "#auth-audit-table td[data-label='Target ID']", "token-1")
+    refute has_element?(view, "#auth-audit-table td[data-label=Event]", error_event.id)
 
     render_hook(view, "filter", %{"severity" => ["info", "error"]})
 
@@ -133,7 +139,16 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     assert html =~ "GSMLG App Backend"
     assert html =~ client.id
     assert html =~ "Client ID + Secret"
-    assert html =~ "PKCE"
+    assert has_element?(view, "#oauth-client-table td[data-label='Client ID']", client.id)
+
+    assert has_element?(
+             view,
+             "#oauth-client-table td[data-label=PKCE] [data-grid-value=true]",
+             "Enabled"
+           )
+
+    refute has_element?(view, "#oauth-client-table td[data-label=Client]", client.id)
+    refute has_element?(view, "#oauth-client-table td[data-label=Type]", "Enabled")
     assert html =~ "app:read"
     assert html =~ "https://backend.gsmlg.test/auth/callback"
     assert has_element?(view, "#oauth-client-table", "MCP")
@@ -336,6 +351,8 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     assert profile.name == "Desktop App"
     assert profile.enabled
     refute has_element?(view, "#oauth-client-table td[data-label='Client'] code", profile.id)
+    refute has_element?(view, "#oauth-client-table td[data-label='Client ID']", profile.id)
+    assert has_element?(view, "#oauth-client-table td[data-label='PKCE']", "—")
 
     view |> element("#edit-oauth-client-profile-#{profile.id}") |> render_click()
     assert_patch(view, "/auth/oauth/clients/profiles/#{profile.id}/edit")
@@ -657,7 +674,8 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     {:ok, view, html} = live(conn, "/auth/oauth/tokens")
 
     assert html =~ "OAuth Tokens"
-    assert html =~ "access_token"
+    assert has_element?(view, "#oauth-token-table td[data-label='Token ID']", token.id)
+    assert has_element?(view, "#oauth-token-table td[data-label='Type']", "access_token")
     assert html =~ "GSMLG Umbrella"
     assert html =~ "token-user@example.com"
     assert html =~ "openid app:read"
@@ -681,8 +699,10 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     {:ok, view, html} = live(conn, "/auth/oauth/tokens")
 
     assert html =~ "Browser Sessions"
-    assert html =~ "Session User"
-    assert html =~ "session-user@example.com"
+    assert has_element?(view, "#auth-session-table td[data-label='Session ID']", session.id)
+    assert has_element?(view, "#auth-session-table td[data-label='User']", "Session User")
+    assert has_element?(view, "#auth-session-table td[data-label='Email']", user.email)
+    refute has_element?(view, "#auth-session-table td[data-label='User']", user.email)
     assert html =~ "Active"
 
     html =
@@ -1021,7 +1041,9 @@ defmodule Backplane.Admin.AuthSettingsLiveTest do
     {:ok, view, _html} = live(conn, "/auth/rbac/roles")
 
     assert has_element?(view, "table#auth-role-table thead th", "Role")
-    assert has_element?(view, "#auth-role-table tbody tr", "default user")
+    assert has_element?(view, "#auth-role-table td[data-label=Role]", "default user")
+    assert has_element?(view, "#auth-role-table td[data-label=Name]", "default_user")
+    refute has_element?(view, "#auth-role-table td[data-label=Role]", "default_user")
     refute has_element?(view, "#auth-role-form")
     view |> element("#add-auth-role", "Add") |> render_click()
 

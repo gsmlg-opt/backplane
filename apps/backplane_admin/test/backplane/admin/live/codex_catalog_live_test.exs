@@ -72,6 +72,15 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
     assert html =~ "First"
     assert html =~ "100000"
 
+    assert has_element?(view, "#codex-catalog-table th:nth-child(2)", "Display name")
+    assert has_element?(view, "#codex-catalog-table td:nth-child(1)", "gpt-ui-a")
+    refute has_element?(view, "#codex-catalog-table td:nth-child(1)", "First")
+    assert has_element?(view, "#codex-catalog-table td:nth-child(2)", "First")
+    assert has_element?(view, "#codex-catalog-table th:nth-child(4)", "Source model")
+    assert has_element?(view, "#codex-catalog-table td:nth-child(4)", "#{provider.name}/gpt-ui-a")
+    refute has_element?(view, "#codex-catalog-table td:nth-child(7) button")
+    assert has_element?(view, "#codex-catalog-table td:nth-child(8) button[phx-click='toggle']")
+
     entry = Enum.find(CodexCatalog.list(), &(&1.public_model_id == "gpt-ui-a"))
     assert entry.metadata["codex_raw"] == model("gpt-ui-a", "First", 100_000)
     assert entry.source_model == "#{provider.name}/gpt-ui-a"

@@ -776,6 +776,15 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     view |> element("#configure-host-skills") |> render_click()
     row = "#host-skill-catalog tr"
     assert has_element?(view, row, ~r/Manual Helper.*Manual only.*Unknown/s)
+    refute has_element?(view, "#host-skill-catalog td[data-label=Skill]", "Manual only")
+
+    assert has_element?(
+             view,
+             "#host-skill-catalog td[data-label='Model invocation']",
+             "Manual only"
+           )
+
+    assert has_element?(view, "#host-skill-catalog td[data-label='Model invocation']", "Allowed")
     refute has_element?(view, "#host-skill-catalog input[type=checkbox]")
     refute has_element?(view, row, ~r/Another skill.*Manual only/s)
 
@@ -1029,7 +1038,12 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
 
     {:ok, view, _html} = live(conn, "/mcp/agent/proxied")
     assert has_element?(view, "a[aria-current=page]", "Proxied")
-    assert has_element?(view, "#proxied-mcp-catalog")
+    assert has_element?(view, "#proxied-mcp-catalog th", "Source availability")
+    row = ~s(tr[id="proxied-managed:proxy_fixture"])
+    assert has_element?(view, row <> " td:nth-child(4) [data-grid-value=managed]", "Managed")
+    refute has_element?(view, row <> " td:nth-child(4)", "Available")
+    assert has_element?(view, row <> " td:nth-child(5)[data-grid-value=true]", "Available")
+    assert has_element?(view, row <> " td:nth-child(6)[data-proxied=false]", "Disabled")
     refute has_element?(view, "#proxied-mcp-host")
 
     for operation <- ~w(enable disable) do
@@ -1134,6 +1148,8 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, "#host-agents-table", "offline-host")
     assert html =~ "203.0.113.7"
     assert html =~ "0.1.0"
+    assert has_element?(view, "#host-agents-table th:nth-child(7)", "Last Sync")
+    assert has_element?(view, "#host-agents-table th:nth-child(8)", "Sync result")
     refute has_element?(view, "#host-agents-table th", "Targets")
     refute has_element?(view, "#host-agents-table td", "agents, commands")
     assert html =~ ~s(href="/system/host-agents/#{host.id}/overview")
@@ -1611,7 +1627,15 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
 
     assert has_element?(
              view,
-             "#host-agent-plugins-table code",
+             "#installed-plugin-claude_code td:nth-child(4)",
+             "/d/plugins/claude"
+           )
+
+    refute has_element?(view, "#installed-plugin-claude_code td:nth-child(4)", "marketplace add")
+
+    assert has_element?(
+             view,
+             "#installed-plugin-claude_code td:nth-child(5) code",
              "claude plugin marketplace add /d/plugins/claude"
            )
   end

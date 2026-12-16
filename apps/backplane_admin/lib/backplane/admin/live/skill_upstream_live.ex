@@ -747,18 +747,19 @@ defmodule Backplane.Admin.SkillUpstreamLive do
           <span class="font-medium wrap-anywhere">{source.name}</span>
         </:col>
         <:col :let={source} id="repository" label={dgettext("admin", "Repository URL")}>
-          <div class="flex min-w-0 items-center gap-1">
-            <a href={source.url} title={source.url} target="_blank" rel="noopener noreferrer" class="truncate underline decoration-outline-variant underline-offset-2 hover:decoration-current">
-              {source.url}
-            </a>
-            <.dm_badge variant="neutral" soft size="sm" class="shrink-0">{source.source_type}</.dm_badge>
-          </div>
+          <a href={source.url} title={source.url} target="_blank" rel="noopener noreferrer" class="wrap-anywhere underline decoration-outline-variant underline-offset-2 hover:decoration-current">
+            {source.url}
+          </a>
         </:col>
-        <:col :let={source} id="branch_path" label={dgettext("admin", "Branch / path")} width={128}>
-          <code class="text-xs">
-            {source.branch}
-            <span :if={source.path_prefix not in [nil, ""]} class="text-on-surface-variant">{source.path_prefix}</span>
-          </code>
+        <:col :let={source} id="source_type" label={dgettext("admin", "Source type")} width={100}
+          filter_options={source_filter_options(Enum.map(@sources, & &1.source_type))}>
+          <.dm_badge variant="neutral" soft size="sm">{source.source_type}</.dm_badge>
+        </:col>
+        <:col :let={source} id="branch" label={dgettext("admin", "Branch")} width={128}>
+          <code class="text-xs">{source.branch}</code>
+        </:col>
+        <:col :let={source} id="path" label={dgettext("admin", "Path")} width={128}>
+          <code class="text-xs">{if source.path_prefix in [nil, ""], do: "—", else: source.path_prefix}</code>
         </:col>
         <:col :let={source} id="sync_tags" label={dgettext("admin", "Sync Tags")} width={92} class="break-words">
           {if source.sync_tags in [nil, []], do: "—", else: tags_to_string(source.sync_tags)}
@@ -776,10 +777,13 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             {source.last_sync_status}
           </.dm_badge>
           <span :if={!source.last_sync_status} data-grid-value="">—</span>
+        </:col>
+        <:col :let={source} id="sync_error" label={dgettext("admin", "Sync error")} width={180}>
           <details :if={source.last_sync_error} class="mt-1 max-w-xs text-xs text-error">
             <summary class="cursor-pointer">{dgettext("admin", "Sync error")}</summary>
             <p class="mt-1 break-all">{source.last_sync_error}</p>
           </details>
+          <span :if={!source.last_sync_error}>—</span>
         </:col>
         <:col :let={source} id="actions" label={dgettext("common", "Actions")} pin="right" width={72}>
           <div class="flex items-center gap-1">

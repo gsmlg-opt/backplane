@@ -482,6 +482,7 @@ defmodule Backplane.Admin.AgentMcpLive do
               <th scope="col" class="px-3 py-2 text-left">{dgettext("common", "Name")}</th>
               <th scope="col" class="px-3 py-2 text-left">{dgettext("admin", "Prefix")}</th>
               <th data-filter-options={JSON.encode!(enum_options([{:managed, dgettext("admin", "Managed")}, {:upstream, dgettext("admin", "Upstream")}]))} scope="col" class="px-3 py-2 text-left">{dgettext("admin", "Source")}</th>
+              <th data-filter-options={JSON.encode!(enum_options([{"true", dgettext("admin", "Available")}, {"false", dgettext("admin", "Source unavailable")}]))} scope="col" class="px-3 py-2 text-left">{dgettext("admin", "Source availability")}</th>
               <th data-filter-options={JSON.encode!(enum_options(:enabled))} scope="col" class="px-3 py-2 text-left">{dgettext("common", "Status")}</th>
             </tr>
           </thead>
@@ -504,7 +505,11 @@ defmodule Backplane.Admin.AgentMcpLive do
                 <.dm_badge data-grid-value={server.kind} variant="info" size="sm">
                   {if server.kind == :managed, do: dgettext("admin", "Managed"), else: dgettext("admin", "Upstream")}
                 </.dm_badge>
-                <.dm_badge :if={!server.enabled} variant="warning" size="sm">{dgettext("admin", "Source unavailable")}</.dm_badge>
+              </td>
+              <td class="px-3 py-1.5" data-grid-value={to_string(server.enabled)}>
+                <.dm_badge variant={if server.enabled, do: "success", else: "warning"} size="sm">
+                  {if server.enabled, do: dgettext("admin", "Available"), else: dgettext("admin", "Source unavailable")}
+                </.dm_badge>
               </td>
               <td class="px-3 py-1.5" data-proxied={to_string(server.proxied)} data-grid-value={to_string(server.proxied)}>
                 <.dm_badge variant={if server.proxied, do: "success", else: "ghost"} size="sm">

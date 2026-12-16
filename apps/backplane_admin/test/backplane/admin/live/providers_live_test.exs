@@ -814,20 +814,59 @@ defmodule Backplane.Admin.ProvidersLiveTest do
       assert base_url == OpenAICodex.default_backend_base_url()
     end
 
-    test "lists the Provider preset, credential and Base URL in separate columns", %{conn: conn} do
+    test "lists Provider activation, preset, credential and Base URL in separate columns", %{
+      conn: conn
+    } do
       {provider, openai, anthropic} = create_provider_with_apis()
 
       {:ok, view, html} = live(conn, "/llama/providers")
 
-      assert has_element?(view, "#llm-providers-table th:nth-child(2)", "Preset")
-      assert has_element?(view, "#llm-providers-table th:nth-child(3)", "Credential")
-      assert has_element?(view, "#llm-providers-table th:nth-child(4)", "Base URL")
-      assert has_element?(view, "#llm-providers-table td:nth-child(2)", provider.preset_key)
-      assert has_element?(view, "#llm-providers-table td:nth-child(3)", provider.credential)
-      assert has_element?(view, "#llm-providers-table td:nth-child(4)", provider.base_url)
+      assert has_element?(view, "#llm-providers-table th:nth-child(2)", "Status")
+      assert has_element?(view, "#llm-providers-table td:nth-child(1)", provider.name)
+      refute has_element?(view, "#llm-providers-table td:nth-child(1)", "Enabled")
+
+      assert has_element?(
+               view,
+               "#llm-providers-table td:nth-child(2) [data-grid-value='true']",
+               "Enabled"
+             )
+
+      assert has_element?(view, "#llm-providers-table th:nth-child(3)", "Preset")
+      assert has_element?(view, "#llm-providers-table th:nth-child(4)", "Credential")
+      assert has_element?(view, "#llm-providers-table th:nth-child(5)", "Base URL")
+      assert has_element?(view, "#llm-providers-table td:nth-child(3)", provider.preset_key)
+      assert has_element?(view, "#llm-providers-table td:nth-child(4)", provider.credential)
+      assert has_element?(view, "#llm-providers-table td:nth-child(5)", provider.base_url)
       refute html =~ openai.base_url
       refute html =~ anthropic.base_url
       assert html =~ ~s(href="/llama/providers/#{provider.id}")
+
+      [columns_json] =
+        Floki.attribute(Floki.parse_document!(html), "#llm-providers-table-grid", "data-columns")
+
+      status_column = Enum.find(JSON.decode!(columns_json), &(&1["label"] == "Status"))
+
+      assert status_column["filter_options"] == [
+               %{"value" => "true", "label" => "Enabled"},
+               %{"value" => "false", "label" => "Disabled"}
+             ]
+
+      view
+      |> element("button[phx-click='toggle_enabled'][phx-value-id='#{provider.id}']")
+      |> render_click()
+
+      refute Provider.get(provider.id).enabled
+
+      assert has_element?(
+               view,
+               "#llm-providers-table td:nth-child(2) [data-grid-value='false']",
+               "Disabled"
+             )
+
+      assert has_element?(
+               view,
+               "button[phx-click='toggle_enabled'][aria-label='Enable #{provider.name}']"
+             )
     end
 
     test "provider detail edits provider and manages models", %{conn: conn} do
@@ -882,6 +921,10 @@ defmodule Backplane.Admin.ProvidersLiveTest do
       assert model.display_name == "Provider Model A"
       assert model.enabled
       assert render(view) =~ "provider-models-table"
+      assert has_element?(view, "#provider-models-table th:nth-child(2)", "Display name")
+      assert has_element?(view, "#provider-models-table td:nth-child(1)", "provider-model-a")
+      refute has_element?(view, "#provider-models-table td:nth-child(1)", "Provider Model A")
+      assert has_element?(view, "#provider-models-table td:nth-child(2)", "Provider Model A")
 
       assert %ProviderModelSurface{enabled: true} =
                ProviderModelSurface.get_by_model_and_api(model.id, openai_api.id)
@@ -1053,7 +1096,7 @@ defmodule Backplane.Admin.ProvidersLiveTest do
           metadata: %{}
         })
 
-      {:ok, _view, html} = live(conn, "/llama/providers/#{provider.id}/models")
+      {:ok, view, html} = live(conn, "/llama/providers/#{provider.id}/models")
 
       assert html =~ "Directory refresh"
       assert html =~ "API version: v1beta"
@@ -1064,11 +1107,30 @@ defmodule Backplane.Admin.ProvidersLiveTest do
       assert html =~ "Native Google GenerateContent"
       assert html =~ "Translation unavailable"
       assert html =~ "models/gemini-3-pro-preview"
-      assert html =~ "Input token limit: 1048576"
-      assert html =~ "Output token limit: 65536"
+      assert has_element?(view, "#provider-models-table th:nth-child(4)", "Input token limit")
+      assert has_element?(view, "#provider-models-table td:nth-child(4)", "1048576")
+      assert has_element?(view, "#provider-models-table th:nth-child(5)", "Output token limit")
+      assert has_element?(view, "#provider-models-table td:nth-child(5)", "65536")
+      refute has_element?(view, "#provider-models-table td:nth-child(1)", "1048576")
       assert html =~ "generateContent"
       assert html =~ "countTokens"
       assert html =~ "Unknown"
+
+      surface = ProviderModelSurface.get_by_model_and_api(model.id, api.id)
+      {:ok, _} = ProviderModelSurface.update(surface, %{metadata: %{"inputTokenLimit" => 8192}})
+      render_click(view, "refresh_grid")
+
+      assert has_element?(
+               view,
+               "#provider-models-table td[data-label='Input token limit']",
+               "8192"
+             )
+
+      refute has_element?(
+               view,
+               "#provider-models-table td[data-label='Input token limit']",
+               "1048576"
+             )
     end
 
     test "provider detail loads openai codex oauth models from api", %{conn: conn} do

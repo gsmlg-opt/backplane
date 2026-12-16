@@ -184,29 +184,29 @@ defmodule Backplane.Admin.DashboardPlanUsageLive do
       <div class="space-y-3">
         <.admin_data_grid id={"minimax-models-#{@plan.id}"} data={@data.models} hover zebra>
           <:col :let={m} label={dgettext("admin", "Category")}>{m.name}</:col>
-          <:col :let={m} label={dgettext("admin", "Current (5h)")}>
-            <div class="space-y-1">
-              <div class="flex items-center gap-2">
-                <.usage_bar_inline used={100 - (m.current_interval_remaining_percent || 0)} total={100} />
-                <span class="text-xs font-medium">{dgettext("admin", "%{percent}% remaining", percent: m.current_interval_remaining_percent)}</span>
-              </div>
-              <div class="text-[10px] text-on-surface-variant flex flex-col gap-0.5">
-                <span :if={m.start_time && m.end_time}>{format_time_range(m.start_time, m.end_time)}</span>
-                <span :if={m.remains_time} class="text-info font-medium">{dgettext("admin", "%{duration} left", duration: format_duration(m.remains_time))}</span>
-              </div>
-            </div>
+          <:col :let={m} label={dgettext("admin", "Current (5h)")} value_type="number">
+            <.remaining_usage percent={m.current_interval_remaining_percent} />
           </:col>
-          <:col :let={m} label={dgettext("admin", "Weekly")}>
-            <div class="space-y-1">
-              <div class="flex items-center gap-2">
-                <.usage_bar_inline used={100 - (m.current_weekly_remaining_percent || 0)} total={100} />
-                <span class="text-xs font-medium">{dgettext("admin", "%{percent}% remaining", percent: m.current_weekly_remaining_percent)}</span>
-              </div>
-              <div class="text-[10px] text-on-surface-variant flex flex-col gap-0.5">
-                <span :if={m.weekly_start_time && m.weekly_end_time}>{format_time_range(m.weekly_start_time, m.weekly_end_time)}</span>
-                <span :if={m.weekly_remains_time} class="text-info font-medium">{dgettext("admin", "%{duration} left", duration: format_duration(m.weekly_remains_time))}</span>
-              </div>
-            </div>
+          <:col :let={m} label={dgettext("admin", "5h start")} value_type="timestamp">
+            <.local_time id={"minimax-#{@plan.id}-#{m.name}-start"} datetime={m.start_time} format="short" />
+          </:col>
+          <:col :let={m} label={dgettext("admin", "5h end")} value_type="timestamp">
+            <.local_time id={"minimax-#{@plan.id}-#{m.name}-end"} datetime={m.end_time} format="short" />
+          </:col>
+          <:col :let={m} label={dgettext("admin", "5h time left")} value_type="number">
+            <.remaining_time ms={m.remains_time} />
+          </:col>
+          <:col :let={m} label={dgettext("admin", "Weekly")} value_type="number">
+            <.remaining_usage percent={m.current_weekly_remaining_percent} />
+          </:col>
+          <:col :let={m} label={dgettext("admin", "Weekly start")} value_type="timestamp">
+            <.local_time id={"minimax-#{@plan.id}-#{m.name}-weekly-start"} datetime={m.weekly_start_time} format="short" />
+          </:col>
+          <:col :let={m} label={dgettext("admin", "Weekly end")} value_type="timestamp">
+            <.local_time id={"minimax-#{@plan.id}-#{m.name}-weekly-end"} datetime={m.weekly_end_time} format="short" />
+          </:col>
+          <:col :let={m} label={dgettext("admin", "Weekly time left")} value_type="number">
+            <.remaining_time ms={m.weekly_remains_time} />
           </:col>
         </.admin_data_grid>
       </div>
@@ -1121,11 +1121,22 @@ defmodule Backplane.Admin.DashboardPlanUsageLive do
 
   defp format_error(other), do: inspect(other)
 
-  defp format_time_range(start_time, end_time) do
-    assigns = %{s: start_time, e: end_time}
-
+  defp remaining_usage(assigns) do
     ~H"""
-    <.local_time datetime={@s} format="short" /> - <.local_time datetime={@e} format="short" />
+    <div :if={is_number(@percent)} data-grid-value={@percent} class="flex flex-wrap items-center gap-2">
+      <.usage_bar_inline used={100 - @percent} total={100} />
+      <span class="text-xs font-medium">{dgettext("admin", "%{percent}% remaining", percent: @percent)}</span>
+    </div>
+    <span :if={is_nil(@percent)}>—</span>
+    """
+  end
+
+  defp remaining_time(assigns) do
+    ~H"""
+    <span :if={@ms} data-grid-value={@ms} class="text-xs font-medium text-info">
+      {dgettext("admin", "%{duration} left", duration: format_duration(@ms))}
+    </span>
+    <span :if={is_nil(@ms)}>—</span>
     """
   end
 

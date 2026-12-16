@@ -356,7 +356,9 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
                 </:col>
                 <:col :let={skill} label={dgettext("admin", "Skill")} class="min-w-36 wrap-anywhere">
                   {skill.name}
-                  <Backplane.Admin.SkillComponents.manual_only_badge :if={Map.get(skill, :disable_model_invocation) == true} />
+                </:col>
+                <:col :let={skill} label={dgettext("admin", "Model invocation")}>
+                  <Backplane.Admin.SkillComponents.invocation_policy manual_only={skill.disable_model_invocation} />
                 </:col>
                 <:col :let={skill} label={dgettext("admin", "On this host")} filter_field="presence"
                   filter_options={enum_options([{"present", dgettext("admin", "Present")}, {"not_found", dgettext("admin", "Not found")}, {"unknown", dgettext("admin", "Unknown")}])}>

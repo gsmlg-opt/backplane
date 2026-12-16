@@ -43,6 +43,14 @@ defmodule Backplane.Admin.MemorySessionsLiveTest do
     {:ok, view, _} = live_with_sandbox(conn, "/memory/sessions")
 
     assert has_element?(view, "#distill-status-#{subject_id}", "failed")
+    refute has_element?(view, "#distill-status-#{subject_id}", "distill")
+
+    assert has_element?(
+             view,
+             "td[data-label='Distillation mode'] #distill-mode-#{subject_id}",
+             "distill"
+           )
+
     assert has_element?(view, "#distill-error-#{subject_id}", "model rejected tools")
 
     view |> element("#distill-retry-#{subject_id}") |> render_click()
