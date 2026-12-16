@@ -6,7 +6,7 @@ defmodule Backplane.McpProtocol.HTTP do
 
   @max_redirects 3
   @fetch_options ~w(http_version ssl socket_opts proxy connect_address telemetry decode_body read_idle_timeout write_idle_timeout response_stream_ack_timeout http1_reuse http1_scope http1_pool_size http1_idle_timeout http2_reuse http2_scope)a
-  @mcp_options ~w(allowed_origin request_timeout receive_timeout connect_timeout max_reconnections default_backoff max_backoff dest proxy_provider)a
+  @mcp_options ~w(allowed_origin request_timeout receive_timeout connect_timeout max_reconnections default_backoff max_backoff dest proxy_provider request_adapter)a
 
   # request_timeout bounds the entire manual redirect chain; receive_timeout maps
   # to Fetch's stream inactivity policy. connect_timeout remains finite and is
@@ -58,6 +58,9 @@ defmodule Backplane.McpProtocol.HTTP do
       not valid_timeout?(Keyword.get(opts, :connect_timeout, 10_000), false) ->
         {:error, {:invalid_http_options, %{option: :connect_timeout}}}
 
+      not valid_adapter?(Keyword.get(opts, :request_adapter)) ->
+        {:error, {:invalid_http_options, %{option: :request_adapter}}}
+
       true ->
         :ok
     end
@@ -66,25 +69,56 @@ defmodule Backplane.McpProtocol.HTTP do
   defp valid_timeout?(:infinity, true), do: true
   defp valid_timeout?(value, _), do: is_integer(value) and value > 0
 
+  defp valid_adapter?(nil), do: true
+
+  defp valid_adapter?({module, _context}) when is_atom(module) do
+    Code.ensure_loaded?(module) and function_exported?(module, :request, 3) and
+      function_exported?(module, :stream_while, 5)
+  end
+
+  defp valid_adapter?(_), do: false
+
   def follow_redirect(request, opts \\ [], attempts \\ @max_redirects) do
-    with :ok <- validate_options(opts),
-         do: buffered_redirect(request, opts, attempts, deadline(opts))
+    with :ok <- validate_request(request, opts) do
+      case Keyword.get(opts, :request_adapter) do
+        {module, context} -> module.request(context, request, opts)
+        nil -> buffered_redirect(request, opts, attempts, deadline(opts))
+      end
+    end
   end
 
   # Authorization endpoints intentionally retain their existing no-redirect policy.
   def request(request, opts \\ []) do
-    with :ok <- validate_options(opts),
-         {:ok, response, completion} <- fetch(request, opts, deadline(opts)),
-         {:ok, body} <- read_body(response, completion) do
-      {:ok, normalize(response, body)}
+    with :ok <- validate_request(request, opts) do
+      case Keyword.get(opts, :request_adapter) do
+        {module, context} -> module.request(context, request, opts)
+        nil -> direct_request(request, opts)
+      end
     end
   end
 
+  defp direct_request(request, opts) do
+    with {:ok, response, completion} <- fetch(request, opts, deadline(opts)),
+         {:ok, body} <- read_body(response, completion),
+         do: {:ok, normalize(response, body)}
+  end
+
   def stream_while(request, acc, callback, opts \\ []) do
-    case validate_options(opts) do
-      :ok -> stream_redirect(request, acc, callback, opts, @max_redirects, deadline(opts))
-      {:error, reason} -> {:error, reason, acc}
+    case validate_request(request, opts) do
+      :ok ->
+        case Keyword.get(opts, :request_adapter) do
+          {module, context} -> module.stream_while(context, request, acc, callback, opts)
+          nil -> stream_redirect(request, acc, callback, opts, @max_redirects, deadline(opts))
+        end
+
+      {:error, reason} ->
+        {:error, reason, acc}
     end
+  end
+
+  defp validate_request(request, opts) do
+    with :ok <- validate_options(opts),
+         do: check_origin(request, Keyword.get(opts, :allowed_origin))
   end
 
   defp buffered_redirect(request, opts, attempts, deadline) do
