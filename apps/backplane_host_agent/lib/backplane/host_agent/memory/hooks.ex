@@ -2,7 +2,7 @@ defmodule Backplane.HostAgent.Memory.Hooks do
   @moduledoc """
   Dispatches locally verified runtime hook contracts to capture normalizers.
 
-  Claude Code, Codex, Cursor, Hermes, OpenClaw and Synapsis are supported.
+  Claude Code, Codex, Cursor, Hermes, OpenClaw, Sigma and Synapsis are supported.
   OpenCode is deliberately unsupported:
   no OpenCode runtime or versioned hook contract is present in this repository,
   so accepting that integration would make an unverified compatibility claim.
@@ -13,6 +13,7 @@ defmodule Backplane.HostAgent.Memory.Hooks do
   alias Backplane.HostAgent.Memory.Hooks.Cursor
   alias Backplane.HostAgent.Memory.Hooks.Hermes
   alias Backplane.HostAgent.Memory.Hooks.OpenClaw
+  alias Backplane.HostAgent.Memory.Hooks.Sigma
   alias Backplane.HostAgent.Memory.Hooks.Synapsis
 
   @adapters %{
@@ -21,6 +22,7 @@ defmodule Backplane.HostAgent.Memory.Hooks do
     "cursor" => Cursor,
     "hermes" => Hermes,
     "openclaw" => OpenClaw,
+    "sigma" => Sigma,
     "synapsis" => Synapsis
   }
 
@@ -34,7 +36,7 @@ defmodule Backplane.HostAgent.Memory.Hooks do
 
   @doc "Returns the explicit availability disposition for a runtime."
   def availability(integration)
-      when integration in ["claude_code", "codex", "cursor", "hermes", "openclaw", "synapsis"],
+      when is_map_key(@adapters, integration),
       do: {:supported, Map.fetch!(@adapters, integration)}
 
   def availability("opencode"), do: {:unsupported, :local_hook_contract_unavailable}

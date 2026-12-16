@@ -42,6 +42,44 @@ defmodule Backplane.HostAgent.Memory.SynapsisCaptureTest do
   end
 
   test "four HTTP hooks survive restart and upload once with their provenance", %{tmp_dir: dir} do
+    verify_delivery(dir, "synapsis", sources())
+  end
+
+  test "Sigma preserves journal identity, survives restart and accepts a fresh lifecycle", %{
+    tmp_dir: dir
+  } do
+    assert %{status: :supported, hook_count: 4, hooks: hooks} = Hooks.inventory("sigma")
+    assert Enum.sort(hooks) == Enum.sort(Enum.map(sources(), &elem(&1, 0)))
+    session = "f144128c99c04c6f8340622deaf55bdc"
+
+    events =
+      for {hook, source} <- sources() do
+        source = source |> Map.delete("agent_id") |> Map.put("session_id", session)
+        {hook, source}
+      end
+
+    verify_delivery(dir, "sigma", events)
+  end
+
+  test "Sigma accepts opaque sessions but rejects spoofed hosts and malformed identities" do
+    {hook, source} = hd(sources())
+    source = Map.put(source, "session_id", "journal:opaque")
+    runtime = %{host_id: "trusted-host"}
+
+    assert {:ok, %{agent_id: "Rikka", session_id: "journal:opaque"}} =
+             Hooks.normalize("sigma", hook, source, runtime)
+
+    for invalid <- [
+          Map.put(source, "host_id", "spoof"),
+          Map.put(source, "event_id", "bad"),
+          Map.put(source, "session_id", " "),
+          Map.put(source, "session_id", String.duplicate("x", 513))
+        ] do
+      assert {:error, {:malformed, [:payload]}} = Hooks.normalize("sigma", hook, invalid, runtime)
+    end
+  end
+
+  defp verify_delivery(dir, integration, sources) do
     clock = start_supervised!({Agent, fn -> ~U[2026-11-19 08:00:00Z] end})
     suffix = System.unique_integer([:positive])
     spool = :"synapsis_spool_#{suffix}"
@@ -61,12 +99,15 @@ defmodule Backplane.HostAgent.Memory.SynapsisCaptureTest do
     }
 
     {:ok, supervisor} = CaptureSupervisor.start_link(config)
-    sources = sources()
 
     for {hook, source} <- sources do
-      assert %{"status" => "accepted", "event_id" => event_id} = post_hook(hook, source)
+      assert %{"status" => "accepted", "event_id" => event_id} =
+               post_hook(hook, source, 202, integration)
+
       assert event_id == source["event_id"]
-      assert %{"status" => "duplicate", "event_id" => ^event_id} = post_hook(hook, source)
+
+      assert %{"status" => "duplicate", "event_id" => ^event_id} =
+               post_hook(hook, source, 202, integration)
     end
 
     assert %{pending_depth: 4} = Spool.stats(spool)
@@ -82,9 +123,10 @@ defmodule Backplane.HostAgent.Memory.SynapsisCaptureTest do
     assert Enum.map(events, & &1["sequence"]) == [1, 2, 3, 4]
 
     for {event, {hook, source}} <- Enum.zip(events, sources) do
-      assert event["integration"] == "synapsis"
+      assert event["integration"] == integration
+      assert event["client_id"] == integration
       assert event["host_id"] == "trusted-host"
-      assert event["agent_id"] == "Rikka"
+      assert event["agent_id"] == Map.get(source, "agent_id", integration)
       assert event["event_id"] == source["event_id"]
       assert event["session_id"] == source["session_id"]
       assert event["project"] == source["cwd"]
@@ -101,7 +143,9 @@ defmodule Backplane.HostAgent.Memory.SynapsisCaptureTest do
     {:ok, after_delivery} = CaptureSupervisor.start_link(config)
 
     for {hook, source} <- sources do
-      assert %{"status" => "duplicate", "event_id" => event_id} = post_hook(hook, source)
+      assert %{"status" => "duplicate", "event_id" => event_id} =
+               post_hook(hook, source, 202, integration)
+
       assert event_id == source["event_id"]
     end
 
@@ -111,13 +155,22 @@ defmodule Backplane.HostAgent.Memory.SynapsisCaptureTest do
              post_hook(
                prompt_hook,
                Map.put(prompt_source, "event_id", "3c330d38-f351-4aa6-9c77-3914f3e93c20"),
-               400
+               400,
+               integration
              )
 
     assert %{pending_depth: 0} = Spool.stats(spool)
     send(Process.whereis(uploader), :drain)
     assert %{connection_state: :connected} = CaptureUploader.status(Process.whereis(uploader))
     refute_receive {:memory_events, _}, 50
+
+    for {hook, source} <- [hd(sources), List.last(sources)] do
+      reopened = Map.put(source, "event_id", Ecto.UUID.generate())
+      assert %{"status" => "accepted"} = post_hook(hook, reopened, 202, integration)
+      assert %{"status" => "duplicate"} = post_hook(hook, reopened, 202, integration)
+    end
+
+    assert %{pending_depth: 2} = Spool.stats(spool)
     Supervisor.stop(after_delivery)
   end
 
@@ -194,10 +247,10 @@ defmodule Backplane.HostAgent.Memory.SynapsisCaptureTest do
     Supervisor.stop(supervisor)
   end
 
-  defp post_hook(hook, source, expected_status \\ 202) do
+  defp post_hook(hook, source, expected_status \\ 202, integration \\ "synapsis") do
     response =
       :post
-      |> conn("/capture/v1/hooks/synapsis/#{hook}", Formata.JSON.encode!(source))
+      |> conn("/capture/v1/hooks/#{integration}/#{hook}", Formata.JSON.encode!(source))
       |> put_req_header("content-type", "application/json")
       |> then(&MemoryRouter.call(&1, MemoryRouter.init([])))
 
