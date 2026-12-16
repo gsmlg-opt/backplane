@@ -17,6 +17,65 @@ defmodule Backplane.Admin.MemoryRecordsLiveTest do
     assert has_element?(view, "#record-#{r.id}")
   end
 
+  test "switches records directly in one non-modal right-hand drawer", %{conn: conn} do
+    previous = remember(%{"title" => "Earlier notes"})
+
+    {:ok, current} =
+      Records.replace(previous.id, %{
+        "title" => "Updated notes",
+        "content" => "Full text outside the grid excerpt",
+        "writer" => "user",
+        "session_id" => "session-01"
+      })
+
+    other = remember(%{"content" => "Another record"})
+    {:ok, view, _} = live_with_sandbox(conn, "/memory/records")
+    refute has_element?(view, "#memory-record-detail")
+
+    view |> element("#record-#{current.id}[aria-haspopup=dialog]") |> render_click()
+
+    drawer = "#memory-record-detail.drawer-right[popover=manual][role=dialog][data-open=true]"
+    assert has_element?(view, drawer)
+    refute has_element?(view, "#memory-record-detail[aria-modal=true]")
+    assert has_element?(view, "#record-#{current.id}[aria-expanded=true]")
+    assert has_element?(view, "#memory-record-detail h2", "Updated notes")
+
+    assert has_element?(
+             view,
+             "#memory-record-detail .drawer-body",
+             "Full text outside the grid excerpt"
+           )
+
+    assert has_element?(view, "#memory-record-detail dd", "session-01")
+    assert has_element?(view, "#memory-record-history", "Earlier notes")
+    assert has_element?(view, "#memory-record-forget-reason-#{current.id}")
+
+    view |> form("#memory-record-forget", %{"reason" => "   "}) |> render_submit()
+    view |> element("#record-#{other.id}") |> render_click()
+    assert has_element?(view, drawer)
+    assert has_element?(view, "#record-#{current.id}[aria-expanded=false]")
+    assert has_element?(view, "#record-#{other.id}[aria-expanded=true]")
+    assert has_element?(view, "#memory-record-detail", "Another record")
+    refute has_element?(view, "#memory-record-detail", "Updated notes")
+    refute has_element?(view, "#memory-record-forget", "A reason is required")
+    assert has_element?(view, "#memory-record-forget-reason-#{other.id}")
+    refute has_element?(view, "#memory-record-forget-reason-#{current.id}")
+    assert has_element?(view, "#memory-record-forget input[name=record_id][value='#{other.id}']")
+    view |> element("#memory-record-close") |> render_click()
+    refute has_element?(view, "#memory-record-detail")
+    assert has_element?(view, "#record-#{other.id}[aria-expanded=false]")
+  end
+
+  test "a missing record cannot leave the previous record's actions visible", %{conn: conn} do
+    r = remember(%{"title" => "First record"})
+    {:ok, view, _} = live_with_sandbox(conn, "/memory/records")
+    view |> element("#record-#{r.id}") |> render_click()
+    assert has_element?(view, "#memory-record-forget")
+
+    assert render_click(view, "select", %{"id" => Ecto.UUID.generate()}) =~ "Record not found"
+    refute has_element?(view, "#memory-record-detail")
+  end
+
   test "search filters records", %{conn: conn} do
     remember(%{"title" => "Alpha thing", "content" => "alpha unique"})
     remember(%{"title" => "Beta thing", "content" => "beta unique"})
@@ -47,6 +106,13 @@ defmodule Backplane.Admin.MemoryRecordsLiveTest do
 
     render_click(view, "page", %{"current" => "2"})
     assert has_element?(view, "#memory-records-pagination-range", "21–40/52")
+    refute has_element?(view, "#record-#{hd(records).id}")
+
+    view |> element("#record-#{Enum.at(records, 20).id}") |> render_click()
+    assert has_element?(view, "#memory-record-detail", "Grid record 21")
+    view |> element("#memory-record-close") |> render_click()
+    assert has_element?(view, "#memory-records-pagination-range", "21–40/52")
+    assert has_element?(view, "#record-#{Enum.at(records, 20).id}")
     refute has_element?(view, "#record-#{hd(records).id}")
 
     render_click(view, "page", %{"current" => "3"})
@@ -86,12 +152,25 @@ defmodule Backplane.Admin.MemoryRecordsLiveTest do
 
     view |> element("#record-#{r.id}") |> render_click()
     assert has_element?(view, "#memory-record-detail")
+    assert has_element?(view, "#memory-record-forget input[name=reason][required][pattern]")
 
     view |> form("#memory-record-forget", %{"reason" => "   "}) |> render_submit()
     assert has_element?(view, "#record-#{r.id}")
 
+    assert has_element?(
+             view,
+             "#memory-record-detail input[name=reason][aria-invalid=true]"
+           )
+
+    assert has_element?(view, "#memory-record-forget", "A reason is required")
+
+    view |> element("#memory-record-close") |> render_click()
+    view |> element("#record-#{r.id}") |> render_click()
+    refute has_element?(view, "#memory-record-forget", "A reason is required")
+
     html = view |> form("#memory-record-forget", %{"reason" => "outdated"}) |> render_submit()
     refute html =~ "Stale fact"
+    refute has_element?(view, "#memory-record-detail")
 
     assert {:ok, %{record: %{status: "forgotten", forgotten_reason: "outdated"}}} =
              Records.get(r.id)
@@ -100,6 +179,9 @@ defmodule Backplane.Admin.MemoryRecordsLiveTest do
       render_hook(view, "search", %{"include_inactive" => "true"})
 
     assert html =~ "Stale fact"
+    view |> element("#record-#{r.id}") |> render_click()
+    assert has_element?(view, "#memory-record-detail", "outdated")
+    refute has_element?(view, "#memory-record-forget")
   end
 
   test "forget with an unknown id flashes not found", %{conn: conn} do

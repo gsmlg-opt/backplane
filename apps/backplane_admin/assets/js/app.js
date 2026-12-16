@@ -23,6 +23,24 @@ const SkillBrowseScroll = {
   }
 }
 
+const MemoryRecordsGrid = {
+  mounted() {
+    const grid = this.el.querySelector("#memory-records-table-grid")
+    const pager = document.getElementById("memory-records-pagination-bar")
+    // During a LiveView patch the grid moves cells back to its source table
+    // and the pagination dock drops its padding. Keep the list from jumping.
+    this.resize = new ResizeObserver(() => {
+      this.el.style.setProperty("--records-height", `${grid.offsetHeight + pager.offsetHeight}px`)
+    })
+    this.resize.observe(grid)
+    this.resize.observe(pager)
+  },
+
+  destroyed() {
+    this.resize.disconnect()
+  }
+}
+
 function syncSelectionCheckbox() {
   this.el.indeterminate = this.el.getAttribute("aria-checked") === "mixed"
 }
@@ -366,6 +384,7 @@ let liveSocket = new LiveSocket("/live", Socket, {
     ThemeSegmentControl,
     OpenAIServiceModal,
     SkillBrowseScroll,
+    MemoryRecordsGrid,
     SkillConfigSelection,
     AdminDataGrid,
     DuskmoonDataGrid

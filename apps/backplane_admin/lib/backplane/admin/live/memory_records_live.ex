@@ -67,10 +67,10 @@ defmodule Backplane.Admin.MemoryRecordsLive do
   def handle_event("select", %{"id" => id}, socket) do
     case Records.get(id) do
       {:ok, detail} ->
-        {:noreply, assign(socket, selected: detail)}
+        {:noreply, assign(socket, selected: detail, forget_errors: [])}
 
       {:error, :not_found} ->
-        {:noreply, put_flash(socket, :error, dgettext("errors", "Record not found"))}
+        {:noreply, record_not_found(socket)}
     end
   end
 
@@ -80,8 +80,7 @@ defmodule Backplane.Admin.MemoryRecordsLive do
     reason = String.trim(reason)
 
     if reason == "" do
-      {:noreply,
-       put_flash(socket, :error, dgettext("errors", "A reason is required to forget a record"))}
+      {:noreply, assign(socket, forget_errors: [reason_required()])}
     else
       case Records.forget(id, reason) do
         {:ok, _record} ->
@@ -92,9 +91,17 @@ defmodule Backplane.Admin.MemoryRecordsLive do
            |> load()}
 
         {:error, :not_found} ->
-          {:noreply, put_flash(socket, :error, dgettext("errors", "Record not found"))}
+          {:noreply, record_not_found(socket)}
       end
     end
+  end
+
+  defp reason_required, do: dgettext("errors", "A reason is required to forget a record")
+
+  defp record_not_found(socket) do
+    socket
+    |> assign(selected: nil)
+    |> put_flash(:error, dgettext("errors", "Record not found"))
   end
 
   defp load(socket) do
@@ -137,7 +144,8 @@ defmodule Backplane.Admin.MemoryRecordsLive do
         description={dgettext("admin", "No memory records match the current filters.")}
       />
 
-      <div class="min-w-0 w-full overflow-x-auto mt-4">
+      <div id="memory-records-grid" class="min-w-0 w-full overflow-x-auto mt-4"
+        phx-hook="MemoryRecordsGrid" phx-mounted={JS.ignore_attributes("style")}>
         <.admin_data_grid id="memory-records-table" data={@records} hover zebra server_page keyword_field="q" filter_event="search"
           filter_values={@form |> Map.put("include_inactive", if(@include_inactive, do: "true")) |> Map.put("sorting", @sorting)}>
           <:col label={dgettext("admin", "Since (ISO 8601)")} hidden label_class="hidden" class="hidden" filter_field="since">{@form["since"]}</:col>
@@ -147,7 +155,10 @@ defmodule Backplane.Admin.MemoryRecordsLive do
           </:col>
           <:col :let={r} label={dgettext("admin", "Kind")} filter_field="kind" sort={%{}} filter_options={enum_options(Record.kinds())}>{r.kind}</:col>
           <:col :let={r} id="record" pin="left" label={dgettext("admin", "Record")}>
-            <button type="button" id={"record-#{r.id}"} data-grid-row-id={r.id} phx-click="select" phx-value-id={r.id} class="text-left text-primary underline">
+            <button type="button" id={"record-#{r.id}"} data-grid-row-id={r.id} data-grid-restore-focus phx-click="select" phx-value-id={r.id}
+              aria-haspopup="dialog" aria-controls={@selected && "memory-record-detail"}
+              aria-expanded={to_string(@selected != nil and @selected.record.id == r.id)}
+              class="cursor-pointer rounded-sm text-left text-on-surface underline decoration-primary underline-offset-2 aria-expanded:bg-primary-container aria-expanded:text-on-primary-container aria-expanded:decoration-current">
               {excerpt(r)}
             </button>
           </:col>
@@ -161,37 +172,57 @@ defmodule Backplane.Admin.MemoryRecordsLive do
       </div>
       <.pagination id="memory-records-pagination" page={@page} page_size={@page_size} total={@total} />
 
-      <.dm_card :if={@selected} id="memory-record-detail" variant="bordered" padding="lg" class="mt-6">
-        <div class="flex items-start justify-between gap-4">
-          <h2 class="text-lg font-semibold">{@selected.record.title || @selected.record.kind}</h2>
-          <.dm_btn id="memory-record-close" size="sm" phx-click="close">{dgettext("common", "Close")}</.dm_btn>
+      <div
+        :if={@selected}
+        id="memory-record-detail"
+        class="drawer drawer-right w-[42rem] max-w-[clamp(15rem,100vw-9rem,80vw)] overscroll-contain sm:max-w-[60vw] lg:max-w-[50vw]"
+        role="dialog"
+        aria-labelledby="memory-record-title"
+        popover="manual"
+        data-open="true"
+        phx-hook="DuskmoonPopover"
+        phx-window-keydown={JS.exec("phx-click", to: "#memory-record-close")}
+        phx-key="Escape"
+      >
+        <div class="drawer-header">
+          <.dm_mdi name="brain" class="h-5 w-5 text-on-surface-variant" />
+          <span class="drawer-title">{dgettext("admin", "Record")}</span>
+          <button type="button" id="memory-record-close" class="drawer-close" aria-label={dgettext("common", "Close")}
+            phx-click={JS.push("close") |> JS.focus(to: "#record-#{@selected.record.id}")} autofocus>
+            <.dm_mdi name="close" class="h-5 w-5" />
+          </button>
         </div>
-        <p class="mt-2 whitespace-pre-wrap break-words">{@selected.record.content}</p>
-        <dl class="mt-4 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
-          <dt class="text-on-surface-variant">{dgettext("common", "Status")}</dt><dd>{@selected.record.status}</dd>
-          <dt class="text-on-surface-variant">{dgettext("admin", "Writer")}</dt><dd>{@selected.record.writer}</dd>
-          <dt class="text-on-surface-variant">{dgettext("admin", "Host")}</dt><dd>{@selected.record.host_id || "—"}</dd>
-          <dt class="text-on-surface-variant">{dgettext("admin", "Agent")}</dt><dd>{@selected.record.agent_id || "—"}</dd>
-          <dt class="text-on-surface-variant">{dgettext("admin", "Integration")}</dt><dd>{@selected.record.integration || "—"}</dd>
-          <dt class="text-on-surface-variant">{dgettext("admin", "Session")}</dt><dd class="break-all">{@selected.record.session_id || "—"}</dd>
-          <dt class="text-on-surface-variant">{dgettext("admin", "Client")}</dt><dd class="break-all">{@selected.record.client_id || "—"}</dd>
-          <dt class="text-on-surface-variant">{dgettext("admin", "Source events")}</dt><dd class="break-all">{Enum.join(@selected.record.source_event_ids, ", ")}</dd>
-          <dt :if={@selected.record.forgotten_reason} class="text-on-surface-variant">{dgettext("admin", "Forgotten reason")}</dt>
-          <dd :if={@selected.record.forgotten_reason}>{@selected.record.forgotten_reason}</dd>
-        </dl>
+        <div id={"memory-record-body-#{@selected.record.id}"} class="drawer-body min-h-0 overscroll-contain p-4 sm:p-6 [overflow-wrap:anywhere]">
+          <h2 id="memory-record-title" class="text-xl font-semibold" aria-live="polite">{@selected.record.title || @selected.record.kind}</h2>
+          <p class="memory-record-content mt-3">{@selected.record.content}</p>
+          <dl class="mt-6 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2 border-t border-outline-variant pt-5 text-sm">
+            <dt class="text-on-surface-variant">{dgettext("common", "Status")}</dt><dd>{@selected.record.status}</dd>
+            <dt class="text-on-surface-variant">{dgettext("admin", "Writer")}</dt><dd>{@selected.record.writer}</dd>
+            <dt class="text-on-surface-variant">{dgettext("admin", "Host")}</dt><dd>{@selected.record.host_id || "—"}</dd>
+            <dt class="text-on-surface-variant">{dgettext("admin", "Agent")}</dt><dd>{@selected.record.agent_id || "—"}</dd>
+            <dt class="text-on-surface-variant">{dgettext("admin", "Integration")}</dt><dd>{@selected.record.integration || "—"}</dd>
+            <dt class="text-on-surface-variant">{dgettext("admin", "Session")}</dt><dd>{@selected.record.session_id || "—"}</dd>
+            <dt class="text-on-surface-variant">{dgettext("admin", "Client")}</dt><dd>{@selected.record.client_id || "—"}</dd>
+            <dt class="text-on-surface-variant">{dgettext("admin", "Source events")}</dt><dd>{Enum.join(@selected.record.source_event_ids, ", ")}</dd>
+            <dt :if={@selected.record.forgotten_reason} class="text-on-surface-variant">{dgettext("admin", "Forgotten reason")}</dt>
+            <dd :if={@selected.record.forgotten_reason}>{@selected.record.forgotten_reason}</dd>
+          </dl>
 
-        <h3 class="mt-4 font-semibold">{dgettext("admin", "History")}</h3>
-        <p :if={@selected.history == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No earlier versions.")}</p>
-        <ul id="memory-record-history" class="list-disc pl-5 text-sm">
-          <li :for={h <- @selected.history}>{h.status}: {excerpt(h)}</li>
-        </ul>
+          <h3 class="memory-section-title mt-6">{dgettext("admin", "History")}</h3>
+          <p :if={@selected.history == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No earlier versions.")}</p>
+          <ul id="memory-record-history" class="list-disc pl-5 text-sm">
+            <li :for={h <- @selected.history}>{h.status}: {excerpt(h)}</li>
+          </ul>
 
-        <.form :if={@selected.record.status == "active"} id="memory-record-forget" for={%{}} phx-submit="forget" class="mt-4 flex items-end gap-2">
-          <input type="hidden" name="record_id" value={@selected.record.id} />
-          <.dm_input id="memory-record-forget-reason" name="reason" label={dgettext("admin", "Reason")} value="" />
-          <.dm_btn type="submit" native_submit variant="error" size="sm">{dgettext("admin", "Forget")}</.dm_btn>
-        </.form>
-      </.dm_card>
+          <.form :if={@selected.record.status == "active"} id="memory-record-forget" for={%{}} phx-submit="forget"
+            class="mt-6 flex flex-col gap-3 border-t border-outline-variant pt-5 sm:flex-row sm:items-end">
+            <input type="hidden" name="record_id" value={@selected.record.id} />
+            <.dm_input id={"memory-record-forget-reason-#{@selected.record.id}"} name="reason" label={dgettext("admin", "Reason")} value=""
+              field_class="flex-1" errors={@forget_errors} required pattern={~S".*\S.*"} title={reason_required()} />
+            <.dm_btn type="submit" native_submit variant="error" phx-disable-with={dgettext("admin", "Forgetting…")}>{dgettext("admin", "Forget")}</.dm_btn>
+          </.form>
+        </div>
+      </div>
     </div>
     """
   end

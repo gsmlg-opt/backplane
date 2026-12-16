@@ -152,6 +152,9 @@ export function mountAdminDataGrid(element, updateFilters, refresh) {
     restore() {
       const active = document.activeElement
       this.focus = display.contains(active) ? active : null
+      // Moving a focused trigger into the temporary table can scroll the page
+      // to its new position. Restore these triggers after rendering instead.
+      if (this.focus?.hasAttribute("data-grid-restore-focus")) this.focus.blur()
       // LiveView's modal focus commands can run while the native table owns these nodes.
       source.hidden = false
       for (const [cell, target] of this.cells) moveChildren(target, cell)
