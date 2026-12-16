@@ -9,6 +9,8 @@ config :backplane_system, Backplane.Repo,
   username: System.get_env("PGUSER", System.get_env("USER", "postgres")),
   password: System.get_env("PGPASSWORD", "postgres"),
   socket_dir: System.get_env("PGHOST", "/tmp"),
+  # Scheduled host syncs can otherwise fill devenv's runtime filesystem with SQL logs.
+  log: if(System.get_env("BACKPLANE_SQL_LOG") in ["1", "true"], do: :debug, else: false),
   stacktrace: true,
   show_sensitive_data_on_connection_error: true,
   pool_size: 10,

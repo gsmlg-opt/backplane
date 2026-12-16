@@ -76,6 +76,9 @@ auth token and private memory scope, and writes its configuration to
 against Backplane before the gateway starts. Repeated starts reuse the registered
 identity and token. The generated directory is private and ignored by Git.
 
+Development SQL logging is off by default. Set `BACKPLANE_SQL_LOG=1` before
+starting the gateway to trace Ecto queries while debugging.
+
 The `host-agent` process starts after Backplane is ready, with EPMD disabled, and
 serves MCP and memory at `http://127.0.0.1:4222`. Its readiness check performs a
 memory read. Ctrl+C stops the stack. To restart just the agent, run
