@@ -420,6 +420,7 @@ defmodule Backplane.Admin.LogsLiveTest do
 
     named = insert_llm_log(%{client_id: client.id, client_ip: "2001:db8::10"})
     named_without_ip = insert_llm_log(%{client_id: client.id})
+    internal = insert_llm_log(%{metadata: %{"client_name" => "[internal]"}})
     insert_llm_log(%{client_ip: "192.0.2.10"})
     insert_llm_log(%{})
 
@@ -439,6 +440,12 @@ defmodule Backplane.Admin.LogsLiveTest do
     assert has_element?(view, "##{popover}[popover] dd", client.name)
     assert has_element?(view, "##{popover} dd", "2001:db8::10")
     assert has_element?(view, "#llm-log-client-#{named_without_ip.id} dd", "Unavailable")
+
+    assert has_element?(
+             view,
+             "#{cell} button[commandfor='llm-log-client-#{internal.id}']",
+             "[internal]"
+           )
   end
 
   test "API log menus list their own operations and link to details within the same menu", %{

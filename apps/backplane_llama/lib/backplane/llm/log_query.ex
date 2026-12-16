@@ -98,7 +98,7 @@ defmodule Backplane.LLM.LogQuery do
     |> offset(^offset)
     |> limit(^limit)
     |> Repo.all()
-    |> Enum.map(&with_virtual_model/1)
+    |> Enum.map(&with_virtual_fields/1)
   end
 
   @doc "Counts all persisted access records matching the same filters as the list."
@@ -114,7 +114,7 @@ defmodule Backplane.LLM.LogQuery do
          |> with_client_name()
          |> Repo.one() do
       nil -> nil
-      row -> with_virtual_model(row)
+      row -> with_virtual_fields(row)
     end
   end
 
@@ -401,7 +401,13 @@ defmodule Backplane.LLM.LogQuery do
   defp maybe_filter_request(query, nil), do: query
   defp maybe_filter_request(query, request_id), do: where(query, [l], l.request_id == ^request_id)
 
-  defp with_virtual_model(%ProxyRequest{} = row) do
+  defp with_virtual_fields(
+         %ProxyRequest{client_id: nil, metadata: %{"client_name" => "[internal]"}} = row
+       ) do
+    %{row | model: row.requested_model, client_name: "[internal]"}
+  end
+
+  defp with_virtual_fields(%ProxyRequest{} = row) do
     %{row | model: row.requested_model}
   end
 

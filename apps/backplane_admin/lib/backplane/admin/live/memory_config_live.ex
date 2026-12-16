@@ -128,7 +128,7 @@ defmodule Backplane.Admin.MemoryConfigLive do
           <.form id={"memory-config-form-#{form_id(entry.key)}"} for={%{}} phx-submit="set-setting" class="flex min-w-0 items-end gap-2">
             <input type="hidden" name="setting[key]" value={entry.key} />
             <div class="min-w-0 flex-1">
-              <.dm_select :if={entry.type in [:boolean, :model, :credential]}
+              <.dm_select :if={entry.type in [:boolean, :model]}
                 id={"memory-config-value-#{form_id(entry.key)}"} name="setting[value]"
                 label={entry.label} options={entry.options} value={form_value(entry.configured)} disabled={!@authorized?} />
               <.dm_input :if={entry.type in [:integer, :float]}
@@ -148,7 +148,6 @@ defmodule Backplane.Admin.MemoryConfigLive do
     normalized = String.downcase(query || "")
 
     models = model_options()
-    credentials = credential_options()
 
     Config.editable_settings()
     |> Enum.map(fn entry ->
@@ -160,9 +159,6 @@ defmodule Backplane.Admin.MemoryConfigLive do
           :model ->
             choices = if entry.key == @embedding_model_key, do: embedding_options(), else: models
             with_current(choices, entry.configured)
-
-          :credential ->
-            with_current(credentials, entry.configured)
 
           _ ->
             []
@@ -191,17 +187,6 @@ defmodule Backplane.Admin.MemoryConfigLive do
         &{&1.alias, dgettext("admin", "%{name} (alias)", name: &1.alias)}
       )
     [{"", dgettext("admin", "No model")} | Enum.sort(Enum.uniq(routes ++ aliases))]
-  end
-
-  defp credential_options do
-    names =
-      Backplane.Settings.Credentials.list()
-      |> Enum.filter(
-        &(&1.kind == "service" and (&1.metadata || %{})["auth_type"] in [nil, "api_key"])
-      )
-      |> Enum.map(&{&1.name, &1.name})
-
-    [{"", dgettext("admin", "No resource credential")} | names]
   end
 
   defp embedding_options do

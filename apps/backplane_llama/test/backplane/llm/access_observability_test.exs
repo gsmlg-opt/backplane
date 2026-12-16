@@ -250,6 +250,39 @@ defmodule Backplane.LLM.AccessObservabilityTest do
     }
   end
 
+  test "only in-process Memory calls persist the internal client label", ctx do
+    alias Backplane.LLM.LogQuery
+    headers = [{"x-backplane-memory-origin", "agent"}, {"x-backplane-memory-capture", "skip"}]
+    chat = %{model: ctx.openai.model, messages: [%{role: "user", content: "hi"}]}
+    embedding = %{model: "obs-embed/#{ctx.embedding.model.model}", input: "hello"}
+
+    assert %{status: 200} = Router.memory_request(:chat, chat, headers)
+    assert %{status: 200} = Router.memory_request(:embedding, embedding, headers)
+    flush_logs!()
+    logs = LogQuery.list()
+    assert Enum.sort(Enum.map(logs, & &1.operation)) == ["chat_completions", "embeddings"]
+
+    for log <- logs do
+      assert log.metadata["client_name"] == "[internal]"
+      assert log.client_name == "[internal]"
+      assert LogQuery.get(log.id).client_name == "[internal]"
+      assert is_nil(log.client_id)
+      assert is_nil(log.client_ip)
+    end
+
+    conn =
+      conn(:post, "/v1/chat/completions", Formata.JSON.encode!(chat))
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("x-backplane-memory-origin", "agent")
+      |> put_req_header("x-backplane-memory-capture", "skip")
+      |> Context.put(Context.root())
+      |> Router.call([])
+
+    assert conn.status == 200
+    flush_logs!()
+    refute LogQuery.get(log_for_request(conn).id).client_name == "[internal]"
+  end
+
   test "records OpenAI non-stream success", %{openai: openai} do
     conn =
       llm_request(:post, "/v1/chat/completions", %{

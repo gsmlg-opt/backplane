@@ -575,7 +575,7 @@ defmodule Backplane.LLM.AccessEvent do
       finish_reason: usage.finish_reason,
       provider_request_id: usage.provider_request_id,
       attempt_count: state.attempt_count || 1,
-      metadata: usage.metadata
+      metadata: client_metadata(conn, usage.metadata)
     }
   end
 
@@ -742,6 +742,13 @@ defmodule Backplane.LLM.AccessEvent do
 
     Context.root(request_id: request_id)
   end
+
+  defp client_metadata(%Plug.Conn{private: %{backplane_internal: true}}, metadata),
+    do: Map.put(metadata || %{}, "client_name", "[internal]")
+
+  defp client_metadata(_conn, metadata), do: metadata
+
+  defp client_ip(%Plug.Conn{private: %{backplane_internal: true}}), do: nil
 
   defp client_ip(conn) do
     case Plug.Conn.get_req_header(conn, "x-forwarded-for") do

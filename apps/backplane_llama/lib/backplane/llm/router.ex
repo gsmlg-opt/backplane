@@ -611,6 +611,7 @@ defmodule Backplane.LLM.Router do
 
     conn =
       Plug.Test.conn(:post, path, body)
+      |> put_private(:backplane_internal, true)
       |> put_req_header("content-type", "application/json")
       |> assign(:raw_body, body)
 

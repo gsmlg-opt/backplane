@@ -50,13 +50,10 @@ defmodule Backplane.Memory.Embedding.Client do
 
   defp do_embed(texts, mode, model, opts) do
     inputs = prepare_inputs(texts, mode)
-    base_url = Application.fetch_env!(:backplane_memory, :llm_proxy_url)
-    url = "#{base_url}/v1/embeddings"
     http_options = Keyword.get(opts, :http_options, [])
 
     request_opts =
       [
-        url: url,
         headers: [
           {"x-backplane-memory-origin", "embedding"},
           {"x-backplane-memory-capture", "skip"}
@@ -70,7 +67,7 @@ defmodule Backplane.Memory.Embedding.Client do
   end
 
   defp request(request_opts, count) do
-    case Backplane.Memory.ProxyAuth.post(:embedding, request_opts) do
+    case Backplane.Memory.LLM.Client.post(:embedding, request_opts) do
       {:ok, %{status: 200, body: %{"data" => data}}} ->
         validate_vectors(data, count)
 
@@ -79,9 +76,6 @@ defmodule Backplane.Memory.Embedding.Client do
 
       {:ok, %{status: status}} ->
         {:error, {:llm_proxy_error, status}}
-
-      {:error, :proxy_credential_unavailable} = error ->
-        error
 
       {:error, reason} ->
         {:error, {:http_error, reason}}

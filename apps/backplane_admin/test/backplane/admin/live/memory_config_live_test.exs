@@ -138,25 +138,11 @@ defmodule Backplane.Admin.MemoryConfigLiveTest do
     assert render(view) =~ "No model selected"
   end
 
-  test "credential selector includes safe service names and never secrets or provider keys", %{
-    conn: conn
-  } do
-    suffix = System.unique_integer([:positive])
-    service = "memory-resource-#{suffix}"
-    provider = "memory-provider-#{suffix}"
-    assert {:ok, _} = Credentials.store(service, "private-test-resource-secret", "service")
-    assert {:ok, _} = Credentials.store(provider, "private-test-provider-secret", "llm")
-    {:ok, view, html} = live(conn, "/memory/config?q=Gateway+resource")
-    assert has_element?(view, "option[value='#{service}']")
-    refute has_element?(view, "option[value='#{provider}']")
-    refute html =~ "private-test-resource-secret"
-    refute html =~ "private-test-provider-secret"
-
-    render_submit(view, "set-setting", %{
-      "setting" => %{"key" => "memory.proxy_credential", "value" => service}
-    })
-
-    assert Settings.get("memory.proxy_credential") == service
+  test "internal model calls have no gateway credential selector", %{conn: conn} do
+    {:ok, view, html} = live(conn, "/memory/config")
+    refute html =~ "Gateway resource credential"
+    refute has_element?(view, "#memory-config-form-memory-proxy-credential")
+    refute html =~ "memory.proxy_credential"
   end
 
   test "service toggle explains live discovery", %{conn: conn} do

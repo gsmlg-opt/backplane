@@ -2,7 +2,7 @@ defmodule Backplane.Memory.ProxyAuthTest do
   use Backplane.Memory.DataCase, async: false
 
   alias Backplane.Memory.Embedding.Client
-  alias Backplane.Settings.Credentials
+  alias Backplane.Memory.LLM.ChatClient
 
   setup do
     keys = ["memory.proxy_credential", "memory.llm_model"]
@@ -20,39 +20,24 @@ defmodule Backplane.Memory.ProxyAuthTest do
     :ok
   end
 
-  test "embedding requests authenticate using a named vault service credential" do
-    name = "memory-proxy-#{System.unique_integer([:positive])}"
-    assert {:ok, _} = Credentials.store(name, "synthetic-resource-token", "service")
-    :ets.insert(:backplane_settings, {"memory.proxy_credential", name})
-
-    HTTP.Test.stub(__MODULE__, fn request ->
-      assert HTTP.Headers.get_all(request.headers, "authorization") == [
-               "Bearer synthetic-resource-token"
-             ]
-
-      assert HTTP.Headers.get_all(request.headers, "x-backplane-memory-capture") == ["skip"]
-
-      HTTP.Test.json(%{"data" => [%{"index" => 0, "embedding" => List.duplicate(0.1, 2560)}]})
-    end)
-
-    assert {:ok, [_]} =
-             Client.embed(["alpha"], :document,
-               model: "embedding",
-               http_options: [adapter: {HTTP.Test, __MODULE__}]
-             )
-  end
-
-  test "an unavailable configured credential fails before sending the provider request" do
+  test "a retired gateway credential is ignored by chat and embedding requests" do
     :ets.insert(:backplane_settings, {"memory.proxy_credential", "missing-memory-resource-token"})
 
-    HTTP.Test.stub(__MODULE__, fn _request ->
-      flunk("must not send an unauthenticated request")
+    HTTP.Test.stub(__MODULE__, fn request ->
+      assert HTTP.Headers.get_all(request.headers, "authorization") == []
+      assert HTTP.Headers.get_all(request.headers, "x-backplane-memory-capture") == ["skip"]
+
+      case request.url.path do
+        "/v1/embeddings" ->
+          HTTP.Test.json(%{"data" => [%{"index" => 0, "embedding" => List.duplicate(0.1, 2560)}]})
+
+        "/v1/chat/completions" ->
+          HTTP.Test.json(%{"choices" => [%{"message" => %{"content" => "ok"}}]})
+      end
     end)
 
-    assert {:error, :proxy_credential_unavailable} =
-             Client.embed(["alpha"], :document,
-               model: "embedding",
-               http_options: [adapter: {HTTP.Test, __MODULE__}]
-             )
+    opts = [model: "synthetic-model", http_options: [adapter: {HTTP.Test, __MODULE__}]]
+    assert {:ok, [_]} = Client.embed(["alpha"], :document, opts)
+    assert {:ok, %{content: "ok"}} = ChatClient.complete([], [], opts)
   end
 end

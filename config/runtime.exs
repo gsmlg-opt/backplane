@@ -156,8 +156,6 @@ if config_env() == :prod do
     |> Keyword.fetch!(:http_limits)
     |> Map.put(:read_timeout, api_read_timeout)
 
-  config :backplane_memory, llm_proxy_url: "http://127.0.0.1:#{api_port}"
-
   api_url =
     System.get_env("BACKPLANE_API_URL", "http://#{host}:#{api_port}") |> String.trim_trailing("/")
 

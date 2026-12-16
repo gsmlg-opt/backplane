@@ -24,8 +24,6 @@ defmodule Backplane.Memory.Config do
     {"services.memory.enabled", "Memory service", :boolean, nil, nil, :service_enabled?},
     {"memory.llm_model", "Processing model", :model, nil, nil, :llm_model},
     {"memory.embed_model", "Embedding model (2560 dimensions)", :model, nil, nil, :embed_model},
-    {"memory.proxy_credential", "Gateway resource credential", :credential, nil, nil,
-     :proxy_credential},
     {@session_stale_after_seconds, "Stale session seconds", :integer, 60, 10_800,
      :session_stale_after_seconds},
     {@fallback_sweep_batch_size, "Fallback sweep batch", :integer, 1, 500,
@@ -122,22 +120,6 @@ defmodule Backplane.Memory.Config do
     end
   end
 
-  defp parse_setting("", {:credential, nil, nil}), do: {:ok, nil}
-
-  defp parse_setting(value, {:credential, nil, nil}) when is_binary(value) do
-    case Backplane.Settings.Credentials.Vault.get(value) do
-      %{kind: "service", metadata: metadata} ->
-        auth_type = (metadata || %{})["auth_type"]
-
-        if auth_type in [nil, "api_key"],
-          do: {:ok, value},
-          else: {:error, :invalid_value}
-
-      _ ->
-        {:error, :invalid_value}
-    end
-  end
-
   defp parse_setting(_value, _spec), do: {:error, :invalid_value}
 
   defp parse_integer(value) when is_integer(value), do: {:ok, value}
@@ -160,7 +142,6 @@ defmodule Backplane.Memory.Config do
   def service_enabled?, do: enabled?("services.memory.enabled")
   def llm_model, do: normalized_setting("memory.llm_model")
   def embed_model, do: normalized_setting("memory.embed_model")
-  def proxy_credential, do: normalized_setting("memory.proxy_credential")
 
   defp normalized_setting(key) do
     case Settings.get(key) do
@@ -184,12 +165,6 @@ defmodule Backplane.Memory.Config do
     if normalized_setting(key),
       do: "Selected route; provider resolution and last request status shown below",
       else: "No model selected"
-  end
-
-  defp setting_reason("memory.proxy_credential") do
-    if proxy_credential(),
-      do: "Named service credential; secret never displayed",
-      else: "Uses internal LLM routing without a gateway credential"
   end
 
   defp setting_reason(_key), do: "Effective policy shown"

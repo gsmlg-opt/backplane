@@ -20,7 +20,7 @@ defmodule Backplane.Memory.ConfigTest do
   ]
 
   @editable_keys ~w(
-    services.memory.enabled memory.llm_model memory.embed_model memory.proxy_credential
+    services.memory.enabled memory.llm_model memory.embed_model
     memory.session_stale_after_seconds memory.fallback_sweep_batch_size
     memory.host_batch_max_events memory.host_batch_max_bytes memory.host_spool_max_bytes
     memory.host_spool_max_age_days memory.event_gap_grace_seconds

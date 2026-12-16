@@ -30,11 +30,8 @@ defmodule Backplane.Memory.LLM.ChatClient do
   end
 
   defp do_complete(messages, tools, model, opts) do
-    base_url = Application.fetch_env!(:backplane_memory, :llm_proxy_url)
-
     request_opts =
       [
-        url: base_url <> "/v1/chat/completions",
         headers: [
           {"x-backplane-memory-origin", "agent"},
           {"x-backplane-memory-capture", "skip"}
@@ -65,7 +62,7 @@ defmodule Backplane.Memory.LLM.ChatClient do
   end
 
   defp request(request_opts, model) do
-    case Backplane.Memory.ProxyAuth.post(:chat, request_opts) do
+    case Backplane.Memory.LLM.Client.post(:chat, request_opts) do
       {:ok, %{status: 200, body: %{"choices" => [%{"message" => message} | _]} = body}}
       when is_map(message) ->
         with {:ok, calls} <- tool_calls(message["tool_calls"], model) do
@@ -78,9 +75,6 @@ defmodule Backplane.Memory.LLM.ChatClient do
 
       {:ok, %{status: status, body: body}} ->
         {:error, "LLM proxy returned HTTP #{status} for model #{model}: #{preview(body)}"}
-
-      {:error, :proxy_credential_unavailable} ->
-        {:error, "proxy credential unavailable"}
 
       {:error, reason} ->
         {:error, "LLM proxy unreachable: #{reason_text(reason)}"}

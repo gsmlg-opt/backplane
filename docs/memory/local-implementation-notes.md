@@ -262,10 +262,9 @@ canonical mapping. Only the later canonical ACK supplies the deletion revision.
 
 ## Provider authentication and embedding validation
 
-`memory.proxy_credential` names a vault service credential for authenticating
-Memory's own requests to the local LLM resource. This is separate from upstream
-provider API credentials and the host token. Both LLM and embedding requests use
-that bearer when configured; an unavailable configured credential fails closed.
+Memory calls the chat and embedding routes in-process without gateway
+authentication. The old `memory.proxy_credential` setting is ignored. Provider
+credentials still apply upstream. LLM logs display `[internal]` for these calls.
 Embedding requests specify the existing database dimension of 2560 and reject
 malformed, missing, duplicate, misindexed or incompatible vectors. Provider error
 bodies are excluded from embedding error terms. Capture suppression remains in
