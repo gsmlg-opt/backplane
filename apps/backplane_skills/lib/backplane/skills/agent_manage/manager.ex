@@ -217,7 +217,7 @@ defmodule Backplane.Skills.AgentManage.Manager do
       !Map.get(state, capability(kind, request), false) ->
         {:reply, {:error, :unsupported}, state}
 
-      kind == :skill_action and skill_control?(request) and skill_control_pending?(state) ->
+      kind == :skill_action and skill_action_busy?(state, request) ->
         {:reply, {:error, :busy}, state}
 
       kind == :skill_action and not admitted_skill_action?(state, request) ->
@@ -284,12 +284,20 @@ defmodule Backplane.Skills.AgentManage.Manager do
   defp event(:skill_action), do: "skill_action_request"
   defp event(:config_file), do: "config_file_request"
 
-  defp skill_control?(%{"operation" => op}), do: op in ["refresh", "sync"]
+  defp skill_control?(%{"operation" => op}), do: op in ["refresh", "sync", "reset"]
 
-  defp skill_control_pending?(state) do
-    Enum.any?(Map.get(state, :pending_skill_calls, %{}), fn {_id, {{_from, request}, _timer}} ->
-      skill_control?(request)
+  defp skill_action_busy?(state, request) do
+    # Individual deletes run outside the worker that stages a reset.
+    Enum.any?(Map.get(state, :pending_skill_calls, %{}), fn {_id, {{_from, pending}, _timer}} ->
+      (skill_control?(request) and skill_control?(pending)) or
+        {request["operation"], pending["operation"]} in [{"reset", "delete"}, {"delete", "reset"}]
     end)
+  end
+
+  defp admitted_skill_action?(state, %{"operation" => "reset", "revision" => revision}) do
+    Map.get(state, :skill_actions_supported, false) and
+      Map.get(state, :skill_inventory_current, false) and
+      match?(%{"reset_revision" => ^revision, "truncated" => false}, state.skill_inventory)
   end
 
   defp admitted_skill_action?(state, %{"operation" => operation, "path" => path, "name" => name})
@@ -301,7 +309,7 @@ defmodule Backplane.Skills.AgentManage.Manager do
       end)
   end
 
-  # Controls do not require an inventory. Transfer IDs belong to the current agent channel.
+  # Refresh and sync do not require an inventory. Transfer IDs belong to the current channel.
   defp admitted_skill_action?(_state, %{"operation" => op} = request),
     do: skill_control?(request) or op in ["export_chunk", "export_close"]
 
@@ -348,7 +356,7 @@ defmodule Backplane.Skills.AgentManage.Manager do
 
   defp prepare_reply(_field, from, reply, state), do: {from, reply, state}
 
-  @skill_errors ~w(unauthorized not_reported stale_skill unsafe_path delete_failed export_failed transfer_busy invalid_transfer invalid_offset invalid_request too_large unavailable refresh_failed sync_failed busy)a
+  @skill_errors ~w(unauthorized not_reported stale_skill unsafe_path inventory_changed delete_failed cleanup_failed recovery_needed export_failed transfer_busy invalid_transfer invalid_offset invalid_request too_large unavailable refresh_failed sync_failed busy)a
 
   defp skill_reply(_, %{"ok" => false, "error" => code}, state) do
     error = Enum.find(@skill_errors, :invalid_response, &(Atom.to_string(&1) == code))
@@ -359,8 +367,8 @@ defmodule Backplane.Skills.AgentManage.Manager do
        when is_map(result),
        do: {{:ok, %{}}, state}
 
-  defp skill_reply(%{"operation" => "sync"}, %{"ok" => true, "result" => result}, state)
-       when is_map(result) do
+  defp skill_reply(%{"operation" => op}, %{"ok" => true, "result" => result}, state)
+       when op in ["sync", "reset"] and is_map(result) do
     keys = ~w(installed updated removed unchanged conflicts failed)
 
     if Enum.all?(keys, fn key -> is_integer(result[key]) and result[key] >= 0 end),
@@ -398,7 +406,12 @@ defmodule Backplane.Skills.AgentManage.Manager do
           end
         end)
 
-      state = put_in(state, [:skill_inventory, "directories"], directories)
+      inventory =
+        state.skill_inventory
+        |> Map.put("directories", directories)
+        |> Map.delete("reset_revision")
+
+      state = Map.put(state, :skill_inventory, inventory)
       broadcast_changed()
       {{:ok, %{"removed" => Enum.reverse(removed)}}, state}
     else

@@ -16,6 +16,9 @@ defmodule Backplane.Skills.AgentManage do
   @registry Backplane.Skills.AgentManage.Registry
   @supervisor Backplane.Skills.AgentManage.DynamicSupervisor
   @topic "host_agents:agents"
+  @skill_inventory_limit 1500
+
+  def skill_inventory_limit, do: @skill_inventory_limit
 
   @doc "Subscribe to host-agent manager state changes."
   @spec subscribe() :: :ok | {:error, term()}
@@ -222,7 +225,7 @@ defmodule Backplane.Skills.AgentManage do
       )
       when is_list(directories) and length(directories) <= 50 and is_boolean(truncated) do
     with true <- Enum.all?(directories, &valid_skill_directory?/1),
-         true <- Enum.sum(Enum.map(directories, &length(&1["skills"]))) <= 1000,
+         true <- Enum.sum(Enum.map(directories, &length(&1["skills"]))) <= @skill_inventory_limit,
          {:ok, active_directories} <- active_directories(inventory),
          {:ok, pid} <- lookup(host_id) do
       directories =
@@ -242,6 +245,13 @@ defmodule Backplane.Skills.AgentManage do
         "active_directories" => active_directories,
         "truncated" => truncated
       }
+
+      report =
+        if valid_revision?(inventory["reset_revision"]) do
+          Map.put(report, "reset_revision", inventory["reset_revision"])
+        else
+          report
+        end
 
       Manager.report_skill_inventory(pid, report, channel_pid)
     else
@@ -268,7 +278,7 @@ defmodule Backplane.Skills.AgentManage do
   defp active_directories(_inventory), do: {:ok, []}
 
   defp valid_skill_directory?(%{"path" => path, "status" => status, "skills" => skills})
-       when is_list(skills) and length(skills) <= 1000 and
+       when is_list(skills) and length(skills) <= @skill_inventory_limit and
               status in ~w(available missing unavailable) do
     inventory_text?(path, 1024) and
       Enum.all?(skills, fn
@@ -285,6 +295,11 @@ defmodule Backplane.Skills.AgentManage do
 
   defp inventory_text?(text, limit),
     do: is_binary(text) and byte_size(text) in 1..limit and String.valid?(text)
+
+  defp valid_revision?(revision),
+    do:
+      is_binary(revision) and byte_size(revision) == 64 and
+        Regex.match?(~r/\A[0-9a-f]+\z/, revision)
 
   @doc "Record volatile sync status on the manager."
   @spec record_sync(Ecto.UUID.t(), map()) :: :ok | {:error, :not_connected}
@@ -372,12 +387,20 @@ defmodule Backplane.Skills.AgentManage do
     end
   end
 
-  defp skill_action_timeout(%{"operation" => "sync"}), do: :timer.minutes(5)
+  defp skill_action_timeout(%{"operation" => op}) when op in ["sync", "reset"],
+    do: :timer.minutes(5)
+
   defp skill_action_timeout(%{"operation" => "refresh"}), do: :timer.minutes(1)
   defp skill_action_timeout(_request), do: 30_000
 
   defp skill_action(%{"operation" => op}) when op in ["refresh", "sync"],
     do: {:ok, %{"operation" => op}}
+
+  defp skill_action(%{"operation" => "reset", "revision" => revision}) do
+    if valid_revision?(revision),
+      do: {:ok, %{"operation" => "reset", "revision" => revision}},
+      else: {:error, :invalid_request}
+  end
 
   defp skill_action(%{"operation" => op, "path" => path, "name" => name} = request)
        when op in ["export", "delete"] do

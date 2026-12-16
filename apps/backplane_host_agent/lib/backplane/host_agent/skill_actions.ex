@@ -11,12 +11,66 @@ defmodule Backplane.HostAgent.SkillActions do
 
   def start(channel), do: GenServer.start(__MODULE__, channel)
 
-  def report(channel, inventory) when is_pid(channel) and channel != self() do
-    send(channel, {__MODULE__, :report, inventory})
+  def report(channel, entries) when is_pid(channel) and channel != self() do
+    send(channel, {__MODULE__, :report, entries})
     :ok
   end
 
-  def report(_channel, _inventory), do: :ok
+  def report(_channel, _entries), do: :ok
+
+  @doc "Bind the preview to the paths and filesystem identities seen in this scan."
+  def snapshot(inventory) do
+    inventory = Map.delete(inventory, "reset_revision")
+    entries = reported_entries(inventory)
+
+    if complete?(inventory, entries) do
+      revision =
+        :crypto.hash(:sha256, :erlang.term_to_binary({inventory, entries}, [:deterministic]))
+        |> Base.encode16(case: :lower)
+
+      {Map.put(inventory, "reset_revision", revision), entries}
+    else
+      {inventory, entries}
+    end
+  end
+
+  defp complete?(
+         %{"directories" => dirs, "truncated" => false, "active_directories" => [_ | _] = active},
+         entries
+       ) do
+    roots = Enum.map(dirs, & &1["path"])
+
+    active -- roots == [] and
+      Enum.all?(dirs, &(&1["status"] in ["available", "missing"])) and
+      Enum.sum(Enum.map(dirs, &length(&1["skills"]))) == map_size(entries) and
+      disjoint_roots?(roots, Map.values(entries))
+  end
+
+  defp complete?(_, _), do: false
+
+  # Moving a parent skill must never move another scanned root along with it.
+  defp disjoint_roots?(roots, entries) do
+    roots = Enum.uniq(roots ++ Enum.map(entries, & &1.root))
+
+    Enum.all?(entries, fn entry ->
+      not Enum.any?(roots, &(&1 == entry.path or String.starts_with?(&1, entry.path <> "/")))
+    end)
+  end
+
+  @doc "Stage the entire confirmed set before sync, including links to other skills."
+  def reset(inventory, revision, sync) do
+    case snapshot(inventory) do
+      {%{"reset_revision" => ^revision}, entries} ->
+        entries
+        |> Map.values()
+        |> Enum.uniq_by(& &1.path)
+        |> Enum.sort_by(& &1.path)
+        |> with_staged(sync)
+
+      _ ->
+        {:error, :inventory_changed}
+    end
+  end
 
   @impl true
   def init(channel) do
@@ -25,8 +79,8 @@ defmodule Backplane.HostAgent.SkillActions do
   end
 
   @impl true
-  def handle_cast({:report, inventory}, state) do
-    {:noreply, %{state | entries: reported_entries(inventory)}}
+  def handle_cast({:report, entries}, state) do
+    {:noreply, %{state | entries: entries}}
   end
 
   def handle_cast({:request, %{"call_id" => call_id} = request}, state) do
@@ -77,7 +131,7 @@ defmodule Backplane.HostAgent.SkillActions do
   defp execute(%{"operation" => "delete", "path" => root, "name" => name}, state) do
     with {:ok, entry} <- current_entry(state.entries, root, name),
          aliases = reported_aliases(state.entries, entry, name),
-         :ok <- delete_entry(entry) do
+         {:ok, :deleted} <- with_staged([entry], fn -> {:ok, :deleted} end) do
       rows = for {path, basename} <- aliases, do: %{"path" => path, "name" => basename}
       {:ok, %{"removed" => rows}, %{state | entries: Map.drop(state.entries, aliases)}}
     end
@@ -193,7 +247,7 @@ defmodule Backplane.HostAgent.SkillActions do
          {:ok, %{type: :directory} = target_stat} <- File.lstat(target),
          {:ok, actual} <- File.stat(path),
          true <- identity(target_stat) == identity(actual),
-         {:ok, %{type: :regular}} <- File.stat(Path.join(target, "SKILL.md")) do
+         {:ok, %{type: :regular} = doc} <- File.stat(Path.join(target, "SKILL.md"), time: :posix) do
       {:ok,
        %{
          root: root,
@@ -201,7 +255,8 @@ defmodule Backplane.HostAgent.SkillActions do
          path: path,
          id: identity(stat),
          target: target,
-         target_id: identity(target_stat)
+         target_id: identity(target_stat),
+         document: {identity(doc), doc.size, doc.mtime, doc.ctime}
        }}
     else
       _ -> {:error, :stale_skill}
@@ -210,31 +265,77 @@ defmodule Backplane.HostAgent.SkillActions do
 
   defp identity(stat), do: {stat.type, stat.major_device, stat.minor_device, stat.inode}
 
-  # Move the entry out of the inventory before removing its tree. Recheck the
-  # moved inode so a concurrent replacement at its old name is never erased.
-  defp delete_entry(entry) do
-    with {:ok, stage} <- TemporaryStorage.directory(entry.root, ".backplane-skill-delete") do
-      moved = Path.join(stage, "skill")
+  # Check the moved inode without following links. Their targets may already
+  # have been staged. Nothing is discarded until all moves and sync succeed.
+  defp with_staged(entries, run) do
+    case Enum.reduce_while(entries, [], &stage/2) do
+      {:error, _} = error ->
+        error
 
-      result =
-        with :ok <- File.rename(entry.path, moved),
-             {:ok, stat} <- File.lstat(moved),
-             true <- identity(stat) == entry.id,
-             {:ok, _} <- File.rm_rf(moved) do
-          :ok
-        else
-          _ ->
-            if match?({:error, :enoent}, File.lstat(entry.path)),
-              do: File.rename(moved, entry.path)
-
-            {:error, :delete_failed}
-        end
-
-      File.rmdir(stage)
-      result
-    else
-      _ -> {:error, :delete_failed}
+      staged ->
+        finish_staged(staged, run)
     end
+  end
+
+  defp stage(entry, staged) do
+    with {:ok, root} <- File.lstat(entry.root),
+         true <- identity(root) == entry.root_id,
+         {:ok, dir} <- TemporaryStorage.directory(entry.root, ".backplane-skill-delete") do
+      moved = Path.join(dir, Path.basename(entry.path))
+      staged = [{entry, moved} | staged]
+
+      with :ok <- File.rename(entry.path, moved),
+           {:ok, stat} <- File.lstat(moved),
+           true <- identity(stat) == entry.id do
+        {:cont, staged}
+      else
+        _ -> abort_stage(staged)
+      end
+    else
+      _ -> abort_stage(staged)
+    end
+  end
+
+  defp abort_stage(staged) do
+    {:halt, restore(staged, {:error, :delete_failed})}
+  end
+
+  defp finish_staged(staged, run) do
+    case run.() do
+      {:ok, %{"failed" => failed, "conflicts" => conflicts}} = result
+      when failed > 0 or conflicts > 0 ->
+        restore(staged, result)
+
+      {:ok, _} = result ->
+        removed = Enum.map(staged, &discard/1)
+        if Enum.all?(removed, &(&1 == :ok)), do: result, else: {:error, :cleanup_failed}
+
+      error ->
+        restore(staged, error)
+    end
+  catch
+    kind, reason ->
+      restore(staged, :ok)
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  defp discard({entry, moved}) do
+    with {:ok, stat} <- File.lstat(moved),
+         true <- identity(stat) == entry.id,
+         {:ok, _} <- File.rm_rf(moved),
+         do: File.rmdir(Path.dirname(moved))
+  end
+
+  defp restore(staged, result) do
+    Enum.reduce(staged, result, fn {entry, moved}, outcome ->
+      # If sync created a replacement, keep the original in its private stage.
+      if match?({:error, :enoent}, File.lstat(entry.path)), do: File.rename(moved, entry.path)
+
+      case File.rmdir(Path.dirname(moved)) do
+        :ok -> outcome
+        {:error, _} -> {:error, :recovery_needed}
+      end
+    end)
   end
 
   defp pack(path, channel) do

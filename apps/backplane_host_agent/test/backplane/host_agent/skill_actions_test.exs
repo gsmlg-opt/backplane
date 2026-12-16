@@ -140,7 +140,99 @@ defmodule Backplane.HostAgent.SkillActionsTest do
     assert %{"error" => "not_reported"} = request(channel, "export", row(root))
   end
 
+  test "initialization stages links and real directories together before sync",
+       %{tmp_dir: tmp, root: root, skill: skill} do
+    links = Path.join(tmp, "z-links")
+    File.mkdir!(links)
+    link = Path.join(links, @name)
+    File.ln_s!(skill, link)
+    inventory = reset_inventory([root, links])
+    {%{"reset_revision" => revision}, _} = SkillActions.snapshot(inventory)
+
+    assert {:ok, :synced} =
+             SkillActions.reset(inventory, revision, fn ->
+               assert {:error, :enoent} = File.lstat(skill)
+               assert {:error, :enoent} = File.lstat(link)
+               {:ok, :synced}
+             end)
+
+    assert File.ls!(root) == []
+    assert File.ls!(links) == []
+  end
+
+  test "a refreshed same-name replacement invalidates the entire preview",
+       %{tmp_dir: tmp, root: root, skill: skill} do
+    first = Path.join(tmp, "a-first")
+    File.mkdir_p!(Path.join(first, @name))
+    first_file = Path.join([first, @name, "SKILL.md"])
+    File.write!(first_file, "# Keep")
+    inventory = reset_inventory([first, root])
+    {%{"reset_revision" => revision}, _} = SkillActions.snapshot(inventory)
+    File.rename!(skill, Path.join(tmp, "original"))
+    File.mkdir!(skill)
+    File.write!(Path.join(skill, "SKILL.md"), "replacement")
+
+    assert {:error, :inventory_changed} =
+             SkillActions.reset(inventory, revision, fn -> flunk("unexpected sync") end)
+
+    assert File.read!(first_file) == "# Keep"
+    assert File.read!(Path.join(skill, "SKILL.md")) == "replacement"
+  end
+
+  test "failed sync restores staged skills without overwriting new installations",
+       %{root: root, skill: skill} do
+    inventory = reset_inventory([root])
+    {%{"reset_revision" => revision}, _} = SkillActions.snapshot(inventory)
+    original = File.read!(Path.join(skill, "SKILL.md"))
+
+    assert {:error, :sync_failed} =
+             SkillActions.reset(inventory, revision, fn -> {:error, :sync_failed} end)
+
+    assert File.read!(Path.join(skill, "SKILL.md")) == original
+    assert File.ls!(root) == [@name]
+
+    assert {:error, :recovery_needed} =
+             SkillActions.reset(inventory, revision, fn ->
+               File.mkdir!(skill)
+               File.write!(Path.join(skill, "SKILL.md"), "new")
+               {:error, :sync_failed}
+             end)
+
+    assert File.read!(Path.join(skill, "SKILL.md")) == "new"
+
+    assert [backup] =
+             Path.wildcard(Path.join(root, ".backplane-skill-*/**/SKILL.md"), match_dot: true)
+
+    assert File.read!(backup) == original
+  end
+
+  test "incomplete or inactive inventories cannot authorize a reset", %{root: root, skill: skill} do
+    good = reset_inventory([root])
+    {%{"reset_revision" => revision}, _} = SkillActions.snapshot(good)
+
+    for inventory <- [
+          %{good | "truncated" => true},
+          %{good | "active_directories" => []},
+          %{good | "directories" => []},
+          put_in(good, ["directories", Access.at(0), "status"], "unavailable")
+        ] do
+      assert {:error, :inventory_changed} =
+               SkillActions.reset(inventory, revision, fn -> flunk("unexpected sync") end)
+
+      assert File.dir?(skill)
+    end
+  end
+
+  defp reset_inventory(roots) do
+    Map.merge(inventory(roots), %{"active_directories" => roots, "truncated" => false})
+  end
+
   defp report(roots) do
+    {_inventory, entries} = SkillActions.snapshot(inventory(roots))
+    entries
+  end
+
+  defp inventory(roots) do
     %{
       "directories" =>
         Enum.map(

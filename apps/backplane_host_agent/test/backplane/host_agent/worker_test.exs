@@ -1573,16 +1573,39 @@ defmodule Backplane.HostAgent.WorkerTest do
     assert %{"ok" => false, "error" => "sync_failed"} = manual_control(worker, "sync")
   end
 
+  @tag :tmp_dir
+  test "initialization refuses an unreadable manifest before staging or reporting a sync",
+       %{tmp_dir: tmp_dir} do
+    config = config(tmp_dir)
+    path = Path.join([tmp_dir, "repo-review", "SKILL.md"])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "# Local")
+    File.write!(config.manifest_path, "invalid JSON")
+    desired = %{"skill_directories" => [tmp_dir], "skills" => []}
+    worker = state(config, desired: desired)
+
+    assert %{"ok" => false, "error" => "sync_failed"} =
+             manual_control(worker, {:reset, String.duplicate("a", 64)})
+
+    assert File.read!(path) == "# Local"
+    assert File.read!(config.manifest_path) == "invalid JSON"
+    refute_received {:push, _, _}
+    refute_received {:install, _, _}
+    refute_received {:remove, _, _}
+  end
+
   defp manual_control(worker, op) do
     id = "9ef8fcdf-0aa4-4cab-8bc6-7d929024292e"
     channel = %{caller: self(), topic: "host_agent:local", hooks: %{}}
 
+    request =
+      case op do
+        {:reset, revision} -> %{"call_id" => id, "operation" => "reset", "revision" => revision}
+        _ -> %{"call_id" => id, "operation" => op}
+      end
+
     assert {:noreply, ^channel} =
-             AgentChannel.handle_message(
-               "skill_action_request",
-               %{"call_id" => id, "operation" => op},
-               channel
-             )
+             AgentChannel.handle_message("skill_action_request", request, channel)
 
     assert_receive {:skill_control, _, ^id, ^op} = message
     assert {:noreply, _} = Worker.handle_info(message, worker)

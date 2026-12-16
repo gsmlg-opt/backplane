@@ -5,11 +5,21 @@ defmodule Backplane.HostAgent.SkillInventory do
   alias Backplane.SkillProtocol.Parser
 
   @default_roots ["~/.agents/skills", "~/.codex/skills", "~/.claude/skills"]
-  @max_skills 1000
+  @legacy_max_skills 1000
+  @max_skills 1500
   @max_directories 50
   @max_document_bytes 2 * 1024 * 1024
 
   def deployment_config(config, desired) do
+    config =
+      case LocalStore.field(desired, :skill_inventory_limit) do
+        n when is_integer(n) and n > 0 ->
+          Map.put(config, :skill_inventory_limit, min(n, @max_skills))
+
+        _ ->
+          config
+      end
+
     case LocalStore.field(desired, :skill_directories, :legacy) do
       :legacy ->
         case LocalStore.field(desired, :skill_directory) do
@@ -31,7 +41,7 @@ defmodule Backplane.HostAgent.SkillInventory do
 
   defp override_directories(config, directories) do
     if Enum.all?(directories, &valid_directory?/1) do
-      roots = directories |> Enum.map(&Path.expand/1) |> Enum.uniq()
+      roots = distinct_roots(directories)
 
       targets =
         for path <- roots,
@@ -58,6 +68,22 @@ defmodule Backplane.HostAgent.SkillInventory do
 
   defp valid_directory?(_directory), do: false
 
+  # Keep the operator's first spelling, including an active deployment alias.
+  # A missing path has no filesystem identity yet and must still be reported.
+  defp distinct_roots(paths) do
+    paths
+    |> Enum.map(&Path.expand/1)
+    |> Enum.uniq_by(fn path ->
+      case File.stat(path) do
+        {:ok, %{type: :directory, inode: inode} = stat} when inode > 0 ->
+          {stat.major_device, stat.minor_device, inode}
+
+        _ ->
+          path
+      end
+    end)
+  end
+
   def target_paths(config) do
     by_name = config |> LocalStore.field(:targets, []) |> LocalStore.paths_by_name()
 
@@ -77,19 +103,21 @@ defmodule Backplane.HostAgent.SkillInventory do
       |> LocalStore.paths_by_name()
       |> Map.get("agents", [])
       |> Enum.filter(&(is_binary(&1) and byte_size(&1) in 1..1024 and String.valid?(&1)))
+      |> distinct_roots()
 
     roots =
       (active ++
          Enum.map(LocalStore.field(local, :targets, []), &LocalStore.field(&1, :path)) ++
          @default_roots)
       |> Enum.filter(&(is_binary(&1) and byte_size(&1) in 1..1024 and String.valid?(&1)))
-      |> Enum.map(&Path.expand/1)
-      |> Enum.uniq()
+      |> distinct_roots()
+
+    limit = Map.get(effective, :skill_inventory_limit, @legacy_max_skills)
 
     {directories, {_remaining, truncated?}} =
       Enum.map_reduce(
         Enum.take(roots, @max_directories),
-        {@max_skills, length(roots) > @max_directories},
+        {limit, length(roots) > @max_directories},
         fn path, {remaining, truncated?} ->
           {directory, remaining, limited?} =
             scan_directory(path, LocalStore.field(local, :host_id), remaining)
@@ -108,7 +136,7 @@ defmodule Backplane.HostAgent.SkillInventory do
     }
   end
 
-  # Directory aliases can report the same skill several times in a single scan.
+  # Distinct roots may contain individual links to the same document.
   defp invocation_metadata(directory, cache) do
     {rows, cache} =
       Enum.map_reduce(directory["skills"], cache, fn row, cache ->

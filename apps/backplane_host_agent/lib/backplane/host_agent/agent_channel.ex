@@ -58,14 +58,15 @@ defmodule Backplane.HostAgent.AgentChannel do
 
   def handle_message(
         "skill_action_request",
-        %{"call_id" => id, "operation" => op},
+        %{"call_id" => id, "operation" => op} = request,
         %{topic: "host_agent:" <> _, caller: worker} = state
       )
-      when is_binary(id) and byte_size(id) == 36 and op in ["refresh", "sync"] do
+      when is_binary(id) and byte_size(id) == 36 and op in ["refresh", "sync", "reset"] do
     if is_pid(worker) and Process.alive?(worker) do
       # The join caller owns this connection. It needs this channel to process
       # the desired-state, bundle and inventory pushes while the action runs.
-      send(worker, {:skill_control, self(), id, op})
+      control = if op == "reset", do: {:reset, request["revision"]}, else: op
+      send(worker, {:skill_control, self(), id, control})
       {:noreply, state}
     else
       Helpers.handle_push_cast(
@@ -161,9 +162,9 @@ defmodule Backplane.HostAgent.AgentChannel do
   def handle_message(_event, _payload, state), do: {:noreply, state}
 
   @impl true
-  def handle_info({SkillActions, :report, inventory}, %{topic: "host_agent:" <> _} = state) do
+  def handle_info({SkillActions, :report, entries}, %{topic: "host_agent:" <> _} = state) do
     {actions, state} = skill_actions(state)
-    GenServer.cast(actions, {:report, inventory})
+    GenServer.cast(actions, {:report, entries})
     {:noreply, state}
   end
 

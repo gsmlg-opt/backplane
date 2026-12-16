@@ -164,9 +164,9 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
       else: {:noreply, socket}
   end
 
-  def handle_event("confirm-reset", _, %{assigns: %{confirmation: {:reset, entries}}} = socket) do
+  def handle_event("confirm-reset", _, %{assigns: %{confirmation: {:reset, preview}}} = socket) do
     if reset_available?(socket.assigns),
-      do: {:noreply, start_control(socket, :reset, entries)},
+      do: {:noreply, start_control(socket, :reset, preview)},
       else: {:noreply, socket}
   end
 
@@ -198,7 +198,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
   defp reset_available?(assigns),
     do: available?(assigns) and assigns.controls_supported and is_nil(assigns.operation)
 
-  defp start_control(socket, action, entries \\ []) do
+  defp start_control(socket, action, preview \\ nil) do
     host_id = socket.assigns.host.id
 
     socket
@@ -210,7 +210,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
 
         :reset ->
           Audit.record("host_agent.skills.reset_requested", "host_agent", host_id)
-          HostSkillActions.reset(host_id, entries)
+          HostSkillActions.reset(host_id, preview)
 
         _ ->
           AgentManage.skill_action_request(host_id, %{"operation" => Atom.to_string(action)})
@@ -234,8 +234,8 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
   end
 
   @impl true
-  def handle_async({:control, :prepare_reset}, {:ok, {:ok, entries}}, socket) do
-    {:noreply, assign(socket, operation: nil, confirmation: {:reset, entries})}
+  def handle_async({:control, :prepare_reset}, {:ok, {:ok, preview}}, socket) do
+    {:noreply, assign(socket, operation: nil, confirmation: {:reset, preview})}
   end
 
   def handle_async({:control, action}, {:ok, outcome}, socket) do
@@ -325,6 +325,16 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
 
   defp failure_message(:delete_failed),
     do: dgettext("errors", "Some skills could not be deleted. Sync did not start.")
+
+  defp failure_message(:cleanup_failed),
+    do: dgettext("errors", "Check the host for remaining .backplane-skill-delete directories.")
+
+  defp failure_message(:recovery_needed),
+    do:
+      dgettext(
+        "errors",
+        "Some originals could not be restored. Check .backplane-skill-delete.* in the skill directories before retrying."
+      )
 
   defp failure_message(:sync_failed),
     do: dgettext("errors", "Sync failed. Check the inventory and retry sync.")
@@ -462,6 +472,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
               {"init-host-skills", "prepare-reset", "restore", dgettext("admin", "Initialize skills"), not @reset_available}
             ]} :let={attrs} content={label} position="bottom">
               <.dm_btn {attrs} id={id} type="button" variant="ghost" size="xs" shape="circle" aria-label={label}
+                aria-haspopup={if event == "prepare-reset", do: "dialog"}
                 disabled={disabled or @locked} phx-target={@myself} phx-click={event}>
                 <.dm_mdi name={icon} class="size-4" aria-hidden="true" />
               </.dm_btn>
@@ -520,13 +531,15 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
         </p>
       </div>
       <.pagination id="host-skill-inventory-pages" refresh_event="refresh" refresh_disabled={not @online or not @controls_supported or @locked} selected_count={@count} page={@page} page_size={@page_size} total={@total} target={@myself} />
-      <.dm_modal :if={match?({:reset, _}, @confirmation)} id="host-skill-reset-modal" phx-hook="OpenAIServiceModal" phx-target={@myself}>
+      <.dm_modal :if={match?({:reset, _}, @confirmation)} id="host-skill-reset-modal" phx-hook="OpenAIServiceModal" phx-target={@myself}
+        phx-remove={JS.dispatch("click", to: "#host-skill-reset-modal .dialog-close") |> JS.focus(to: "#init-host-skills")}
+        close_label={dgettext("common", "Close")}>
         <:title>{dgettext("admin", "Initialize skills on %{host}", host: @host.name)}</:title>
         <:body class="space-y-3">
-          <p>{dgettext("admin", "Permanently delete all %{count} reported skill directories, including local skills, then sync all configured skills from Backplane?", count: length(elem(@confirmation, 1)))}</p>
+          <p>{dgettext("admin", "Replace all %{count} reported skill directories, including local skills, with the skills configured in Backplane?", count: length(elem(@confirmation, 1).entries))}</p>
           <p class="text-error">{dgettext("admin", "This includes all pages and directories, regardless of filters. Upload local skills you want to keep before continuing.")}</p>
           <ul class="max-h-60 overflow-y-auto">
-            <li :for={entry <- elem(@confirmation, 1)}><code class="wrap-anywhere">{Path.join(entry["path"], entry["name"])}</code></li>
+            <li :for={entry <- elem(@confirmation, 1).entries}><code class="wrap-anywhere">{Path.join(entry["path"], entry["name"])}</code></li>
           </ul>
         </:body>
         <:footer>

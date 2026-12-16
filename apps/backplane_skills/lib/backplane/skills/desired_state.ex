@@ -3,7 +3,7 @@ defmodule Backplane.Skills.DesiredState do
   Builds the skill desired-state payload for authenticated host agents.
   """
 
-  alias Backplane.Skills.{AgentMcpServer, AgentMcpServers, Host, HostSkillSelection}
+  alias Backplane.Skills.{AgentManage, AgentMcpServer, AgentMcpServers, Host, HostSkillSelection}
 
   @doc "Return selected skill bundles and MCP server configs for a host agent."
   @spec for_host(Host.t()) :: {:ok, map()}
@@ -20,6 +20,7 @@ defmodule Backplane.Skills.DesiredState do
        skills: skills,
        skill_directories: HostSkillSelection.settings(host)["directories"],
        report_skill_inventory: true,
+       skill_inventory_limit: AgentManage.skill_inventory_limit(),
        mcp_tool_name_compatibility: Backplane.Registry.ToolRegistry.tool_name_compatibility?(),
        mcp_servers: Enum.map(selected_servers, &desired_mcp_server/1),
        native_mcp_prefixes: native_prefixes

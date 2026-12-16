@@ -30,7 +30,9 @@ defmodule Backplane.Skills.DesiredStateTest do
           ] do
         previous = %{host | skill_selection: stored}
         assert HostSkillSelection.settings(previous)["directories"] == expected
-        assert {:ok, %{skill_directories: ^expected}} = DesiredState.for_host(previous)
+
+        assert {:ok, %{skill_directories: ^expected, skill_inventory_limit: 1500}} =
+                 DesiredState.for_host(previous)
       end
     end
 

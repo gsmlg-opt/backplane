@@ -30,11 +30,13 @@ defmodule Backplane.Skills.HostSkillActions do
     end
   end
 
-  defp reset_entries(%{
-         "truncated" => false,
-         "directories" => dirs,
-         "active_directories" => active
-       }) do
+  defp reset_entries(
+         %{
+           "truncated" => false,
+           "directories" => dirs,
+           "active_directories" => active
+         } = inventory
+       ) do
     cond do
       active == [] ->
         {:error, :no_deployment_directory}
@@ -43,37 +45,38 @@ defmodule Backplane.Skills.HostSkillActions do
           active -- Enum.map(dirs, & &1["path"]) != [] ->
         {:error, :incomplete_inventory}
 
+      not is_binary(inventory["reset_revision"]) ->
+        {:error, :unsupported}
+
       true ->
         entries =
           for dir <- dirs,
               skill <- dir["skills"],
               do: %{"path" => dir["path"], "name" => skill["name"]}
 
-        {:ok, Enum.sort_by(entries, &{&1["path"], &1["name"]})}
+        {:ok,
+         %{
+           entries: Enum.sort_by(entries, &{&1["path"], &1["name"]}),
+           revision: inventory["reset_revision"]
+         }}
     end
   end
 
   defp reset_entries(_inventory), do: {:error, :incomplete_inventory}
 
-  @doc "Recheck the preview, delete through the agent's protected operations, then sync."
-  def reset(host_id, confirmed_entries) do
-    # Closing the admin page after deletion starts must not cancel the subsequent sync.
+  @doc "Recheck the preview and let the host stage and sync the confirmed set in one operation."
+  def reset(host_id, confirmed) do
+    # Closing the admin page must not cancel an initialization already confirmed.
     Backplane.Skills.HostResetSupervisor
-    |> Task.Supervisor.async_nolink(fn -> reset_and_sync(host_id, confirmed_entries) end)
+    |> Task.Supervisor.async_nolink(fn -> reset_and_sync(host_id, confirmed) end)
     |> Task.await(:infinity)
   end
 
-  defp reset_and_sync(host_id, confirmed_entries) do
-    with {:ok, ^confirmed_entries} <- prepare_reset(host_id),
-         %{failed: []} <- run(host_id, :delete, confirmed_entries) do
-      case request(host_id, "sync", %{}) do
-        {:ok, counts} -> {:ok, counts}
-        {:error, _} -> {:error, :sync_failed}
-      end
-    else
+  defp reset_and_sync(host_id, confirmed) do
+    case prepare_reset(host_id) do
+      {:ok, ^confirmed} -> request(host_id, "reset", %{"revision" => confirmed.revision})
       {:ok, _} -> {:error, :inventory_changed}
       {:error, _} = error -> error
-      %{failed: _} -> {:error, :delete_failed}
     end
   end
 

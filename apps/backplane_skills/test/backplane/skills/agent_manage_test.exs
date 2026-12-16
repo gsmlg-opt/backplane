@@ -406,6 +406,25 @@ defmodule Backplane.Skills.AgentManageTest do
              AgentManage.write_config_file(host.id, "rev", String.duplicate("a", 65_537))
   end
 
+  test "the inventory limit applies across all reported directories" do
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{"name" => "inventory-limit"})
+    :ok = AgentManage.register_connection(host, token, self(), %{})
+    limit = AgentManage.skill_inventory_limit()
+    rows = for i <- 1..limit, do: %{"name" => "skill-#{i}", "managed" => false}
+    first = %{"path" => "/first", "status" => "available", "skills" => rows}
+    other = %{"path" => "/other", "status" => "available", "skills" => [hd(rows)]}
+    inventory = %{"directories" => [first], "truncated" => false}
+
+    assert :ok = AgentManage.report_skill_inventory(host.id, inventory, self())
+
+    assert {:error, :invalid_payload} =
+             AgentManage.report_skill_inventory(
+               host.id,
+               %{inventory | "directories" => [first, other]},
+               self()
+             )
+  end
+
   test "refresh and sync negotiate independently of bulk actions and serialize per host" do
     {:ok, host, token, _} = Hosts.create_agent_with_token(%{"name" => "skill-controls"})
     refresh = %{"operation" => "refresh"}

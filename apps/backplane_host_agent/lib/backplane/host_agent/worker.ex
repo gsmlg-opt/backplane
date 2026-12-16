@@ -95,7 +95,8 @@ defmodule Backplane.HostAgent.Worker do
   end
 
   defp report_inventory(state, effective) do
-    inventory = SkillInventory.scan(state.config, effective)
+    {inventory, entries} =
+      state.config |> SkillInventory.scan(effective) |> SkillActions.snapshot()
 
     with {:ok, _} <-
            push(
@@ -104,7 +105,7 @@ defmodule Backplane.HostAgent.Worker do
              "skill_inventory",
              inventory
            ) do
-      SkillActions.report(state.channel, inventory)
+      SkillActions.report(state.channel, entries)
     end
   end
 
@@ -187,12 +188,22 @@ defmodule Backplane.HostAgent.Worker do
   defp info_worker({:reload_mcp, _old_channel}, state), do: {:noreply, state}
 
   defp info_worker({:skill_control, channel, id, op}, state)
-       when is_pid(channel) and op in ["refresh", "sync"] do
+       when is_pid(channel) and (op in ["refresh", "sync"] or elem(op, 0) == :reset) do
     response =
       if state.channel == channel and is_map(state.config) and Process.alive?(channel) do
         case skill_control(op, state) do
-          {:ok, result} -> %{"ok" => true, "result" => result}
-          {:error, _reason} -> %{"ok" => false, "error" => op <> "_failed"}
+          {:ok, result} ->
+            %{"ok" => true, "result" => result}
+
+          {:error, reason}
+          when reason in [:inventory_changed, :delete_failed, :cleanup_failed, :recovery_needed] ->
+            %{"ok" => false, "error" => Atom.to_string(reason)}
+
+          {:error, _reason} when is_tuple(op) ->
+            %{"ok" => false, "error" => "sync_failed"}
+
+          {:error, _reason} ->
+            %{"ok" => false, "error" => op <> "_failed"}
         end
       else
         %{"ok" => false, "error" => "unavailable"}
@@ -270,6 +281,29 @@ defmodule Backplane.HostAgent.Worker do
 
   defp run_skill_control("refresh", state, _desired, effective) do
     with :ok <- report_inventory(state, effective), do: {:ok, %{}}
+  end
+
+  defp run_skill_control({:reset, revision}, state, desired, effective) do
+    # The worker serializes this operation with scheduled syncs. Only paths
+    # from the host's own fresh scan can be staged for initialization.
+    with true <- is_list(field(desired, :skills)),
+         {:ok, _} <- read_manifest(state.config) do
+      inventory = SkillInventory.scan(state.config, effective)
+
+      result =
+        SkillActions.reset(inventory, revision, fn ->
+          run_skill_control("sync", state, desired, effective)
+        end)
+
+      case result do
+        {:ok, %{"failed" => 0, "conflicts" => 0}} -> :ok
+        _ -> report_inventory(state, effective)
+      end
+
+      result
+    else
+      _ -> {:error, :sync_failed}
+    end
   end
 
   defp run_skill_control("sync", state, desired, effective) do

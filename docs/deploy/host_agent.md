@@ -132,7 +132,10 @@ to turn off skill deployment while continuing to report the host inventory.
 deployment paths, locally configured targets, and the standard `.agents`,
 `.codex`, and `.claude` skill directories. Filter the table by sync status or
 search by skill name or directory. A synced skill carries this host's Backplane
-ownership marker.
+ownership marker. When multiple paths lead to the same directory, the first
+deployment path takes priority and the directory is counted once. Current
+gateway and agent versions can report up to 1,500 skills across 50 directories.
+Agents connected to older gateways keep the 1,000-skill limit.
 
 Choose **Refresh** to rescan the host's directories. **Sync from cloud** applies
 the saved deployment policy immediately, refreshes the inventory, and reports
@@ -149,6 +152,16 @@ the current page.
 **Delete** asks for confirmation before removing the selected entries from this
 host. A synced skill still selected for deployment can be installed again on
 the next sync.
+
+**Initialize skills** replaces the entire preview, including local skills in
+other scanned directories. Upload anything you want to keep before confirming.
+The agent must supply a complete inventory and a revision for the preview.
+The gateway checks the preview again and the host verifies the filesystem
+identities before moving the entries into private staging directories.
+The host removes the originals only after sync succeeds. On failure it tries
+to restore them without overwriting new files. If interrupted or unable to
+restore a path, check `.backplane-skill-delete.*/` in each affected root for
+the originals before retrying.
 
 During deployment, Host Agent updates the directories it owns. A same-name
 directory without its ownership marker is preserved and reported as a conflict.

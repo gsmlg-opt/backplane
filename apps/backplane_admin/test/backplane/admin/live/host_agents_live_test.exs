@@ -413,7 +413,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     assert has_element?(view, "#host-skill-upload-selected[disabled]")
   end
 
-  test "initialization previews all paths, cancellation never deletes and confirmation syncs after delete",
+  test "initialization previews all paths, cancellation never deletes and confirmation sends one reset",
        %{conn: conn} do
     {:ok, host, token, _} = Hosts.create_agent_with_token(%{name: "initialize"})
 
@@ -423,8 +423,11 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
         skill_controls_supported: true
       })
 
+    revision = String.duplicate("a", 64)
+
     inventory = %{
       "truncated" => false,
+      "reset_revision" => revision,
       "active_directories" => ["/skills"],
       "directories" => [
         %{
@@ -450,10 +453,11 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     view |> element("#host-skills-synced") |> render_click()
 
     for attempt <- [:cancel, :confirm] do
-      view |> element("#init-host-skills") |> render_click()
+      view |> element("#init-host-skills[aria-haspopup=dialog]") |> render_click()
       refresh.()
       render_async(view)
-      assert has_element?(view, "#host-skill-reset-modal", "/skills/sample")
+      assert has_element?(view, "#host-skill-reset-modal[phx-remove]", "/skills/sample")
+      assert has_element?(view, "#host-skill-reset-modal button[autofocus]", "Cancel")
       refute_received {:agent_push, "skill_action_request", _}
 
       if attempt == :cancel,
@@ -464,13 +468,7 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     refresh.()
 
     assert_receive {:agent_push, "skill_action_request",
-                    %{"operation" => "delete", "name" => "sample", "call_id" => delete}},
-                   1000
-
-    :ok = AgentManage.complete_skill_action(host.id, delete, %{"ok" => true, "result" => %{}})
-
-    assert_receive {:agent_push, "skill_action_request",
-                    %{"operation" => "sync", "call_id" => sync}},
+                    %{"operation" => "reset", "revision" => ^revision, "call_id" => sync}},
                    1000
 
     counts = Map.new(~w(installed updated removed unchanged conflicts failed), &{&1, 0})
