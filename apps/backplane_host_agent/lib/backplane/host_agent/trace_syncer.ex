@@ -44,6 +44,16 @@ defmodule Backplane.HostAgent.TraceSyncer do
       {:error, {:wire_blocked, seq, reason}} ->
         Logger.warning("host trace sync blocked", sequence: seq, reason: reason)
 
+      {:error, {operation, reason}}
+      when operation in [:trace_read_failed, :cursor_write_failed] and is_atom(reason) ->
+        Logger.warning("host trace sync failed", operation: operation, reason: reason)
+
+      {:error, reason} ->
+        # Channel exits can include the original request and trace metadata.
+        Logger.warning("host trace sync failed",
+          reason: if(is_atom(reason), do: reason, else: :channel_error)
+        )
+
       _result ->
         :ok
     end
@@ -56,13 +66,12 @@ defmodule Backplane.HostAgent.TraceSyncer do
   def drain_once(opts \\ []) do
     opts = normalize_opts(opts)
     cursor = load_cursor(opts.dir)
-    items = read_items(opts.dir, cursor, opts.batch_size)
 
-    cond do
-      items == [] ->
+    case read_items(opts.dir, cursor, opts.batch_size) do
+      {:ok, []} ->
         {:ok, %{"drained" => 0}}
 
-      true ->
+      {:ok, items} ->
         with {:ok, channel} <- connected_channel(opts) do
           payload = &%{"protocol" => @protocol, "items" => &1}
           context = WireBatch.context(channel, opts.wire_context)
@@ -74,6 +83,9 @@ defmodule Backplane.HostAgent.TraceSyncer do
         else
           {:error, :not_connected} -> {:ok, %{"drained" => 0, "status" => "disconnected"}}
         end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -82,12 +94,10 @@ defmodule Backplane.HostAgent.TraceSyncer do
 
     case push_sync(opts.channel_module, channel, payload) do
       {:ok, %{"ok" => true, "result" => %{"items" => ack_items}}} ->
-        advance_cursor(opts.dir, cursor, ack_items)
-        {:ok, %{"drained" => length(items)}}
+        advance_cursor(opts.dir, cursor, items, ack_items)
 
       {:ok, %{"items" => ack_items}} ->
-        advance_cursor(opts.dir, cursor, ack_items)
-        {:ok, %{"drained" => length(items)}}
+        advance_cursor(opts.dir, cursor, items, ack_items)
 
       {:ok, _reply} ->
         {:error, :invalid_ack}
@@ -107,44 +117,77 @@ defmodule Backplane.HostAgent.TraceSyncer do
     end
   end
 
-  defp advance_cursor(dir, cursor, ack_items) do
-    acked =
-      ack_items
-      |> Enum.filter(&(&1["status"] == "ok"))
-      |> MapSet.new(& &1["seq"])
+  defp advance_cursor(dir, cursor, items, ack_items) when is_list(ack_items) do
+    with {:ok, acked} <- acknowledgements(ack_items) do
+      # Retention may remove entire sequence ranges. Only the acknowledged
+      # prefix of the records actually read and sent can advance the cursor.
+      confirmed = Enum.take_while(items, &Map.get(acked, &1["seq"], false))
+      next_cursor = if confirmed == [], do: cursor, else: List.last(confirmed)["seq"]
 
-    next_cursor = highest_contiguous(cursor, acked)
-
-    if next_cursor > cursor do
-      persist_cursor(dir, next_cursor)
+      case persist_cursor(dir, cursor, next_cursor) do
+        :ok -> {:ok, %{"drained" => length(confirmed)}}
+        {:error, reason} -> {:error, {:cursor_write_failed, reason}}
+      end
     end
-
-    next_cursor
   end
 
-  defp highest_contiguous(cursor, acked) do
-    next = cursor + 1
+  defp advance_cursor(_dir, _cursor, _items, _ack_items), do: {:error, :invalid_ack}
 
-    if MapSet.member?(acked, next) do
-      highest_contiguous(next, acked)
-    else
-      cursor
-    end
+  defp acknowledgements(items) do
+    Enum.reduce_while(items, {:ok, %{}}, fn
+      %{"seq" => seq, "status" => status}, {:ok, acked}
+      when is_integer(seq) and status in ["ok", "error"] ->
+        {:cont, {:ok, Map.update(acked, seq, status == "ok", &(&1 and status == "ok"))}}
+
+      _item, _acc ->
+        {:halt, {:error, :invalid_ack}}
+    end)
   end
 
   defp read_items(dir, cursor, batch_size) do
     dir
     |> trace_files()
-    |> Stream.flat_map(&File.stream!(&1, :line, []))
-    |> Stream.flat_map(fn line ->
-      case Formata.JSON.decode(line) do
-        {:ok, %{"seq" => seq} = item} when is_integer(seq) and seq > cursor -> [item]
-        _ -> []
+    |> Enum.reduce_while({:ok, []}, fn path, {:ok, items} ->
+      case read_file(path, cursor, batch_size) do
+        {:ok, rows} ->
+          # Files are appended in sequence order, but their dates may be out of
+          # order after a clock change. Retain one bounded batch across files.
+          pending =
+            (items ++ rows)
+            |> Enum.sort_by(& &1["seq"])
+            |> Enum.uniq_by(& &1["seq"])
+            |> Enum.take(batch_size)
+
+          {:cont, {:ok, pending}}
+
+        {:error, _reason} = error ->
+          {:halt, error}
       end
     end)
-    |> Enum.take(batch_size)
+  end
+
+  defp read_file(path, cursor, batch_size) do
+    path
+    |> File.stream!(:line, [])
+    |> Enum.reduce_while({:ok, [], 0, -1}, fn line, {:ok, items, count, previous} ->
+      case Formata.JSON.decode(line) do
+        {:ok, %{"seq" => seq} = item} when is_integer(seq) and seq > previous ->
+          cond do
+            seq <= cursor -> {:cont, {:ok, items, count, seq}}
+            count + 1 == batch_size -> {:halt, {:ok, [item | items], count + 1, seq}}
+            true -> {:cont, {:ok, [item | items], count + 1, seq}}
+          end
+
+        _ ->
+          {:halt, {:error, {:trace_read_failed, :invalid_record}}}
+      end
+    end)
+    |> case do
+      {:ok, items, _count, _previous} -> {:ok, Enum.reverse(items)}
+      {:error, _reason} = error -> error
+    end
   rescue
-    _error -> []
+    error in File.Error -> {:error, {:trace_read_failed, error.reason}}
   end
 
   defp push_sync(channel_module, channel, payload) do
@@ -221,8 +264,24 @@ defmodule Backplane.HostAgent.TraceSyncer do
     end
   end
 
-  defp persist_cursor(dir, seq) do
-    File.write!(cursor_file(dir), Formata.JSON.encode!(%{"seq" => seq}))
+  defp persist_cursor(_dir, cursor, cursor), do: :ok
+
+  # Leave the last acknowledgement intact if storage fills up mid-write.
+  defp persist_cursor(dir, _cursor, seq) do
+    path = cursor_file(dir)
+    tmp = path <> ".tmp-" <> Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
+
+    with :ok <- File.write(tmp, Formata.JSON.encode!(%{"seq" => seq}), [:exclusive, :sync]),
+         :ok <- File.rename(tmp, path) do
+      :ok
+    else
+      {:error, :eexist} = error ->
+        error
+
+      {:error, _} = error ->
+        File.rm(tmp)
+        error
+    end
   end
 
   defp cursor_file(dir), do: Path.join(dir, "cursor.json")

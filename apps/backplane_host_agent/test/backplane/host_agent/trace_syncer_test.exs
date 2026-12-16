@@ -62,7 +62,7 @@ defmodule Backplane.HostAgent.TraceSyncerTest do
        }}
     )
 
-    assert {:ok, %{"drained" => 2}} =
+    assert {:ok, %{"drained" => 0}} =
              TraceSyncer.drain_once(dir: tmp_dir, channel: self(), channel_module: FakeChannel)
 
     refute File.exists?(Path.join(tmp_dir, "cursor.json"))
@@ -75,11 +75,153 @@ defmodule Backplane.HostAgent.TraceSyncerTest do
     refute File.exists?(Path.join(tmp_dir, "cursor.json"))
   end
 
+  test "advances across missing retained sequences and stops replaying acknowledged records", %{
+    tmp_dir: dir
+  } do
+    write_cursor(dir, 103)
+    write_trace_file(dir, Enum.map(934..1005, &trace_item(&1, "one")))
+    opts = [dir: dir, channel: self(), channel_module: FakeChannel, batch_size: 50]
+
+    assert {:ok, %{"drained" => 50}} = TraceSyncer.drain_once(opts)
+    assert %{"seq" => 983} = read_cursor(dir)
+    assert_receive {:trace_push, "trace_sync", %{"items" => first}}
+    assert Enum.map(first, & &1["seq"]) == Enum.to_list(934..983)
+
+    assert {:ok, %{"drained" => 22}} = TraceSyncer.drain_once(opts)
+    assert %{"seq" => 1005} = read_cursor(dir)
+    assert_receive {:trace_push, "trace_sync", %{"items" => last}}
+    assert Enum.map(last, & &1["seq"]) == Enum.to_list(984..1005)
+
+    assert {:ok, %{"drained" => 0}} = TraceSyncer.drain_once(opts)
+    refute_receive {:trace_push, _, _}
+  end
+
+  test "a failed or missing acknowledgement blocks the retained prefix across gaps", %{
+    tmp_dir: dir
+  } do
+    write_trace_file(dir, Enum.map([10, 20, 30], &trace_item(&1, "one")))
+    opts = [dir: dir, channel: self(), channel_module: FakeChannel]
+
+    for blocked <- [[], [%{"seq" => 20, "status" => "error", "error" => "retry"}]] do
+      write_cursor(dir, 3)
+
+      Process.put(
+        {FakeChannel, :reply},
+        {:ok,
+         %{
+           "items" =>
+             [%{"seq" => 10, "status" => "ok"}] ++
+               blocked ++ [%{"seq" => 30, "status" => "ok"}]
+         }}
+      )
+
+      assert {:ok, %{"drained" => 1}} = TraceSyncer.drain_once(opts)
+      assert %{"seq" => 10} = read_cursor(dir)
+      assert_receive {:trace_push, "trace_sync", %{"items" => [_, _, _]}}
+
+      Process.delete({FakeChannel, :reply})
+      assert {:ok, %{"drained" => 2}} = TraceSyncer.drain_once(opts)
+      assert %{"seq" => 30} = read_cursor(dir)
+      assert_receive {:trace_push, "trace_sync", %{"items" => [%{"seq" => 20}, %{"seq" => 30}]}}
+    end
+  end
+
+  test "selects the earliest unsent sequence across files and ignores unsolicited acknowledgements",
+       %{
+         tmp_dir: dir
+       } do
+    write_cursor(dir, 3)
+    write_trace_file(dir, [trace_item(20, "two"), trace_item(30, "three")])
+
+    File.write!(
+      Path.join(dir, "traces-2026-07-07.jsonl"),
+      Formata.JSON.encode!(trace_item(10, "one")) <> "\n"
+    )
+
+    Process.put(
+      {FakeChannel, :reply},
+      {:ok, %{"items" => Enum.map([10, 20, 30, 999], &%{"seq" => &1, "status" => "ok"})}}
+    )
+
+    opts = [dir: dir, channel: self(), channel_module: FakeChannel, batch_size: 2]
+    assert {:ok, %{"drained" => 2}} = TraceSyncer.drain_once(opts)
+    assert %{"seq" => 20} = read_cursor(dir)
+    assert_receive {:trace_push, "trace_sync", %{"items" => [%{"seq" => 10}, %{"seq" => 20}]}}
+
+    assert {:ok, %{"drained" => 1}} = TraceSyncer.drain_once(opts)
+    assert %{"seq" => 30} = read_cursor(dir)
+    assert_receive {:trace_push, "trace_sync", %{"items" => [%{"seq" => 30}]}}
+  end
+
+  test "malformed and conflicting acknowledgements cannot advance past an unconfirmed item", %{
+    tmp_dir: dir
+  } do
+    write_cursor(dir, 3)
+    write_trace_file(dir, [trace_item(10, "one"), trace_item(20, "two")])
+    opts = [dir: dir, channel: self(), channel_module: FakeChannel]
+
+    Process.put({FakeChannel, :reply}, {:ok, %{"items" => nil}})
+    assert {:error, :invalid_ack} = TraceSyncer.drain_once(opts)
+    assert %{"seq" => 3} = read_cursor(dir)
+
+    Process.put(
+      {FakeChannel, :reply},
+      {:ok,
+       %{
+         "items" => [
+           %{"seq" => 10, "status" => "ok"},
+           %{"seq" => 10, "status" => "error", "error" => "retry"},
+           %{"seq" => 20, "status" => "ok"}
+         ]
+       }}
+    )
+
+    assert {:ok, %{"drained" => 0}} = TraceSyncer.drain_once(opts)
+    assert %{"seq" => 3} = read_cursor(dir)
+  end
+
+  test "malformed or unordered retained records block advancement instead of becoming gaps", %{
+    tmp_dir: dir
+  } do
+    write_cursor(dir, 3)
+    opts = [dir: dir, channel: self(), channel_module: FakeChannel]
+    path = Path.join(dir, "traces-2026-07-06.jsonl")
+
+    for body <- [
+          "invalid JSON\n" <> Formata.JSON.encode!(trace_item(20, "two")) <> "\n",
+          Enum.map_join([20, 10], "", &(Formata.JSON.encode!(trace_item(&1, "one")) <> "\n"))
+        ] do
+      File.write!(path, body)
+      assert {:error, {:trace_read_failed, :invalid_record}} = TraceSyncer.drain_once(opts)
+      assert %{"seq" => 3} = read_cursor(dir)
+      refute_receive {:trace_push, _, _}
+    end
+  end
+
   test "skips cleanly when disconnected", %{tmp_dir: tmp_dir} do
     write_trace_file(tmp_dir, [trace_item(1, "one")])
 
     assert {:ok, %{"drained" => 0, "status" => "disconnected"}} =
              TraceSyncer.drain_once(dir: tmp_dir, channel_provider: __MODULE__.NoChannel)
+  end
+
+  test "publishes a complete cursor and reports write failures without crashing", %{tmp_dir: dir} do
+    write_cursor(dir, 3)
+    write_trace_file(dir, [trace_item(10, "one")])
+    cursor = Path.join(dir, "cursor.json")
+    previous = Path.join(dir, "previous")
+    File.ln!(cursor, previous)
+    opts = [dir: dir, channel: self(), channel_module: FakeChannel]
+
+    assert {:ok, %{"drained" => 1}} = TraceSyncer.drain_once(opts)
+    assert read_cursor(dir) == %{"seq" => 10}
+    assert Formata.JSON.decode!(File.read!(previous)) == %{"seq" => 3}
+
+    File.rename!(cursor, Path.join(dir, "saved"))
+    File.mkdir!(cursor)
+    assert {:error, {:cursor_write_failed, _}} = TraceSyncer.drain_once(opts)
+    assert File.dir?(cursor)
+    assert Path.wildcard(cursor <> ".*") == []
   end
 
   test "ETF wire selection retains JSONL bytes and advances only the sent prefix", %{tmp_dir: dir} do
@@ -155,5 +297,9 @@ defmodule Backplane.HostAgent.TraceSyncerTest do
     |> Path.join("cursor.json")
     |> File.read!()
     |> Formata.JSON.decode!()
+  end
+
+  defp write_cursor(dir, seq) do
+    File.write!(Path.join(dir, "cursor.json"), Formata.JSON.encode!(%{"seq" => seq}))
   end
 end
