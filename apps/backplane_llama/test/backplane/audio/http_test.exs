@@ -66,10 +66,10 @@ defmodule Backplane.Audio.HTTPTest do
                "/metadata",
                [],
                "",
-               System.monotonic_time(:millisecond) + 10_000,
-               30_000,
                receiver,
-               []
+               [],
+               deadline: System.monotonic_time(:millisecond) + 10_000,
+               max_bytes: 30_000
              )
 
     assert length(chunks) >= 2
@@ -113,10 +113,10 @@ defmodule Backplane.Audio.HTTPTest do
                  "/v1/speech_to_text",
                  headers,
                  {:file, prefix, path, suffix},
-                 deadline,
-                 1024,
                  fn bytes, chunks -> {:ok, [bytes | chunks]} end,
-                 []
+                 [],
+                 deadline: deadline,
+                 max_bytes: 1024
                )
 
       assert IO.iodata_to_binary(Enum.reverse(chunks)) == ~s({"text":"hello"})

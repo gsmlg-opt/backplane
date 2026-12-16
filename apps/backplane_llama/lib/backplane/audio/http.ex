@@ -6,9 +6,11 @@ defmodule Backplane.Audio.HTTP do
   @read_bytes 16_384
   @write_bytes 32_768
 
-  def post(origin, path, headers, body, deadline, max_bytes, receiver, initial, proxy \\ nil)
+  def post(origin, path, headers, body, receiver, initial, opts)
       when is_binary(origin) and is_binary(path) and
              (is_function(receiver, 2) or is_function(receiver, 3)) do
+    deadline = Keyword.fetch!(opts, :deadline)
+    max_bytes = Keyword.fetch!(opts, :max_bytes)
     uri = URI.parse(origin)
 
     with :ok <- valid_origin(uri) do
@@ -27,7 +29,7 @@ defmodule Backplane.Audio.HTTP do
                 body: fetch_body,
                 timeout: timeout,
                 connect_timeout: min(timeout, 10_000),
-                proxy: proxy,
+                proxy: Keyword.get(opts, :proxy),
                 http_version: :http1,
                 stream_response: true
               ]

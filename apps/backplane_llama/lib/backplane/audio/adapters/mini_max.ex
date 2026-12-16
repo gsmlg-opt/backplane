@@ -100,11 +100,11 @@ defmodule Backplane.Audio.Adapters.MiniMax do
                  "/v1/t2a_v2",
                  headers,
                  Formata.JSON.encode!(payload),
-                 deadline,
-                 policy["max_provider_response_bytes"],
                  receiver,
                  initial,
-                 proxy
+                 deadline: deadline,
+                 max_bytes: policy["max_provider_response_bytes"],
+                 proxy: proxy
                )
              end,
              initial
@@ -145,11 +145,11 @@ defmodule Backplane.Audio.Adapters.MiniMax do
                  "/v1/t2a_v2",
                  headers,
                  Formata.JSON.encode!(payload),
-                 deadline,
-                 policy["max_provider_response_bytes"],
                  receiver,
                  [],
-                 proxy
+                 deadline: deadline,
+                 max_bytes: policy["max_provider_response_bytes"],
+                 proxy: proxy
                )
              end,
              []
@@ -211,11 +211,11 @@ defmodule Backplane.Audio.Adapters.MiniMax do
                "/v1/speech_to_text",
                headers,
                {:enumerable, multipart.size, multipart.body},
-               deadline,
-               policy["max_provider_response_bytes"],
                receiver,
                [],
-               proxy
+               deadline: deadline,
+               max_bytes: policy["max_provider_response_bytes"],
+               proxy: proxy
              )
            end,
            []
