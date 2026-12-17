@@ -42,23 +42,64 @@ defmodule Backplane.HostAgent.Memory.SynapsisCaptureTest do
   end
 
   test "four HTTP hooks survive restart and upload once with their provenance", %{tmp_dir: dir} do
+    assert %{hook_count: 4, hooks: hooks} = Hooks.inventory("synapsis")
+    assert Enum.sort(hooks) == Enum.sort(Enum.map(sources(), &elem(&1, 0)))
     verify_delivery(dir, "synapsis", sources())
   end
 
-  test "Sigma preserves journal identity, survives restart and accepts a fresh lifecycle", %{
+  test "all nine Sigma hooks survive restart, repeated boundaries and a fresh lifecycle", %{
     tmp_dir: dir
   } do
-    assert %{status: :supported, hook_count: 4, hooks: hooks} = Hooks.inventory("sigma")
-    assert Enum.sort(hooks) == Enum.sort(Enum.map(sources(), &elem(&1, 0)))
+    assert %{status: :supported, hook_count: 9, hooks: hooks} = Hooks.inventory("sigma")
+    [start, prompt, tool, finish] = sources()
+    {_, common} = start
     session = "f144128c99c04c6f8340622deaf55bdc"
+    child = %{"child_session_id" => "runtime:child", "parent_session_id" => "journal:parent"}
+
+    boundaries =
+      for {hook, payload} <- [
+            {"subagent-start", child},
+            {"pre-compact", %{"trigger" => "auto"}},
+            {"post-compact", %{"trigger" => "auto"}},
+            {"stop", %{"turn_id" => "turn:1"}},
+            {"pre-compact", %{"trigger" => "manual"}},
+            {"post-compact", %{"trigger" => "manual"}},
+            {"stop", %{"turn_id" => "turn:2"}},
+            {"subagent-stop", child}
+          ] do
+        {hook, %{common | "event_id" => Ecto.UUID.generate(), "payload" => payload}}
+      end
 
     events =
-      for {hook, source} <- sources() do
+      for {hook, source} <- [start, prompt, tool] ++ boundaries ++ [finish] do
         source = source |> Map.delete("agent_id") |> Map.put("session_id", session)
         {hook, source}
       end
 
+    assert Enum.sort(hooks) == events |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.sort()
     verify_delivery(dir, "sigma", events)
+  end
+
+  test "Sigma boundaries have closed payloads and are unavailable to Synapsis" do
+    {_, source} = hd(sources())
+    runtime = %{host_id: "trusted-host"}
+    child = %{"child_session_id" => "runtime:child", "parent_session_id" => "journal:parent"}
+
+    for {hook, payload} <- [
+          {"pre-compact", %{"trigger" => "other"}},
+          {"post-compact", %{"trigger" => "auto", "summary" => "private"}},
+          {"subagent-start", Map.delete(child, "child_session_id")},
+          {"subagent-stop", %{child | "parent_session_id" => source["session_id"]}},
+          {"subagent-start", %{child | "child_session_id" => String.duplicate("a", 513)}},
+          {"subagent-stop", Map.put(child, "instructions", "private")},
+          {"stop", %{"turn_id" => " "}},
+          {"stop", %{"turn_id" => String.duplicate("a", 4097)}},
+          {"stop", %{"turn_id" => "turn", "continue" => true}}
+        ] do
+      invalid = %{source | "payload" => payload}
+      assert {:error, {:malformed, [:payload]}} = Hooks.normalize("sigma", hook, invalid, runtime)
+      assert {:error, :unsupported_hook} = Hooks.normalize("synapsis", hook, invalid, runtime)
+    end
   end
 
   test "Sigma accepts opaque sessions but rejects spoofed hosts and malformed identities" do
@@ -110,7 +151,8 @@ defmodule Backplane.HostAgent.Memory.SynapsisCaptureTest do
                post_hook(hook, source, 202, integration)
     end
 
-    assert %{pending_depth: 4} = Spool.stats(spool)
+    count = length(sources)
+    assert %{pending_depth: ^count} = Spool.stats(spool)
     Supervisor.stop(supervisor)
     {:ok, restarted} = CaptureSupervisor.start_link(config)
 
@@ -120,7 +162,7 @@ defmodule Backplane.HostAgent.Memory.SynapsisCaptureTest do
     assert_receive {:memory_events, %{"protocol" => "host_events.v1", "events" => events}}, 1_000
     assert %{connection_state: :connected} = CaptureUploader.status(Process.whereis(uploader))
     assert %{pending_depth: 0} = Spool.stats(spool)
-    assert Enum.map(events, & &1["sequence"]) == [1, 2, 3, 4]
+    assert Enum.map(events, & &1["sequence"]) == Enum.to_list(1..count)
 
     for {event, {hook, source}} <- Enum.zip(events, sources) do
       assert event["integration"] == integration
@@ -129,6 +171,8 @@ defmodule Backplane.HostAgent.Memory.SynapsisCaptureTest do
       assert event["agent_id"] == Map.get(source, "agent_id", integration)
       assert event["event_id"] == source["event_id"]
       assert event["session_id"] == source["session_id"]
+      assert event["parent_session_id"] == source["payload"]["parent_session_id"]
+      assert event["event_type"] == event_type(hook)
       assert event["project"] == source["cwd"]
       assert event["payload"]["hook"] == hook
       assert event["payload"]["source"] == source
@@ -173,6 +217,16 @@ defmodule Backplane.HostAgent.Memory.SynapsisCaptureTest do
     assert %{pending_depth: 2} = Spool.stats(spool)
     Supervisor.stop(after_delivery)
   end
+
+  defp event_type("session-start"), do: "agent.session.started"
+  defp event_type("user-prompt-submit"), do: "agent.prompt.submitted"
+  defp event_type("post-tool-use"), do: "agent.tool.completed"
+  defp event_type("pre-compact"), do: "agent.context.pre_compact"
+  defp event_type("post-compact"), do: "agent.context.post_compact"
+  defp event_type("subagent-start"), do: "agent.subagent.started"
+  defp event_type("subagent-stop"), do: "agent.subagent.stopped"
+  defp event_type("stop"), do: "agent.turn.stopped"
+  defp event_type("session-end"), do: "agent.session.ended"
 
   test "a durable session can reopen and still deduplicate its older lifecycle events", %{
     tmp_dir: dir

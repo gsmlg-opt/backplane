@@ -3,7 +3,7 @@ defmodule Backplane.HostAgent.Memory.Hooks.Sigma do
 
   alias Backplane.HostAgent.Memory.Hooks.Lifecycle
 
-  defdelegate supported_hooks(), to: Lifecycle
+  def supported_hooks, do: Lifecycle.supported_hooks("sigma")
 
   def normalize(hook, source, runtime), do: Lifecycle.normalize("sigma", hook, source, runtime)
 end

@@ -9,17 +9,30 @@ defmodule Backplane.HostAgent.Memory.Hooks.Lifecycle do
     "post-tool-use" => "agent.tool.completed",
     "session-end" => "agent.session.ended"
   }
+  @sigma_hooks Map.merge(@hooks, %{
+                 "pre-compact" => "agent.context.pre_compact",
+                 "post-compact" => "agent.context.post_compact",
+                 "subagent-start" => "agent.subagent.started",
+                 "subagent-stop" => "agent.subagent.stopped",
+                 "stop" => "agent.turn.stopped"
+               })
   @common ~w(schema_version event_id session_id cwd timestamp agent_id payload)
 
-  @doc "Returns the four hooks in the lifecycle 1.0 contract."
+  @doc "Returns the four hooks shared by lifecycle 1.0 clients."
   def supported_hooks, do: Map.keys(@hooks)
+
+  @doc "Returns the lifecycle hooks accepted for this integration."
+  def supported_hooks(integration), do: Map.keys(hooks(integration))
+
+  defp hooks("sigma"), do: @sigma_hooks
+  defp hooks("synapsis"), do: @hooks
 
   @doc "Normalizes a public lifecycle payload for durable host capture."
   def normalize(integration, hook, source, runtime)
       when integration in ["sigma", "synapsis"] and is_map(source) and is_map(runtime) do
-    with {:ok, event_type} <- Map.fetch(@hooks, hook),
+    with {:ok, event_type} <- Map.fetch(hooks(integration), hook),
          true <- valid_common?(integration, source, runtime),
-         true <- valid_hook?(hook, source["payload"]),
+         true <- valid_hook?(hook, source["payload"], source["session_id"]),
          true <- EventEnvelope.valid_payload?(source),
          true <- bounded_json?(source) do
       payload = %{"hook" => hook, "source" => source}
@@ -47,7 +60,8 @@ defmodule Backplane.HostAgent.Memory.Hooks.Lifecycle do
          },
          trace: %{},
          payload: payload
-       }}
+       }
+       |> put_parent(hook, source)}
     else
       :error -> {:error, :unsupported_hook}
       _ -> {:error, {:malformed, [:payload]}}
@@ -76,24 +90,46 @@ defmodule Backplane.HostAgent.Memory.Hooks.Lifecycle do
     "sigma:" <> hook <> ":" <> EventEnvelope.payload_hash(%{session: session, id: id})
   end
 
-  defp valid_hook?("session-start", payload), do: payload == %{}
+  defp put_parent(event, hook, source) when hook in ["subagent-start", "subagent-stop"],
+    do: Map.put(event, :parent_session_id, source["payload"]["parent_session_id"])
 
-  defp valid_hook?("user-prompt-submit", payload) when is_map(payload) do
+  defp put_parent(event, _, _), do: event
+
+  defp valid_hook?("session-start", payload, _), do: payload == %{}
+
+  defp valid_hook?("user-prompt-submit", payload, _) when is_map(payload) do
     Map.keys(payload) -- ~w(message_id content) == [] and
       text?(payload["message_id"], 4096) and text?(payload["content"], 262_144)
   end
 
-  defp valid_hook?("post-tool-use", payload) when is_map(payload) do
+  defp valid_hook?("post-tool-use", payload, _) when is_map(payload) do
     Map.keys(payload) -- ~w(tool_call_id tool_name is_error result) == [] and
       text?(payload["tool_call_id"], 4096) and text?(payload["tool_name"], 512) and
       is_boolean(payload["is_error"]) and Map.has_key?(payload, "result")
   end
 
-  defp valid_hook?("session-end", payload) when is_map(payload) do
+  defp valid_hook?("session-end", payload, _) when is_map(payload) do
     Map.keys(payload) == ["reason"] and text?(payload["reason"], 4096)
   end
 
-  defp valid_hook?(_, _), do: false
+  defp valid_hook?(hook, %{"trigger" => trigger} = payload, _)
+       when hook in ["pre-compact", "post-compact"],
+       do: map_size(payload) == 1 and trigger in ["manual", "auto"]
+
+  defp valid_hook?(
+         hook,
+         %{"child_session_id" => child, "parent_session_id" => parent} = payload,
+         session
+       )
+       when hook in ["subagent-start", "subagent-stop"] do
+    map_size(payload) == 2 and text?(child, 512) and text?(parent, 512) and
+      parent != session and parent != child
+  end
+
+  defp valid_hook?("stop", %{"turn_id" => turn} = payload, _),
+    do: map_size(payload) == 1 and text?(turn, 4096)
+
+  defp valid_hook?(_, _, _), do: false
 
   defp logical_id("user-prompt-submit", source), do: source["payload"]["message_id"]
   defp logical_id("post-tool-use", source), do: source["payload"]["tool_call_id"]

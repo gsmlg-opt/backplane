@@ -29,8 +29,10 @@ defmodule Backplane.Memory.Events.TypesTest do
     agent.tool.completed
     agent.tool.failed
     agent.context.pre_compact
+    agent.context.post_compact
     agent.subagent.started
     agent.subagent.stopped
+    agent.turn.stopped
     agent.session.stopped
     agent.session.ended
     agent.session.abandoned

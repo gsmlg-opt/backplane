@@ -190,8 +190,8 @@ camelCase event names).
 **Sigma and Synapsis lifecycle contract.** The host accepts
 `POST /capture/v1/hooks/sigma/<hook>` and `POST /capture/v1/hooks/synapsis/<hook>` for `session-start`,
 `user-prompt-submit`, `post-tool-use`, and `session-end`.
-`Backplane.HostAgent.Memory.Hooks.inventory(integration)` advertises these four
-hooks. Each request supplies `schema_version: "1.0"`, a stable `event_id` UUID,
+`Backplane.HostAgent.Memory.Hooks.inventory(integration)` advertises four hooks
+for Synapsis and nine for Sigma. Each request supplies `schema_version: "1.0"`, a stable `event_id` UUID,
 a durable `session_id`, an absolute trusted project root in `cwd`, a UTC
 ISO 8601 `timestamp`, a `payload` object, and optional configured `agent_id`.
 The host stamps its configured host identity and keeps the source fields as
@@ -211,6 +211,25 @@ the full request size budget.
 | `user-prompt-submit` | `message_id`, `content` | `agent.prompt.submitted` |
 | `post-tool-use` | `tool_call_id`, `tool_name`, boolean `is_error`, public JSON/text `result` | `agent.tool.completed` |
 | `session-end` | `reason` | `agent.session.ended` |
+
+Sigma also accepts the following hooks. Send exactly the listed payload fields.
+
+| Sigma hook | Payload fields | Canonical event |
+| --- | --- | --- |
+| `pre-compact` | `trigger` equal to `manual` or `auto` | `agent.context.pre_compact` |
+| `post-compact` | `trigger` equal to `manual` or `auto` | `agent.context.post_compact` |
+| `subagent-start` | `child_session_id`, `parent_session_id` | `agent.subagent.started` |
+| `subagent-stop` | `child_session_id`, `parent_session_id` | `agent.subagent.stopped` |
+| `stop` | `turn_id` (up to 4,096 UTF-8 bytes) | `agent.turn.stopped` |
+
+For both subagent hooks, use the child's journal header as the request
+`session_id`. Send its stable Sigma runtime identity as `child_session_id` and
+the parent journal header as `parent_session_id` (each up to 512 UTF-8 bytes).
+The host preserves both in the source and copies the parent to the canonical
+event. The parent must differ from both child identifiers. A `stop` marks a turn
+boundary only. It leaves the session active and requests no model continuation.
+Use a fresh event UUID for each of these five hook occurrences, even when
+compaction triggers or turn IDs repeat during follow-ups or after a reopen.
 
 Prompt content is limited to 262,144 UTF-8 bytes. The complete JSON request is
 limited to 480,000 bytes. Supply public content only. Start and end hooks use the
