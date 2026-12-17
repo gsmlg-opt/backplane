@@ -191,6 +191,63 @@ defmodule Backplane.Memory.DistillTest do
     assert :ok = Distill.run("missing")
   end
 
+  describe "lifecycle upgrade" do
+    import Backplane.Memory.IngestFixtures
+
+    alias Backplane.Memory.Ingest
+    alias Backplane.Memory.Projections.{ProjectedSession, Rebuild, Source}
+
+    test "retry refreshes a completed v1 session before read_chunk without recapture" do
+      session = Ecto.UUID.generate()
+
+      events =
+        lifecycle_events("sigma", session, [
+          {"user-prompt-submit", "agent.prompt.submitted",
+           %{"content" => "check tags", "message_id" => "m1"}},
+          {"session-end", "agent.session.ended", %{"reason" => "normal"}}
+        ])
+
+      batch = %{"batch_id" => Ecto.UUID.generate(), "host_id" => "host-1", "events" => events}
+
+      assert {:ok, %{"results" => [%{"status" => "accepted"}, %{"status" => "accepted"}]}} =
+               Ingest.ingest_batch(ingest_auth_context("host-1"), batch)
+
+      assert {:ok, %{subject_id: subject}} = Rebuild.session("host-1", session)
+      assert {:ok, original} = Source.events("host-1", session)
+
+      # Model the rows left by v1, including a completed run with a zero watermark.
+      repo().update_all(from(s in ProjectedSession, where: s.subject_id == ^subject),
+        set: [processing_version: "session-v1"]
+      )
+
+      repo().update_all(
+        from(o in ProjectedObservation,
+          where: o.subject_id == ^subject,
+          update: [
+            set: [
+              content: o.event_type,
+              message: o.event_type,
+              processing_version: "observations-v1"
+            ]
+          ]
+        ),
+        []
+      )
+
+      :ok = Distillations.complete(subject)
+      assert {:ok, %{distilled_through_sequence: 0}} = Distillations.retry(subject)
+      assert [%{subject_id: ^subject}] = Distillations.claim_due(DateTime.utc_now(), 1)
+      assert :ok = Distill.run(subject, provider: ChunkProvider)
+      assert [%{"observations" => [%{"event_id" => id, "content" => "check tags"}]}] = reads()
+      assert id == hd(events)["event_id"]
+      assert %{status: "completed", distilled_through_sequence: 1} = row(subject)
+      assert repo().get!(ProjectedSession, subject).processing_version == "session-v2"
+      assert {:ok, ^original} = Source.events("host-1", session)
+      assert :ok = Distill.run(subject, provider: ChunkProvider)
+      assert reads() == []
+    end
+  end
+
   describe "tool input (finding 1)" do
     import Backplane.Memory.IngestFixtures
 

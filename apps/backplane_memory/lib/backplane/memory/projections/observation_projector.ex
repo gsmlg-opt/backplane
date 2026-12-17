@@ -43,6 +43,9 @@ defmodule Backplane.Memory.Projections.ObservationProjector do
     |> Backplane.MemoryRepository.metadata()
   end
 
+  defp message(_event, %{public_result: result}) when is_binary(result), do: result
+  defp message(_event, %{public_result: result}), do: encode_json(result)
+
   defp message(event, source) do
     [
       event.content,
@@ -74,12 +77,45 @@ defmodule Backplane.Memory.Projections.ObservationProjector do
       event.status == "failed" or get_in(source(event), ["is_error"]) == true
   end
 
+  # Decode lifecycle 1.0 at projection time. Changing the ingested content would
+  # change the stored event fingerprint and break retries across an upgrade.
   defp source(event) do
-    case event.payload do
-      %{"source" => source} when is_map(source) -> source
-      _ -> %{}
+    case projection_payload(event) do
+      %{"hook" => hook, "source" => %{"schema_version" => "1.0", "payload" => fields}}
+      when event.integration in ["sigma", "synapsis"] ->
+        lifecycle_source(event.event_type, hook, fields)
+
+      %{"source" => source} when is_map(source) ->
+        source
+
+      _ ->
+        %{}
     end
   end
+
+  # The event store bounds its working payload at 256 KiB. The canonical
+  # envelope retains the server-filtered source up to the host request limit.
+  defp projection_payload(%{
+         integration: integration,
+         payload: %{"_backplane" => %{"payload" => %{"truncated" => true}}},
+         privacy: %{"server_filtered" => true},
+         raw_envelope: %{"payload" => payload}
+       })
+       when integration in ["sigma", "synapsis"],
+       do: payload
+
+  defp projection_payload(event), do: event.payload
+
+  defp lifecycle_source("agent.prompt.submitted", "user-prompt-submit", %{"content" => text})
+       when is_binary(text),
+       do: %{"prompt" => text}
+
+  defp lifecycle_source(type, "post-tool-use", %{"result" => result} = fields)
+       when type in ["agent.tool.completed", "agent.tool.failed"] do
+    %{"tool_name" => fields["tool_name"], "is_error" => fields["is_error"], public_result: result}
+  end
+
+  defp lifecycle_source(_, _, _), do: %{}
 
   defp file_paths(value) do
     value

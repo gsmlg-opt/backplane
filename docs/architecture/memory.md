@@ -245,6 +245,22 @@ pending rows or delivery receipts exist. Reuse of an identity with changed
 content returns an identity collision. `timestamp` becomes `occurred_at`, and
 the spool's `enqueued_at` records local receipt time.
 
+For both clients, the gateway reads lifecycle 1.0 data from
+`payload.source.payload` when building observations. Prompts retain their text.
+Tools retain their name, error flag and public result. Strings stay verbatim
+and other JSON values use canonical JSON. The projector uses the server-filtered
+envelope if the event store truncated its working payload. This keeps the
+original event fingerprint stable for redelivery. The chunker retains source
+event IDs and sequence order and limits each content field to 4,000 UTF-8 bytes.
+
+`observations-v2` and `session-v2` update the observations and session tool/error
+counts together. A scheduled distillation or **Retry** in **Memory → Sessions**
+rebuilds a v1 Sigma or Synapsis projection before reading chunks. Completed
+sessions remain idle until retried or reopened. Existing distillation progress
+is preserved. To refresh only the projections for a captured session, run
+`Backplane.Memory.Projections.Rebuild.session(host_id, session_id)` in the
+gateway. Never repost the journal to recover an old projection.
+
 Each client owns asynchronous delivery with a timeout of at most two seconds.
 Capture failure must leave session execution independent, and ambiguous outcomes
 must avoid retries. `session-end` describes normal session shutdown. Abrupt

@@ -18,7 +18,7 @@ defmodule Backplane.Memory.Distill do
   alias Backplane.Memory.{Distillation, Distillations}
   alias Backplane.Memory.Distill.{Agent, Chunker}
   alias Backplane.Memory.Events.Event
-  alias Backplane.Memory.Projections.ProjectedObservation
+  alias Backplane.Memory.Projections.{ProjectedObservation, ProjectedSession, Rebuild}
 
   @max_chunks_per_run 20
 
@@ -31,13 +31,33 @@ defmodule Backplane.Memory.Distill do
   end
 
   defp distill(row, opts) do
-    observations = observations(row.subject_id, row.distilled_through_sequence || 0)
+    with :ok <- refresh_lifecycle_projection(row) do
+      observations = observations(row.subject_id, row.distilled_through_sequence || 0)
 
-    case Chunker.chunks(observations) do
-      [] -> Distillations.complete(row.subject_id)
-      chunks -> run_chunks(row, chunks, sequences(observations), opts)
+      case Chunker.chunks(observations) do
+        [] -> Distillations.complete(row.subject_id)
+        chunks -> run_chunks(row, chunks, sequences(observations), opts)
+      end
+    else
+      {:error, reason} ->
+        Distillations.fail(row.subject_id, "projection rebuild failed: #{inspect(reason)}")
     end
   end
+
+  # Existing v1 observations omitted the lifecycle payload. Upgrade on a
+  # scheduled run or an explicit retry without resetting the session watermark.
+  defp refresh_lifecycle_projection(%{integration: integration, subject_id: id})
+       when integration in ["sigma", "synapsis"] do
+    case repo().get(ProjectedSession, id) do
+      %ProjectedSession{processing_version: "session-v1"} = session ->
+        with {:ok, _} <- Rebuild.session(session.host_id, session.session_id), do: :ok
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp refresh_lifecycle_projection(_row), do: :ok
 
   defp run_chunks(row, chunks, sequences, opts) do
     total = length(chunks)

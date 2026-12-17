@@ -22,8 +22,8 @@ defmodule Backplane.Memory.Projections.Rebuild do
   @projector_names ~w(observations session)
   @insert_batch_size 1_000
   @processing_versions %{
-    "observations" => "observations-v1",
-    "session" => "session-v1"
+    "observations" => "observations-v2",
+    "session" => "session-v2"
   }
 
   def authoritative_revision(host_id, session_id) do

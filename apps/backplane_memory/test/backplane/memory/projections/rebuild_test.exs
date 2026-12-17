@@ -418,8 +418,8 @@ defmodule Backplane.Memory.Projections.RebuildTest do
 
   defp expected_processing_versions do
     %{
-      "observations" => "observations-v1",
-      "session" => "session-v1"
+      "observations" => "observations-v2",
+      "session" => "session-v2"
     }
   end
 end
