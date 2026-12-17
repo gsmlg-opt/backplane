@@ -40,9 +40,9 @@ defmodule Backplane.Memory.Record do
     field(:source_event_ids, {:array, :binary_id}, default: [])
     field(:request_key, :string)
     field(:observed_at, :utc_datetime_usec)
-    # Not loaded by default: up to 2560 floats per row. Queries that need it
-    # reference `r.embedding` explicitly.
+    # Vectors and their provenance are internal to semantic retrieval.
     field(:embedding, Pgvector.Ecto.Vector, load_in_query: false)
+    field(:embedding_key, :string, load_in_query: false)
 
     timestamps(type: :utc_datetime_usec)
   end
@@ -53,6 +53,23 @@ defmodule Backplane.Memory.Record do
   def kinds, do: @kinds
   def statuses, do: @statuses
   def writers, do: @writers
+
+  @doc "Match a known model identity and the actual pgvector length. NULL keys are legacy data."
+  def compatible_embedding(key, dimensions) do
+    import Ecto.Query, only: [dynamic: 2]
+
+    known =
+      dynamic(
+        [r],
+        not is_nil(r.embedding) and not is_nil(r.embedding_key) and r.embedding_key == ^key
+      )
+
+    if dimensions do
+      dynamic([r], ^known and fragment("vector_dims(?)", r.embedding) == ^dimensions)
+    else
+      known
+    end
+  end
 
   def changeset(record, attrs) do
     record

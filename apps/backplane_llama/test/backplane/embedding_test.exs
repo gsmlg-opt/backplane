@@ -56,6 +56,38 @@ defmodule Backplane.EmbeddingTest do
              Embedding.resolve_model("embedding-disabled-provider/text-embedding-disabled")
   end
 
+  test "only verified sizes survive, and late probes cannot overwrite an edit", %{
+    credential: credential
+  } do
+    attrs = %{
+      "name" => "model-sizes",
+      "credential" => credential,
+      "enabled" => true,
+      "base_url" => "https://example.invalid/v1",
+      "model" => "org/one",
+      "model_enabled" => true,
+      "metadata" => ~s({"dimensions":2560}),
+      "output_dimensions" => 512
+    }
+
+    {:ok, %{model: original}} = Embedding.create_provider_with_model(attrs)
+    assert original.output_dimensions == nil
+    assert original.native_dimensions == nil
+    assert {:error, :invalid_embedding_dimensions} = Embedding.set_dimensions(original, 512, 768)
+    assert :ok = Embedding.set_dimensions(original, nil, 768)
+    measured = Embedding.get_enabled_model("model-sizes/org/one")
+    assert :ok = Embedding.set_dimensions(measured, 256, 256)
+    assert {:error, :embedding_model_changed} = Embedding.set_dimensions(measured, nil, 768)
+    assert %{native_dimensions: 768, output_dimensions: 256} = Embedding.get_model(original.id)
+
+    {:ok, _} = Embedding.update_provider_with_model(original, %{attrs | "model" => "org/two"})
+
+    assert %{native_dimensions: nil, output_dimensions: nil} =
+             Embedding.get_enabled_model("model-sizes/org/two")
+
+    assert {:error, :embedding_model_changed} = Embedding.set_dimensions(measured, 384, 384)
+  end
+
   test "updates an embedding provider and model together", %{credential: credential} do
     {:ok, %{model: model}} =
       Embedding.create_provider_with_model(%{

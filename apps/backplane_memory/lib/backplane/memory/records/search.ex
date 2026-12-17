@@ -9,7 +9,7 @@ defmodule Backplane.Memory.Records.Search do
 
   import Ecto.Query
 
-  alias Backplane.Memory.Embedding.{CircuitBreaker, Client}
+  alias Backplane.Memory.Embedding.{CircuitBreaker, Profile}
   alias Backplane.Memory.Record
 
   require Logger
@@ -81,8 +81,8 @@ defmodule Backplane.Memory.Records.Search do
 
   defp hybrid_or_text(query, filters, limit) do
     case vector_ids(query, filters) do
-      {:ok, vector_ids} ->
-        fuse(vector_ids, text_ids(query, filters), filters, limit)
+      {:ok, vector_ids, compatible} ->
+        fuse(vector_ids, text_ids(query, filters), compatible, filters, limit)
 
       :unavailable ->
         query |> text_query(filters) |> limit(^limit) |> repo().all()
@@ -145,23 +145,24 @@ defmodule Backplane.Memory.Records.Search do
   end
 
   defp nearest_ids(query, filters) do
-    with true <- Client.configured?(),
-         true <- CircuitBreaker.allow_request?(),
-         {:ok, [vector]} <- embed_query(query) do
+    with true <- CircuitBreaker.allow_request?(),
+         %Profile{} = profile <- Profile.current(),
+         {:ok, [vector]} <- Profile.embed(profile, [query], :query) do
       CircuitBreaker.record_success()
+      compatible = Record.compatible_embedding(profile.key, length(vector))
 
       ids =
         filters
         |> filtered()
-        |> where([r], not is_nil(r.embedding))
+        |> where(^compatible)
         |> order_by([r], asc: fragment("? <=> ?", r.embedding, ^Pgvector.new(vector)))
         |> limit(^@leg_size)
         |> select([r], r.id)
         |> repo().all()
 
-      {:ok, ids}
+      {:ok, ids, compatible}
     else
-      false ->
+      skipped when skipped in [false, nil, {:error, :embedding_model_changed}] ->
         :unavailable
 
       {:error, reason} ->
@@ -171,17 +172,12 @@ defmodule Backplane.Memory.Records.Search do
     end
   end
 
-  defp embed_query(query) do
-    http_options = Application.get_env(:backplane_memory, :embedding_http_options, [])
-    Client.embed([query], :query, http_options: http_options)
-  end
-
-  # Reciprocal-rank fusion. A record that has no embedding yet (the embed worker
+  # Reciprocal-rank fusion. A record that has no compatible embedding (the embed worker
   # backfills asynchronously) can never appear in the vector leg, which would make
   # even the best full-text hit lose to weaker records found by both legs; such
   # records get their full-text rank as their vector rank too.
-  defp fuse(vector_ids, text_ids, filters, limit) do
-    unembedded = unembedded(text_ids)
+  defp fuse(vector_ids, text_ids, compatible, filters, limit) do
+    unembedded = unembedded(text_ids, compatible)
 
     imputed =
       text_ids
@@ -205,11 +201,11 @@ defmodule Backplane.Memory.Records.Search do
     ids |> Enum.map(&Map.get(by_id, &1)) |> Enum.reject(&is_nil/1)
   end
 
-  defp unembedded([]), do: %{}
+  defp unembedded([], _compatible), do: %{}
 
-  defp unembedded(ids) do
+  defp unembedded(ids, compatible) do
     Record
-    |> where([r], r.id in ^ids and is_nil(r.embedding))
+    |> where(^dynamic([r], r.id in ^ids and not (^compatible)))
     |> select([r], r.id)
     |> repo().all()
     |> Map.new(&{&1, true})

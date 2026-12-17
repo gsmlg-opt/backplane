@@ -7,7 +7,11 @@ defmodule Backplane.Memory.Embedding.Client do
   """
 
   @query_instruction "Instruct: Retrieve semantically similar text: Query: "
-  @dimensions 2560
+  # pgvector stores at most 16,000 finite, single-precision values.
+  @max_dimensions 16_000
+  @max_float32 3.4028234663852886e38
+
+  def max_dimensions, do: @max_dimensions
 
   @doc "Retrieval instruction prefix used in query mode."
   def query_instruction, do: @query_instruction
@@ -27,13 +31,18 @@ defmodule Backplane.Memory.Embedding.Client do
   @spec embed([String.t()], :query | :document, keyword()) ::
           {:ok, [[float()]]} | {:error, term()}
   def embed(texts, mode, opts \\ []) when mode in [:query, :document] do
-    with :ok <- validate_inputs(texts, mode) do
+    with :ok <- validate_inputs(texts, mode),
+         :ok <- validate_dimensions(opts[:dimensions]) do
       case model(opts) do
         nil -> {:error, :embedding_model_not_configured}
         model -> do_embed(texts, mode, model, opts)
       end
     end
   end
+
+  defp validate_dimensions(nil), do: :ok
+  defp validate_dimensions(n) when n in 1..@max_dimensions, do: :ok
+  defp validate_dimensions(_), do: {:error, :invalid_embedding_dimensions}
 
   defp validate_inputs(texts, mode) when is_list(texts) and length(texts) in 1..50 do
     valid? =
@@ -50,7 +59,14 @@ defmodule Backplane.Memory.Embedding.Client do
 
   defp do_embed(texts, mode, model, opts) do
     inputs = prepare_inputs(texts, mode)
-    http_options = Keyword.get(opts, :http_options, [])
+
+    http_options =
+      Keyword.get_lazy(opts, :http_options, fn ->
+        Application.get_env(:backplane_memory, :embedding_http_options, [])
+      end)
+
+    body = %{model: model, input: inputs, encoding_format: "float"}
+    dimensions = opts[:dimensions]
 
     request_opts =
       [
@@ -58,18 +74,18 @@ defmodule Backplane.Memory.Embedding.Client do
           {"x-backplane-memory-origin", "embedding"},
           {"x-backplane-memory-capture", "skip"}
         ],
-        json: %{model: model, input: inputs, encoding_format: "float", dimensions: @dimensions},
+        json: if(dimensions, do: Map.put(body, :dimensions, dimensions), else: body),
         receive_timeout: 10_000,
         retry: false
       ] ++ http_options
 
-    request(request_opts, length(texts))
+    request(request_opts, length(texts), dimensions)
   end
 
-  defp request(request_opts, count) do
+  defp request(request_opts, count, dimensions) do
     case Backplane.Memory.LLM.Client.post(:embedding, request_opts) do
       {:ok, %{status: 200, body: %{"data" => data}}} ->
-        validate_vectors(data, count)
+        validate_vectors(data, count, dimensions)
 
       {:ok, %{status: 200}} ->
         {:error, :invalid_embedding_response}
@@ -82,22 +98,29 @@ defmodule Backplane.Memory.Embedding.Client do
     end
   end
 
-  defp validate_vectors(data, count) when is_list(data) and length(data) == count do
-    if Enum.all?(data, &valid_vector_row?/1) and
+  defp validate_vectors([%{"embedding" => first} | _] = data, count, requested)
+       when is_list(first) and length(data) == count and length(first) in 1..@max_dimensions do
+    size = length(first)
+
+    if Enum.all?(data, &valid_vector_row?(&1, size)) and
          Enum.sort(Enum.map(data, & &1["index"])) == Enum.to_list(0..(count - 1)) do
-      {:ok, data |> Enum.sort_by(& &1["index"]) |> Enum.map(& &1["embedding"])}
+      if requested && requested != size do
+        {:error, {:embedding_dimensions_mismatch, requested, size}}
+      else
+        {:ok, data |> Enum.sort_by(& &1["index"]) |> Enum.map(& &1["embedding"])}
+      end
     else
       {:error, :invalid_embedding_response}
     end
   end
 
-  defp validate_vectors(_data, _count), do: {:error, :invalid_embedding_response}
+  defp validate_vectors(_data, _count, _requested), do: {:error, :invalid_embedding_response}
 
-  defp valid_vector_row?(%{"index" => index, "embedding" => vector})
-       when is_integer(index) and is_list(vector),
-       do: length(vector) == @dimensions and Enum.all?(vector, &is_number/1)
+  defp valid_vector_row?(%{"index" => index, "embedding" => vector}, size)
+       when is_integer(index) and is_list(vector) and length(vector) == size,
+       do: Enum.all?(vector, &(is_number(&1) and abs(&1) <= @max_float32))
 
-  defp valid_vector_row?(_row), do: false
+  defp valid_vector_row?(_row, _size), do: false
 
   defp settings_model do
     if Code.ensure_loaded?(Backplane.Settings) do

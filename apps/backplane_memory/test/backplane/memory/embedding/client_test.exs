@@ -43,9 +43,57 @@ defmodule Backplane.Memory.Embedding.ClientTest do
                )
     end
 
-    test "requests the schema dimension and rejects malformed successful vectors" do
+    test "uses native output for documents and queries without sending dimensions" do
+      vector = List.duplicate(0.5, 768)
+
+      HTTP.Test.stub(__MODULE__, fn request ->
+        body = Formata.JSON.decode!(IO.iodata_to_binary(request.body))
+        assert body["model"] == @model
+        assert body["encoding_format"] == "float"
+        refute Map.has_key?(body, "dimensions")
+        HTTP.Test.json(%{"data" => [%{"index" => 0, "embedding" => vector}]})
+      end)
+
+      for mode <- [:document, :query] do
+        assert {:ok, [^vector]} =
+                 Client.embed(["text"], mode, model: @model, http_options: @http_options)
+      end
+    end
+
+    test "rejects invalid requested dimensions before making a request" do
+      HTTP.Test.stub(__MODULE__, fn _request -> flunk("invalid size reached provider") end)
+
+      for dims <- [0, -1, 16_001, 3.5, "768", true] do
+        assert {:error, :invalid_embedding_dimensions} =
+                 Client.embed(["text"], :document,
+                   model: @model,
+                   dimensions: dims,
+                   http_options: @http_options
+                 )
+      end
+    end
+
+    test "rejects empty, inconsistent, oversized or unrepresentable native vectors" do
+      for vector <- [[], [0.25], List.duplicate(0.1, 16_001), [0.5, 1.0e100], [0.5, nil]] do
+        HTTP.Test.stub(__MODULE__, fn _request ->
+          HTTP.Test.json(%{
+            "data" => [
+              %{"index" => 0, "embedding" => [0.1, 0.2]},
+              %{"index" => 1, "embedding" => vector}
+            ]
+          })
+        end)
+
+        assert {:error, :invalid_embedding_response} =
+                 Client.embed(["one", "two"], :document,
+                   model: @model,
+                   http_options: @http_options
+                 )
+      end
+    end
+
+    test "sends an explicit size and rejects malformed successful vectors" do
       for data <- [
-            [%{"index" => 0, "embedding" => [0.1, 0.2]}],
             [%{"index" => 0, "embedding" => List.duplicate("bad", 2560)}],
             [%{"index" => 1, "embedding" => List.duplicate(0.1, 2560)}],
             [],
@@ -57,8 +105,26 @@ defmodule Backplane.Memory.Embedding.ClientTest do
         end)
 
         assert {:error, :invalid_embedding_response} =
-                 Client.embed(["text"], :document, model: @model, http_options: @http_options)
+                 Client.embed(["text"], :document,
+                   model: @model,
+                   dimensions: 2560,
+                   http_options: @http_options
+                 )
       end
+    end
+
+    test "reports an ignored dimension override even for a well-formed response" do
+      HTTP.Test.stub(__MODULE__, fn request ->
+        assert Formata.JSON.decode!(IO.iodata_to_binary(request.body))["dimensions"] == 2560
+        HTTP.Test.json(%{"data" => [%{"index" => 0, "embedding" => [0.1, 0.2]}]})
+      end)
+
+      assert {:error, {:embedding_dimensions_mismatch, 2560, 2}} =
+               Client.embed(["text"], :document,
+                 model: @model,
+                 dimensions: 2560,
+                 http_options: @http_options
+               )
     end
 
     test "rejects duplicate indices and incomplete batches without returning partial success" do

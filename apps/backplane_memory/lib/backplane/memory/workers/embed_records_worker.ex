@@ -1,16 +1,16 @@
 defmodule Backplane.Memory.Workers.EmbedRecordsWorker do
   @moduledoc """
-  Embeds active records whose `embedding` is still null, 50 at a time.
+  Embeds active records missing a compatible vector, 50 at a time.
 
   Does nothing when no embedding model is configured. Errors never fail the job: they
-  log a warning and leave the column null so full-text recall keeps working.
+  log a warning and leave records available for full-text recall and retry.
   """
 
   use Styx.Worker, queue: :embeddings, max_attempts: 1, unique: [period: 60]
 
   import Ecto.Query
 
-  alias Backplane.Memory.Embedding.{CircuitBreaker, Client}
+  alias Backplane.Memory.Embedding.{CircuitBreaker, Profile}
   alias Backplane.Memory.Record
 
   require Logger
@@ -21,51 +21,62 @@ defmodule Backplane.Memory.Workers.EmbedRecordsWorker do
 
   @impl Styx.Worker
   def perform(%Styx.Job{}) do
-    if Client.configured?() and CircuitBreaker.allow_request?(), do: embed_pending()
+    with true <- CircuitBreaker.allow_request?(),
+         %Profile{} = profile <- Profile.current(),
+         [_ | _] = records <- pending(profile) do
+      embed(profile, records)
+    end
+
     :ok
   end
 
-  defp embed_pending do
-    case pending() do
-      [] -> :ok
-      records -> embed(records)
-    end
-  end
+  defp pending(profile) do
+    compatible = Record.compatible_embedding(profile.key, profile.dimensions)
 
-  defp pending do
     Record
-    |> where([r], r.status == "active" and is_nil(r.embedding))
+    |> where(^dynamic([r], r.status == "active" and not (^compatible)))
     |> order_by([r], asc: r.inserted_at, asc: r.id)
     |> limit(@batch)
-    |> select([r], {r.id, r.title, r.content})
+    |> select([r], %{
+      id: r.id,
+      title: r.title,
+      content: r.content,
+      key: r.embedding_key,
+      size: fragment("vector_dims(?)", r.embedding)
+    })
     |> repo().all()
   end
 
-  defp embed(rows) do
-    texts = Enum.map(rows, fn {_id, title, content} -> text(title, content) end)
-    opts = [http_options: Application.get_env(:backplane_memory, :embedding_http_options, [])]
+  defp embed(profile, rows) do
+    texts = Enum.map(rows, &text(&1.title, &1.content))
 
-    case Client.embed(texts, :document, opts) do
+    case Profile.embed(profile, texts, :document) do
       {:ok, vectors} ->
         CircuitBreaker.record_success()
 
         rows
         |> Enum.zip(vectors)
-        |> Enum.each(fn {{id, _, _}, vector} -> store(id, vector) end)
+        |> Enum.each(fn {row, vector} -> store(row, profile.key, vector) end)
+
+      {:error, :embedding_model_changed} ->
+        :ok
 
       {:error, reason} ->
         CircuitBreaker.record_failure()
 
         Logger.warning(
-          "memory embedding failed; #{length(rows)} records left without embeddings: #{inspect(reason)}"
+          "memory embedding failed; #{length(rows)} records pending: #{inspect(reason)}"
         )
     end
   end
 
-  defp store(id, vector) do
+  # A newer batch may have replaced the vector while this batch was in flight.
+  defp store(row, key, vector) do
     Record
-    |> where([r], r.id == ^id)
-    |> repo().update_all(set: [embedding: Pgvector.new(vector)])
+    |> where([r], r.id == ^row.id and r.status == "active")
+    |> where([r], fragment("? IS NOT DISTINCT FROM ?", r.embedding_key, ^row.key))
+    |> where([r], fragment("vector_dims(?) IS NOT DISTINCT FROM ?", r.embedding, ^row.size))
+    |> repo().update_all(set: [embedding: Pgvector.new(vector), embedding_key: key])
   end
 
   defp text(title, content) do

@@ -2,6 +2,7 @@ defmodule Backplane.Memory.Config do
   @moduledoc false
 
   alias Backplane.Memory.Audit
+  alias Backplane.Memory.Embedding.{Client, Profile}
   alias Backplane.Settings
 
   @event_gap_grace_seconds "memory.event_gap_grace_seconds"
@@ -23,7 +24,7 @@ defmodule Backplane.Memory.Config do
   @editable_settings [
     {"services.memory.enabled", "Memory service", :boolean, nil, nil, :service_enabled?},
     {"memory.llm_model", "Processing model", :model, nil, nil, :llm_model},
-    {"memory.embed_model", "Embedding model (2560 dimensions)", :model, nil, nil, :embed_model},
+    {"memory.embed_model", "Embedding model", :model, nil, nil, :embed_model},
     {@session_stale_after_seconds, "Stale session seconds", :integer, 60, 10_800,
      :session_stale_after_seconds},
     {@fallback_sweep_batch_size, "Fallback sweep batch", :integer, 1, 500,
@@ -88,6 +89,42 @@ defmodule Backplane.Memory.Config do
   end
 
   def update_setting(_key, _raw_value, _context), do: {:error, :unauthorized}
+
+  @doc "Verify a model-specific override before saving it. Blank restores native output."
+  def update_embedding_dimensions(key, raw, %{
+        actor: actor,
+        request_id: request_id,
+        correlation_id: correlation_id
+      })
+      when is_binary(actor) and is_binary(request_id) and is_binary(correlation_id) do
+    with %Profile{key: ^key, model: %{id: id}} = profile <- Profile.current(),
+         {:ok, size} <- parse_dimensions(raw),
+         :ok <- Profile.verify_and_save(profile, size) do
+      Audit.log("memory.config.set", actor, %{embedding_model_id: id}, %{
+        request_id: request_id,
+        correlation_id: correlation_id,
+        setting: "output_dimensions",
+        old_class: value_class(profile.override),
+        new_class: value_class(size),
+        changed: size != profile.override,
+        content_exposed: false
+      })
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :embedding_model_changed}
+    end
+  end
+
+  def update_embedding_dimensions(_key, _raw, _context), do: {:error, :unauthorized}
+
+  defp parse_dimensions(""), do: {:ok, nil}
+
+  defp parse_dimensions(raw) do
+    case parse_setting(raw, {:integer, 1, Client.max_dimensions()}) do
+      {:ok, size} -> {:ok, size}
+      _ -> {:error, :invalid_embedding_dimensions}
+    end
+  end
 
   defp persist_setting(key, value), do: Settings.set(key, value)
 
@@ -161,7 +198,11 @@ defmodule Backplane.Memory.Config do
 
   defp apply_mode(_), do: "Live; persisted across restart"
 
-  defp setting_reason(key) when key in ["memory.llm_model", "memory.embed_model"] do
+  defp setting_reason("memory.embed_model") do
+    if embed_model(), do: "Used for both indexing and search", else: "No model selected"
+  end
+
+  defp setting_reason("memory.llm_model" = key) do
     if normalized_setting(key),
       do: "Selected route; provider resolution and last request status shown below",
       else: "No model selected"

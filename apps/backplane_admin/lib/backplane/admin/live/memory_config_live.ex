@@ -4,6 +4,7 @@ defmodule Backplane.Admin.MemoryConfigLive do
   import Backplane.Admin.MemoryComponents, only: [memory_page_header: 1]
 
   alias Backplane.Memory.Config
+  alias Backplane.Memory.Embedding.{Client, Profile}
 
   @embedding_model_key "memory.embed_model"
 
@@ -23,6 +24,8 @@ defmodule Backplane.Admin.MemoryConfigLive do
        query: query,
        entries: entries(query),
        authorized?: Map.get(session, "memory_config_authorized", false) == true,
+       checking_dimensions: nil,
+       dimension_error: nil,
        mutation_error: nil,
        mutation_success: nil
      )}
@@ -50,22 +53,9 @@ defmodule Backplane.Admin.MemoryConfigLive do
         %{"setting" => %{"key" => key, "value" => value}},
         %{assigns: %{authorized?: true}} = socket
       ) do
-    request_id = Ecto.UUID.generate()
-
-    case Config.update_setting(key, value, %{
-           actor: "trusted-admin:memory-config",
-           request_id: request_id,
-           correlation_id: request_id
-         }) do
+    case Config.update_setting(key, value, audit_context()) do
       {:ok, _value} ->
-        Backplane.Admin.Audit.record("memory_setting.update", "memory_setting")
-
-        {:noreply,
-         assign(socket,
-           entries: entries(socket.assigns.query),
-           mutation_error: nil,
-           mutation_success: dgettext("admin", "Setting saved and audited.")
-         )}
+        {:noreply, socket |> setting_saved() |> check_selected_model(key)}
 
       {:error, reason} ->
         {:noreply,
@@ -76,13 +66,92 @@ defmodule Backplane.Admin.MemoryConfigLive do
     end
   end
 
-  def handle_event("set-setting", _params, socket) do
+  def handle_event(
+        "set-dimensions",
+        %{"dimensions" => %{"key" => key, "value" => value}},
+        %{assigns: %{authorized?: true}} = socket
+      ) do
+    case Config.update_embedding_dimensions(key, value, audit_context()) do
+      :ok ->
+        {:noreply, setting_saved(socket)}
+
+      {:error, reason} ->
+        message = dimension_error(reason)
+
+        {:noreply,
+         assign(socket,
+           mutation_success: nil,
+           mutation_error: message,
+           dimension_error: %{key: key, value: value, message: message}
+         )}
+    end
+  end
+
+  def handle_event(event, _params, socket) when event in ["set-setting", "set-dimensions"] do
     {:noreply,
      assign(socket,
-       mutation_error: dgettext("errors", "This route is not authorized to change Memory settings."),
+       mutation_error:
+         dgettext("errors", "This route is not authorized to change Memory settings."),
        mutation_success: nil
      )}
   end
+
+  defp audit_context do
+    id = Ecto.UUID.generate()
+    %{actor: "trusted-admin:memory-config", request_id: id, correlation_id: id}
+  end
+
+  defp setting_saved(socket) do
+    Backplane.Admin.Audit.record("memory_setting.update", "memory_setting")
+
+    assign(socket,
+      entries: entries(socket.assigns.query),
+      dimension_error: nil,
+      mutation_error: nil,
+      mutation_success: dgettext("admin", "Setting saved and audited.")
+    )
+  end
+
+  # Saving a selection works even when the provider is offline. Only an explicit
+  # selection triggers a sample request, never rendering the configuration page.
+  defp check_selected_model(socket, @embedding_model_key) do
+    case Enum.find_value(socket.assigns.entries, & &1.profile) do
+      nil ->
+        assign(socket, checking_dimensions: nil)
+
+      profile ->
+        socket
+        |> assign(checking_dimensions: profile.key)
+        |> start_async({:check_dimensions, profile.key}, fn -> Profile.check(profile) end)
+    end
+  end
+
+  defp check_selected_model(socket, _), do: socket
+
+  @impl true
+  def handle_async(
+        {:check_dimensions, key},
+        result,
+        %{assigns: %{checking_dimensions: key}} = socket
+      ) do
+    socket = assign(socket, entries: entries(socket.assigns.query), checking_dimensions: nil)
+
+    case result do
+      {:ok, status} when status in [:ok, {:error, :embedding_model_changed}] ->
+        {:noreply, socket}
+
+      _ ->
+        message =
+          dgettext(
+            "errors",
+            "Model saved. The provider could not confirm the output size. Check the route and try again."
+          )
+
+        {:noreply, assign(socket, dimension_error: %{key: key, message: message})}
+    end
+  end
+
+  def handle_async({:check_dimensions, _old_key}, _result, socket), do: {:noreply, socket}
 
   @impl true
   def handle_info({:setting_changed, "memory." <> _rest, _value}, socket) do
@@ -141,6 +210,8 @@ defmodule Backplane.Admin.MemoryConfigLive do
           <.dm_settings_tile :if={entry.type == :model} title={dgettext("admin", "Provider route")} stacked>
             <:trailing><p id={"route-" <> form_id(entry.key)} class="text-sm wrap-anywhere">{entry.route_status}</p></:trailing>
           </.dm_settings_tile>
+          <.embedding_dimensions :if={entry.profile} profile={entry.profile} error={@dimension_error}
+            checking={@checking_dimensions == entry.profile.key} authorized={@authorized?} />
           <.dm_settings_tile title={dgettext("admin", "When changes apply")} description={entry.apply_mode} />
         </.dm_settings_section>
       </.dm_settings_list>
@@ -168,13 +239,112 @@ defmodule Backplane.Admin.MemoryConfigLive do
             []
         end
 
-      entry |> Map.put(:options, options) |> Map.put(:route_status, route_status(entry))
+      entry = Map.merge(entry, %{options: options, profile: embedding_profile(entry)})
+      Map.put(entry, :route_status, route_status(entry))
     end)
     |> Enum.filter(fn entry ->
       normalized == "" or String.contains?(String.downcase(entry.label), normalized) or
-        String.contains?(entry.key, normalized)
+        String.contains?(entry.key, normalized) or
+        (entry.key == @embedding_model_key and String.contains?("dimensions", normalized))
     end)
   end
+
+  defp embedding_profile(%{key: @embedding_model_key, effective: name}) when is_binary(name) do
+    case Profile.resolve(name) do
+      %{model: nil} -> nil
+      profile -> profile
+    end
+  end
+
+  defp embedding_profile(_), do: nil
+
+  defp embedding_dimensions(assigns) do
+    invalid = assigns.error && assigns.error.key == assigns.profile.key
+
+    value =
+      if invalid,
+        do: Map.get(assigns.error, :value, assigns.profile.override),
+        else: assigns.profile.override
+
+    assigns =
+      assign(assigns, value: value, errors: if(invalid, do: [assigns.error.message], else: []))
+
+    ~H"""
+    <.dm_settings_tile title={dgettext("admin", "Effective dimensions")} stacked>
+      <:trailing>
+        <div class="w-full min-w-0 space-y-2">
+          <p id="memory-embedding-dimensions" class="text-sm" aria-live="polite">
+            {dimension_status(@profile, @checking)}
+          </p>
+          <.form id="memory-embedding-dimensions-form" for={%{}} phx-submit="set-dimensions"
+            class="flex w-full min-w-0 flex-wrap items-center gap-3">
+            <input type="hidden" name="dimensions[key]" value={@profile.key} />
+            <div class="min-w-0 flex-1 basis-48">
+              <.dm_input id="memory-embedding-dimensions-input" name="dimensions[value]"
+                label={dgettext("admin", "Output dimensions for %{model}", model: @profile.name)} label_class="wrap-anywhere"
+                type="number" min="1" max={Client.max_dimensions()} step="1" value={@value}
+                placeholder={dgettext("admin", "Native size")}
+                errors={@errors} helper={dgettext("admin", "Leave blank for native size.")}
+                disabled={!@authorized || @checking} />
+            </div>
+            <.dm_btn type="submit" native_submit variant="primary" size="sm"
+              disabled={!@authorized || @checking} phx-disable-with={dgettext("admin", "Checking...")}>
+              {dgettext("admin", "Verify and save")}
+            </.dm_btn>
+          </.form>
+          <p id="memory-embedding-dimensions-hint" class="text-sm text-on-surface-variant">
+            {dgettext("admin", "Backplane checks a sample with the provider before saving. Changing the model or size rebuilds embeddings in the background. Full-text search stays available.")}
+          </p>
+        </div>
+      </:trailing>
+    </.dm_settings_tile>
+    """
+  end
+
+  defp dimension_status(_, true), do: dgettext("admin", "Checking output size...")
+
+  defp dimension_status(%{override: size}, _) when is_integer(size),
+    do: dgettext("admin", "%{size} dimensions (override)", size: size)
+
+  defp dimension_status(%{dimensions: size}, _) when is_integer(size),
+    do: dgettext("admin", "%{size} dimensions (native)", size: size)
+
+  defp dimension_status(_, _),
+    do: dgettext("admin", "Native size pending the first successful request")
+
+  defp dimension_error(:invalid_embedding_dimensions),
+    do:
+      dgettext("errors", "Enter a whole number from 1 to %{max} or leave blank for native size.",
+        max: Client.max_dimensions()
+      )
+
+  defp dimension_error({:embedding_dimensions_mismatch, requested, actual}),
+    do:
+      dgettext(
+        "errors",
+        "The provider returned %{actual} dimensions instead of %{requested}. Choose a supported size or leave blank.",
+        actual: actual,
+        requested: requested
+      )
+
+  defp dimension_error({:unsupported_dimensions, size, status}),
+    do:
+      dgettext(
+        "errors",
+        "The provider rejected %{size} dimensions (HTTP %{status}). Choose a supported size or leave blank.",
+        size: size,
+        status: status
+      )
+
+  defp dimension_error(:embedding_model_changed),
+    do: dgettext("errors", "The embedding model changed. Check the selection and try again.")
+
+  defp dimension_error(_),
+    do:
+      dgettext(
+        "errors",
+        "Could not verify the output size. Check the embedding provider and try again."
+      )
 
   defp model_options do
     routes =
@@ -190,6 +360,7 @@ defmodule Backplane.Admin.MemoryConfigLive do
         Backplane.LLM.ModelAlias.list(),
         &{&1.alias, dgettext("admin", "%{name} (alias)", name: &1.alias)}
       )
+
     [{"", dgettext("admin", "No model")} | Enum.sort(Enum.uniq(routes ++ aliases))]
   end
 
@@ -212,9 +383,15 @@ defmodule Backplane.Admin.MemoryConfigLive do
 
   defp with_current(options, _), do: options
 
-  defp route_status(%{key: key, effective: model})
+  defp route_status(%{key: key, effective: model, profile: profile})
        when key == @embedding_model_key and is_binary(model) do
     case Backplane.Embedding.resolve_model(model) do
+      {:ok, provider, raw_model} when is_integer(profile.dimensions) ->
+        dgettext("admin", "Route resolved: %{provider} / %{model}",
+          provider: provider.name,
+          model: raw_model
+        )
+
       {:ok, provider, raw_model} ->
         dgettext(
           "admin",
@@ -239,7 +416,10 @@ defmodule Backplane.Admin.MemoryConfigLive do
         )
 
       _ ->
-        dgettext("admin", "Blocked: selected model has no enabled OpenAI-compatible provider route")
+        dgettext(
+          "admin",
+          "Blocked: selected model has no enabled OpenAI-compatible provider route"
+        )
     end
   end
 
@@ -251,7 +431,11 @@ defmodule Backplane.Admin.MemoryConfigLive do
   defp display(value), do: inspect(value)
   defp form_id(key), do: String.replace(key, ".", "-")
 
-  defp setting_error(:invalid_value), do: dgettext("errors", "The value is outside the typed setting bounds.")
-  defp setting_error(:unknown_setting), do: dgettext("errors", "The submitted setting is not editable here.")
+  defp setting_error(:invalid_value),
+    do: dgettext("errors", "The value is outside the typed setting bounds.")
+
+  defp setting_error(:unknown_setting),
+    do: dgettext("errors", "The submitted setting is not editable here.")
+
   defp setting_error(_reason), do: dgettext("errors", "The setting could not be saved.")
 end

@@ -26,16 +26,62 @@ defmodule Backplane.Embedding do
   @doc "List enabled embedding models with active providers preloaded."
   @spec list_enabled_models() :: [Model.t()]
   def list_enabled_models do
+    enabled_models()
+    |> order_by([model, provider], [provider.name, model.model])
+    |> Repo.all()
+  end
+
+  defp enabled_models do
     Model
     |> join(:inner, [model], provider in assoc(model, :provider))
     |> where(
       [model, provider],
       model.enabled == true and provider.enabled == true and is_nil(provider.deleted_at)
     )
-    |> order_by([model, provider], [provider.name, model.model])
     |> preload([_model, provider], provider: provider)
-    |> Repo.all()
   end
+
+  @doc "Fetch the enabled registry entry for a provider-qualified model."
+  def get_enabled_model(name) when is_binary(name) do
+    case String.split(name, "/", parts: 2) do
+      [provider, model] -> enabled_model(provider, model)
+      _ -> nil
+    end
+  end
+
+  defp enabled_model(provider_name, raw_model) do
+    enabled_models()
+    |> where([model, provider], provider.name == ^provider_name and model.model == ^raw_model)
+    |> Repo.one()
+  end
+
+  @doc "Record verified output sizes only if the probed model has not changed in flight."
+  def set_dimensions(%Model{} = model, requested, actual)
+      when actual in 1..16_000 and (is_nil(requested) or requested === actual) do
+    native = if is_nil(requested), do: actual, else: model.native_dimensions
+
+    result =
+      Model
+      |> where([m], m.id == ^model.id and m.updated_at == ^model.updated_at)
+      |> Repo.update_all(
+        set: [
+          output_dimensions: requested,
+          native_dimensions: native,
+          updated_at: DateTime.utc_now()
+        ]
+      )
+
+    case result do
+      {1, _} ->
+        Backplane.PubSubBroadcaster.broadcast_llm_providers(:llm_providers_changed, %{})
+        :ok
+
+      {0, _} ->
+        {:error, :embedding_model_changed}
+    end
+  end
+
+  def set_dimensions(%Model{}, _requested, _actual), do: {:error, :invalid_embedding_dimensions}
 
   @doc "Get a single embedding model whose provider is still active."
   @spec get_model(binary()) :: Model.t() | nil
@@ -212,17 +258,7 @@ defmodule Backplane.Embedding do
     do: "#{provider.name}/#{model.model}"
 
   defp resolve_prefixed(provider_name, raw_model) do
-    query =
-      Model
-      |> join(:inner, [model], provider in assoc(model, :provider))
-      |> where(
-        [model, provider],
-        provider.name == ^provider_name and provider.enabled == true and
-          is_nil(provider.deleted_at) and model.model == ^raw_model and model.enabled == true
-      )
-      |> preload([_model, provider], provider: provider)
-
-    case Repo.one(query) do
+    case enabled_model(provider_name, raw_model) do
       %Model{provider: provider} -> {:ok, provider, raw_model}
       nil -> {:error, :no_provider}
     end

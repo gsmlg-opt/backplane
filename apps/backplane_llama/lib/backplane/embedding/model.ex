@@ -18,6 +18,8 @@ defmodule Backplane.Embedding.Model do
     field(:display_name, :string)
     field(:enabled, :boolean, default: true)
     field(:metadata, :map, default: %{})
+    field(:native_dimensions, :integer)
+    field(:output_dimensions, :integer)
 
     belongs_to(:provider, Provider, type: :binary_id)
 
@@ -33,8 +35,20 @@ defmodule Backplane.Embedding.Model do
     |> cast(attrs, @required_fields ++ @optional_fields)
     |> validate_required(@required_fields)
     |> validate_metadata()
+    |> reset_dimensions_on_rename()
     |> foreign_key_constraint(:provider_id)
     |> unique_constraint([:provider_id, :model])
+  end
+
+  defp reset_dimensions_on_rename(changeset) do
+    if changeset.data.id && changed?(changeset, :model) do
+      # An open edit form can predate discovery or an override on the old model.
+      changeset
+      |> force_change(:native_dimensions, nil)
+      |> force_change(:output_dimensions, nil)
+    else
+      changeset
+    end
   end
 
   defp validate_metadata(changeset) do

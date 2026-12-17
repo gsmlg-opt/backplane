@@ -5,7 +5,8 @@ defmodule Backplane.Memory.Records.SearchTest do
 
   require Logger
 
-  alias Backplane.Memory.Embedding.CircuitBreaker
+  alias Backplane.Embedding
+  alias Backplane.Memory.Embedding.{CircuitBreaker, Profile}
   alias Backplane.Memory.{EmbeddingStub, Record, Records}
   alias Backplane.Memory.Workers.EmbedRecordsWorker
 
@@ -35,6 +36,36 @@ defmodule Backplane.Memory.Records.SearchTest do
   end
 
   defp ids(records), do: Enum.map(records, & &1.id)
+
+  defp register!(provider, model) do
+    {:ok, _} = Backplane.Settings.Credentials.store(provider, "synthetic", "llm")
+
+    {:ok, registered} =
+      Embedding.create_provider_with_model(%{
+        "name" => provider,
+        "credential" => provider,
+        "enabled" => true,
+        "base_url" => "http://example.invalid/v1",
+        "model" => model,
+        "model_enabled" => true
+      })
+
+    %{registered.model | provider: registered.provider}
+  end
+
+  defp select_model(model) do
+    Application.put_env(:backplane_memory, :embed_model, Embedding.model_id(model))
+    Profile.current()
+  end
+
+  defp stored(record) do
+    repo().one!(
+      from(r in Record,
+        where: r.id == ^record.id,
+        select: {r.embedding_key, fragment("vector_dims(?)", r.embedding)}
+      )
+    )
+  end
 
   test "vector-only neighbour is returned when configured, not when unconfigured" do
     far = remember!("completely unrelated words axis:7")
@@ -173,10 +204,14 @@ defmodule Backplane.Memory.Records.SearchTest do
   test "worker leaves embedding null and warns on wrong-dimension vectors" do
     a = remember!("alpha")
     configure(&EmbeddingStub.short_plug/1)
+    model = register!("explicit", "long")
+    :ok = Embedding.set_dimensions(model, 2560, 2560)
+    select_model(model)
 
     log = capture_log(fn -> assert :ok = EmbedRecordsWorker.perform(%Styx.Job{args: %{}}) end)
 
     assert log =~ "embedding"
+    assert log =~ "embedding_dimensions_mismatch"
 
     assert %{rows: [[false]]} =
              repo().query!("SELECT embedding IS NOT NULL FROM memory_records WHERE id = $1", [
@@ -184,6 +219,134 @@ defmodule Backplane.Memory.Records.SearchTest do
              ])
 
     assert %Record{} = repo().get!(Record, a.id)
+  end
+
+  test "unknown 2560-dimensional data is preserved for retry, then replaced by native vectors" do
+    row = remember!("project atlas")
+    old = Pgvector.new(EmbeddingStub.vector(0))
+    repo().update_all(Record, set: [embedding: old])
+    model = register!("ollama", "embeddinggemma-2:latest")
+    configure(&EmbeddingStub.error_plug/1)
+    profile = select_model(model)
+    capture_log(fn -> EmbedRecordsWorker.perform(%Styx.Job{}) end)
+    assert stored(row) == {nil, 2560}
+
+    owner = self()
+
+    HTTP.Test.stub(EmbeddingStub, fn request ->
+      params = Formata.JSON.decode!(IO.iodata_to_binary(request.body))
+      send(owner, {:request, params})
+      EmbeddingStub.plug(request, 768)
+    end)
+
+    assert Records.search("zzqq") == []
+    assert [row.id] == ids(Records.search("atlas"))
+    assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+    assert {profile.key, 768} == stored(row)
+    assert [row.id] == ids(Records.search("zzqq"))
+    assert Embedding.get_model(model.id).native_dimensions == 768
+
+    for _ <- 1..4 do
+      assert_received {:request, %{"model" => "ollama/embeddinggemma-2:latest"} = params}
+      refute Map.has_key?(params, "dimensions")
+    end
+
+    assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+    refute_received {:request, _}
+  end
+
+  test "even the selected 2560-dimensional model must backfill untagged vectors" do
+    row = remember!("legacy")
+    repo().update_all(Record, set: [embedding: Pgvector.new(EmbeddingStub.vector(1))])
+    configure(&EmbeddingStub.plug/1)
+    profile = select_model(register!("qwen", "embed"))
+    assert Records.search("zzqq") == []
+    assert [row.id] == ids(Records.search("legacy"))
+    assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+    assert {profile.key, 2560} == stored(row)
+    assert [row.id] == ids(Records.search("zzqq"))
+  end
+
+  test "model changes isolate equal lengths, and size overrides affect both retrieval legs" do
+    row = remember!("launch alpha")
+    a = register!("first", "embed")
+    b = register!("second", "embed")
+    owner = self()
+
+    configure(fn request ->
+      params = Formata.JSON.decode!(IO.iodata_to_binary(request.body))
+      send(owner, {params["model"], params["dimensions"], params["input"]})
+      EmbeddingStub.plug(request, params["dimensions"] || 768)
+    end)
+
+    first = select_model(a)
+    assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+    assert {first.key, 768} == stored(row)
+
+    second = select_model(b)
+    assert Records.search("zzqq") == []
+    assert [row.id] == ids(Records.search("alpha"))
+    assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+    assert {second.key, 768} == stored(row)
+    assert [row.id] == ids(Records.search("zzqq"))
+
+    assert :ok = Profile.verify_and_save(Profile.current(), 256)
+    assert Records.search("zzqq") == []
+    assert [row.id] == ids(Records.search("alpha"))
+    assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+    assert {second.key, 256} == stored(row)
+    assert [row.id] == ids(Records.search("zzqq"))
+    assert_received {"second/embed", 256, ["launch alpha"]}
+    assert_received {"second/embed", 256, ["Instruct:" <> _]}
+
+    assert %{override: nil, dimensions: 768} = select_model(a)
+    assert %{override: 256, dimensions: 256} = select_model(b)
+    assert :ok = Profile.verify_and_save(Profile.current(), nil)
+    assert Records.search("zzqq") == []
+    assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+    assert {second.key, 768} == stored(row)
+  end
+
+  test "a new native length reported by a query schedules compatible re-embedding" do
+    row = remember!("old size")
+    configure(&EmbeddingStub.plug/1)
+    profile = select_model(register!("changed", "versioned:latest"))
+    assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+    assert {profile.key, 2560} == stored(row)
+    HTTP.Test.stub(EmbeddingStub, &EmbeddingStub.plug(&1, 768))
+    assert Records.search("zzqq") == []
+    assert [row.id] == ids(Records.search("old"))
+    assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+    assert {profile.key, 768} == stored(row)
+    assert [row.id] == ids(Records.search("zzqq"))
+  end
+
+  test "an in-flight response is discarded when the selected model changes" do
+    row = remember!("late response")
+
+    configure(fn request ->
+      Application.put_env(:backplane_memory, :embed_model, "replacement")
+      EmbeddingStub.plug(request, 768)
+    end)
+
+    assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+    assert {nil, nil} == stored(row)
+    assert CircuitBreaker.state() == :closed
+  end
+
+  test "a late batch cannot overwrite a vector replaced by another worker" do
+    row = remember!("parallel embedding")
+
+    configure(fn request ->
+      repo().update_all(Record,
+        set: [embedding_key: "new-model", embedding: Pgvector.new([1.0, 0.5])]
+      )
+
+      EmbeddingStub.plug(request, 768)
+    end)
+
+    assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+    assert {"new-model", 2} == stored(row)
   end
 
   test "worker does nothing when unconfigured" do

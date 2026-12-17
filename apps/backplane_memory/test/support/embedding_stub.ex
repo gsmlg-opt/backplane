@@ -1,5 +1,5 @@
 defmodule Backplane.Memory.EmbeddingStub do
-  @moduledoc "Test helper: HTTP.Test fixtures serving deterministic 2560-dim vectors."
+  @moduledoc "HTTP.Test fixtures serving deterministic vectors at a selectable size."
 
   @dims 2560
 
@@ -12,7 +12,7 @@ defmodule Backplane.Memory.EmbeddingStub do
   Fixture serving vectors: input text containing `axis:N` maps to `vector(N)`;
   anything else maps to axis 0.
   """
-  def plug(request) do
+  def plug(request, dimensions \\ @dims) do
     data =
       request
       |> inputs()
@@ -24,7 +24,7 @@ defmodule Backplane.Memory.EmbeddingStub do
             _ -> 0
           end
 
-        %{"index" => index, "embedding" => vector(axis)}
+        %{"index" => index, "embedding" => Enum.take(vector(axis), dimensions)}
       end)
 
     HTTP.Test.json(%{"data" => data})

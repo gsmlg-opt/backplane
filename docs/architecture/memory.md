@@ -126,6 +126,21 @@ the two rankings are fused with Reciprocal Rank Fusion. If no embedding model
 is configured, the proxy errors, or vectors are missing, search falls back to
 full-text results only.
 
+Select an embedding model in **Memory → Config**. Backplane checks its native
+size with a short sample. Leave **Output dimensions** blank to omit the
+`dimensions` parameter on every request. To choose a size, enter 1–16,000 and
+select **Verify and save**. Backplane saves the override on that model only
+when the provider returns exactly the requested number of values. Switching
+models restores each model's own preference.
+
+Search compares vectors only when the registered model identity, route name
+and actual vector length match the query. The migration keeps old 2560-value
+vectors but leaves their origin unknown. The embedding worker replaces these
+and other incompatible vectors in batches of up to 50 active records. It runs
+on new writes and every five minutes. Full-text recall remains available
+during backfill. Rolling back to the fixed-size schema requires every stored
+vector to have 2560 values.
+
 ## Host collectors
 
 Host agents scan local state (git checkouts, Docker containers, systemd

@@ -4,6 +4,122 @@ defmodule Backplane.Admin.MemoryConfigLiveTest do
   alias Backplane.Settings
   alias Backplane.Settings.Credentials
 
+  defmodule EmbeddingProvider do
+    import Plug.Conn
+
+    def init(opts), do: opts
+
+    def call(conn, owner) do
+      {:ok, body, conn} = read_body(conn)
+      params = Formata.JSON.decode!(body)
+      send(owner, {:embedding_request, conn.request_path, params})
+      conn = put_resp_content_type(conn, "application/json")
+
+      case params["dimensions"] do
+        2560 ->
+          send_resp(conn, 400, ~s({"error":{"message":"sensitive provider details"}}))
+
+        size ->
+          # Some providers silently ignore unsupported dimensions.
+          actual = if size == 256, do: size, else: 768
+          data = [%{index: 0, embedding: List.duplicate(0.25, actual)}]
+          send_resp(conn, 200, Formata.JSON.encode!(%{data: data}))
+      end
+    end
+  end
+
+  test "selection discovers native output and verifies each override before saving", %{conn: conn} do
+    {:ok, listener} =
+      Gaoxy.HTTP.start_link(plug: {EmbeddingProvider, self()}, ip: {127, 0, 0, 1}, port: 0)
+
+    %{local: {:ok, {_ip, port}}} = Gaoxy.info(listener, :http)
+    on_exit(fn -> if Process.alive?(listener), do: Gaoxy.stop(listener) end)
+    {:ok, _} = Credentials.store("embedding-probe", "synthetic", "llm")
+
+    {:ok, %{model: model}} =
+      Backplane.Embedding.create_provider_with_model(%{
+        "name" => "ollama",
+        "credential" => "embedding-probe",
+        "base_url" => "http://127.0.0.1:#{port}/v1",
+        "enabled" => true,
+        "model" => "embeddinggemma-2:latest",
+        "model_enabled" => true,
+        "metadata" => ~s({"dimensions":2560})
+      })
+
+    {:ok, view, _} = live(conn, "/memory/config?q=dimensions")
+    refute_received {:embedding_request, _, _}
+    refute has_element?(view, "#memory-embedding-dimensions-form")
+
+    view
+    |> form("#memory-config-form-memory-embed_model",
+      setting: %{value: "ollama/embeddinggemma-2:latest"}
+    )
+    |> render_submit()
+
+    render_async(view)
+
+    assert_received {:embedding_request, "/v1/embeddings",
+                     %{"model" => "embeddinggemma-2:latest"} = body}
+
+    refute Map.has_key?(body, "dimensions")
+    assert has_element?(view, "#memory-embedding-dimensions", "768 dimensions (native)")
+
+    assert %{output_dimensions: nil, native_dimensions: 768} =
+             Backplane.Embedding.get_model(model.id)
+
+    save_dimensions(view, "256")
+    assert_received {:embedding_request, _, %{"dimensions" => 256}}
+    assert has_element?(view, "#memory-embedding-dimensions", "256 dimensions (override)")
+
+    assert %{output_dimensions: 256, native_dimensions: 768} =
+             Backplane.Embedding.get_model(model.id)
+
+    for {value, error} <- [
+          {"2560", "rejected 2560 dimensions (HTTP 400)"},
+          {"384", "returned 768 dimensions instead of 384"}
+        ] do
+      html = save_dimensions(view, value)
+      refute html =~ "sensitive provider details"
+      assert has_element?(view, "#memory-embedding-dimensions-input-errors", error)
+
+      assert has_element?(
+               view,
+               "#memory-embedding-dimensions-input[value='#{value}'][aria-invalid=true]"
+             )
+
+      assert has_element?(view, "#memory-embedding-dimensions", "256 dimensions (override)")
+      assert Backplane.Embedding.get_model(model.id).output_dimensions == 256
+    end
+
+    assert_received {:embedding_request, _, %{"dimensions" => 2560}}
+    assert_received {:embedding_request, _, %{"dimensions" => 384}}
+
+    for invalid <- ["0", "-1", "1.5", "16001"] do
+      save_dimensions(view, invalid)
+      assert has_element?(view, "#memory-embedding-dimensions-input-errors", "whole number")
+    end
+
+    render_submit(view, "set-dimensions", %{"dimensions" => %{"key" => "stale", "value" => "256"}})
+
+    assert has_element?(view, "#config-mutation-error", "embedding model changed")
+    refute_received {:embedding_request, _, _}
+    assert Backplane.Embedding.get_model(model.id).output_dimensions == 256
+
+    save_dimensions(view, "")
+    assert_received {:embedding_request, _, params}
+    refute Map.has_key?(params, "dimensions")
+    assert has_element?(view, "#memory-embedding-dimensions", "768 dimensions (native)")
+    refute has_element?(view, "#memory-embedding-dimensions-input-errors")
+    assert Backplane.Embedding.get_model(model.id).output_dimensions == nil
+  end
+
+  defp save_dimensions(view, value) do
+    view
+    |> form("#memory-embedding-dimensions-form", dimensions: %{value: value})
+    |> render_submit()
+  end
+
   test "embedding selection and readiness use the embedding registry", %{conn: conn} do
     {:ok, _} = Credentials.store("memory-config-embed-credential", "synthetic-upstream", "llm")
 
