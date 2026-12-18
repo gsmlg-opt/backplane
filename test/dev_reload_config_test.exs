@@ -3,14 +3,26 @@ ExUnit.start()
 defmodule Backplane.DevReloadConfigTest do
   use ExUnit.Case, async: true
 
-  test "the vendor build path stays stable while the reloader enters an umbrella app" do
+  test "cached vendor chunks remain readable while the reloader enters an umbrella app" do
     # Mix changes the VM working directory before pushing the child project.
     # Reproduce that interval outside the test VM.
     script = """
     Mix.start()
     Code.compile_file("mix.exs")
-    build_path = Mix.Project.build_path()
-    ^build_path = File.cd!("apps/backplane_admin", fn -> Mix.Project.build_path() end)
+    build = Mix.Project.build_path()
+    Code.prepend_path(Path.join(build, "lib/duskmoon_bundler/ebin"))
+    chunk = "chunks/reload-test-" <> System.pid()
+    file = Path.join([build, "duskmoon_bundler/vendor", chunk <> ".js"])
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, "export default 1", [:exclusive])
+
+    try do
+      File.cd!("apps/backplane_admin", fn ->
+        {:ok, "export default 1"} = DuskmoonBundler.JS.Vendor.read(chunk)
+      end)
+    after
+      File.rm!(file)
+    end
     """
 
     {output, status} =
