@@ -69,8 +69,9 @@ defmodule Backplane.Admin.LogsMcpLive do
     ~H"""
     <div>
       <div class="mb-4">
-        <.link navigate={~p"/system/logs/mcp"} class="text-sm text-primary underline">
-          {dgettext("admin", "← Back to MCP logs")}
+        <.link navigate={~p"/system/logs/mcp"} class="inline-flex items-center gap-2 text-sm text-primary underline">
+          <.dm_icon name="ui:arrow-left" class="size-4 shrink-0" />
+          {dgettext("admin", "Back to MCP logs")}
         </.link>
       </div>
 

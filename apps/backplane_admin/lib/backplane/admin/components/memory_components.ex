@@ -11,7 +11,7 @@ defmodule Backplane.Admin.MemoryComponents do
     ~H"""
     <header class="memory-page-header">
       <div class="min-w-0">
-        <p class="memory-eyebrow"><.dm_mdi name="brain" class="h-4 w-4" />{dgettext("navigation", "Memory workspace")}</p>
+        <p class="memory-eyebrow"><.dm_icon name="ui:brain" class="h-4 w-4" />{dgettext("navigation", "Memory workspace")}</p>
         <h1>{@title}</h1>
         <p class="memory-page-description">{@subtitle}</p>
       </div>
@@ -47,13 +47,13 @@ defmodule Backplane.Admin.MemoryComponents do
   attr(:id, :string, required: true)
   attr(:title, :string, required: true)
   attr(:description, :string, required: true)
-  attr(:icon, :string, default: "database-search-outline")
+  attr(:icon, :string, default: "ui:database")
   slot(:inner_block)
 
   def memory_blank_state(assigns) do
     ~H"""
     <.dm_card id={@id} variant="bordered" padding="lg" class="memory-blank-state">
-      <.dm_mdi name={@icon} class="memory-blank-icon" />
+      <.dm_icon name={@icon} class="memory-blank-icon" />
       <h2>{@title}</h2>
       <p>{@description}</p>
       <div :if={@inner_block != []} class="mt-4 flex flex-wrap justify-center gap-3">{render_slot(@inner_block)}</div>

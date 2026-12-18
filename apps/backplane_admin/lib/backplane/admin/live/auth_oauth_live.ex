@@ -589,7 +589,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
                 aria-label={dgettext("user", "Edit OAuth client %{name}", name: row.name)}
                 aria-haspopup="dialog"
               >
-                <.dm_mdi name="pencil" class="h-4 w-4" aria-hidden="true" />
+                <.dm_icon name="ui:edit" class="h-4 w-4" />
                 <span class="sr-only">{dgettext("common", "Edit")}</span>
               </.dm_btn>
             </.dm_tooltip>
@@ -612,7 +612,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
                 phx-value-id={row.id}
                 data-confirm={dgettext("user", "Rotate secret for %{name}?", name: row.name)}
               >
-                <.dm_mdi name="refresh" class="h-4 w-4" aria-hidden="true" />
+                <.dm_icon name="ui:refresh" class="h-4 w-4" />
               </.dm_btn>
             </.dm_tooltip>
             <.dm_tooltip
@@ -634,7 +634,7 @@ defmodule Backplane.Admin.AuthOAuthLive do
                 phx-value-id={row.id}
                 data-confirm={dgettext("user", "Disable %{name}?", name: row.name)}
               >
-                <.dm_mdi name="pause" class="h-4 w-4" aria-hidden="true" />
+                <.dm_icon name="ui:disable" class="h-4 w-4" />
               </.dm_btn>
             </.dm_tooltip>
           </div>

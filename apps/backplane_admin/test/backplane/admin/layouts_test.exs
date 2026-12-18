@@ -3,6 +3,17 @@ defmodule Backplane.Admin.LayoutsTest do
 
   alias Backplane.Admin.Layouts
 
+  test "all sidebar icons use original Duskmoon catalog IDs" do
+    icons = MapSet.new(DuskmoonPhoenix.Component.Icon.Original.icon_names())
+
+    for %{path: path} <- Layouts.top_nav_items(),
+        group <- Layouts.left_nav_items(path),
+        item <- [group | Map.get(group, :items, [])] do
+      assert "ui:" <> _ = item.icon
+      assert item.icon in icons
+    end
+  end
+
   test "desktop grouping keeps standalone links before the separate System groups" do
     assert [links, monitor, diagnostics, logs] = Layouts.left_nav_groups("/system/monitor/plans")
 

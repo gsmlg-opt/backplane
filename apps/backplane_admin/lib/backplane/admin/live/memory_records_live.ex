@@ -185,11 +185,11 @@ defmodule Backplane.Admin.MemoryRecordsLive do
         phx-key="Escape"
       >
         <div class="drawer-header">
-          <.dm_mdi name="brain" class="h-5 w-5 text-on-surface-variant" />
+          <.dm_icon name="ui:brain" class="h-5 w-5 text-on-surface-variant" />
           <span class="drawer-title">{dgettext("admin", "Record")}</span>
           <button type="button" id="memory-record-close" class="drawer-close" aria-label={dgettext("common", "Close")}
             phx-click={JS.push("close") |> JS.focus(to: "#record-#{@selected.record.id}")} autofocus>
-            <.dm_mdi name="close" class="h-5 w-5" />
+            <.dm_icon name="ui:close" class="h-5 w-5" />
           </button>
         </div>
         <div id={"memory-record-body-#{@selected.record.id}"} class="drawer-body min-h-0 overscroll-contain p-4 sm:p-6 [overflow-wrap:anywhere]">

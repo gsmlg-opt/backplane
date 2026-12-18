@@ -47,6 +47,9 @@ defmodule Backplane.Api do
       use Gettext, backend: Backplane.Api.Gettext
 
       use DuskmoonPhoenix.Component
+      # Keep only the original Duskmoon icon renderer in HEEx.
+      import DuskmoonPhoenix.Component.Icon.Icons, only: []
+      import DuskmoonPhoenix.Component.Icon.Original, only: [dm_icon: 1]
 
       alias Phoenix.LiveView.JS
 

@@ -8,6 +8,7 @@ Existing pages do not yet fully follow these guidelines; they are not a preceden
 
 - Use Phoenix LiveView, HEEX, Tailwind CSS 4, and DuskMoon. Business UI belongs in `apps/backplane_admin`; business validation and persistence stay in the owning domain context.
 - Prefer native `dm_*` components from `duskmoon_phoenix` and style them with `@duskmoon-dev/core/plugin`. Register only the DuskMoon Elements used by a page.
+- Use only original [Duskmoon UI icons](https://duskmoon-dev.github.io/design/icons/) in Admin, public pages and examples. Render `dm_icon` with a canonical `ui:*` ID, including in navigation data and component icon attributes. Check IDs against the installed `Duskmoon.Icons.icon_names/0` catalog. Avoid compatibility aliases, third-party icon sets and copied SVG paths. The UI artwork by Duskmoon design / OpenAI is licensed under [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/).
 - Group preferences in `dm_settings_list` and `dm_settings_section`. Use switch tiles for boolean preferences, link tiles for navigation and `dm_settings_tile` for custom controls. Preserve each setting's save or confirmation behavior. Keep resource lists in Data Grids.
 - Do not introduce DaisyUI, other CSS component libraries, or Phoenix's default `core_components.ex`. Do not add a new UI framework, font dependency, or separate design system for a single page.
 - Component attributes, slots, and hooks follow the currently installed version. Check existing implementations and dependency sources first; do not guess interfaces from old examples.
@@ -67,11 +68,11 @@ Top-level navigation represents existing business domains; specific features liv
 - Use icon buttons for row and toolbar actions. In compact grids, center the ghost icons in the Actions column and use a filled square plus for Add. Use small soft badges for status. Page-level Add and modal Save / Cancel keep their text labels.
 - Place bulk actions at the right end of the title row in the page or section that owns the list, including on mobile. Long descriptions can wrap below this row. Render the same compact icon buttons from the first paint. Use native `disabled` while the selection is empty and enable each action when the selected rows are eligible. Preserve permission, connectivity and in-progress restrictions.
 - Selecting or clearing rows must leave the heading, filters and first table row in place on desktop and mobile. Keep selection counts in the pagination bar. When an action needs input or destructive confirmation, open a dialog. A form's Save or Publish action follows the validity of the pending changes, including a valid empty selection.
-- Buttons use `dm_btn`; icons use `dm_mdi` / `dm_bsi`. Buttons in the same table share size and shape. Give each icon a labeled button or link as a click target.
+- Use `dm_btn` for buttons. Buttons in the same table share size and shape. Give each icon a labeled button or link as a click target. Icons beside a label are decorative by default.
 - Every button needs an accessible name and a tooltip. The `aria-label` includes the action and the object, for example `Edit openai route`; the tooltip is short, for example `Edit`; `sr-only` text may be added. Tooltips work on both hover and keyboard focus.
 - The trigger attributes returned by `dm_tooltip` must be taken with `:let` and passed to the actual button; do not merely wrap the button in the component and lose the attributes.
 - Pass `patch` / `navigate` / `href` directly to `dm_btn` for navigation. It renders a link for navigation and a native button for actions. Pass tooltip attributes to that same control.
-- Action order is edit, enable/disable, other business actions, then delete. Common icons: edit `pencil`, disable `pause`, enable `play`, delete `delete`.
+- Action order is edit, enable/disable, other business actions, then delete. Use `ui:edit`, `ui:disable`, `ui:enable` and `ui:trash` for those actions.
 - The enable/disable button expresses **the action it will perform**: an enabled item shows Disable, a disabled item shows Enable. The current state appears as a text badge in the Status column and must not rely on color alone.
 - Delete uses destructive styling and requires confirmation. The confirmation states the object and the impact; cancelling must not trigger a write.
 - Row actions keep stable, unique DOM IDs. Asynchronous actions need a visible in-progress state and must prevent duplicate submission; a failed request must never appear successful.
@@ -93,7 +94,7 @@ Icon button example (adjust the accessible name to the business object):
     aria-label={"Edit #{service.provider.name} route"}
     phx-click={JS.push("edit", value: %{id: service.id}) |> JS.push_focus()}
   >
-    <.dm_mdi name="pencil" class="h-4 w-4" />
+    <.dm_icon name="ui:edit" class="h-4 w-4" />
     <span class="sr-only">Edit</span>
   </.dm_btn>
 </.dm_tooltip>

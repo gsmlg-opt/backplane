@@ -567,13 +567,13 @@ defmodule Backplane.Admin.HostAgentsLive do
             <.dm_btn {attrs} id="sync-selected-agents" type="button" variant="ghost" size="xs" shape="circle"
               aria-label={dgettext("admin", "Sync skills on selected agents")} disabled={@syncing or @selection_state == "false"}
               aria-haspopup="dialog" phx-click={JS.push("sync_selected_agents") |> JS.push_focus()}>
-              <.dm_mdi name="sync" class={["size-4", @syncing && "animate-spin"]} aria-hidden="true" />
+              <.dm_icon name="ui:sync" class={["size-4", @syncing && "animate-spin"]} />
             </.dm_btn>
           </.dm_tooltip>
           <.dm_tooltip :let={attrs} content={dgettext("admin", "Add Agent")} position="bottom">
             <.dm_btn {attrs} id="open-agent-modal" type="button" variant="primary" size="xs" shape="square"
               aria-label={dgettext("admin", "Add Agent")} phx-click="open_agent_modal">
-              <.dm_mdi name="plus" class="size-4" aria-hidden="true" />
+              <.dm_icon name="ui:add" class="size-4" />
             </.dm_btn>
           </.dm_tooltip>
         </:toolbar>
@@ -636,7 +636,7 @@ defmodule Backplane.Admin.HostAgentsLive do
                     variant="outline"
                     aria-label={dgettext("admin", "View %{name} host agent", name: entry.host.name)}
                   >
-                    <.dm_mdi name="eye" class="w-4 h-4" />
+                    <.dm_icon name="ui:eye" class="w-4 h-4" />
                   </.dm_btn>
                 </.dm_tooltip>
               </td>
@@ -826,7 +826,7 @@ defmodule Backplane.Admin.HostAgentsLive do
               <.dm_btn {attrs} id="edit-host-agent-name" type="button" variant="outline" size="xs" shape="circle"
                 aria-label={dgettext("admin", "Edit host agent name")} aria-haspopup="dialog"
                 phx-click={JS.push("open_rename") |> JS.push_focus()}>
-                <.dm_mdi name="pencil" class="size-4" aria-hidden="true" />
+                <.dm_icon name="ui:edit" class="size-4" />
               </.dm_btn>
             </.dm_tooltip>
           </dd>
@@ -898,7 +898,7 @@ defmodule Backplane.Admin.HostAgentsLive do
               <.dm_btn {attrs} id="open-agent-token-modal" type="button" variant="primary" shape="square" size="xs"
                 aria-label={dgettext("user", "Create Token")} aria-haspopup="dialog"
                 phx-click={JS.push("open_token_modal") |> JS.push_focus()}>
-                <.dm_mdi name="plus" class="size-4" aria-hidden="true" />
+                <.dm_icon name="ui:add" class="size-4" />
               </.dm_btn>
             </.dm_tooltip>
           </:toolbar>
@@ -925,7 +925,7 @@ defmodule Backplane.Admin.HostAgentsLive do
                         phx-click="reveal_token"
                         phx-value-id={token.id}
                       >
-                        <.dm_mdi name="eye" class="w-4 h-4" />
+                        <.dm_icon name="ui:eye" class="w-4 h-4" />
                       </.dm_btn>
                     </.dm_tooltip>
                     <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Revoke")} position="bottom">
@@ -939,7 +939,7 @@ defmodule Backplane.Admin.HostAgentsLive do
                         phx-click="revoke_token"
                         phx-value-id={token.id}
                       >
-                        <.dm_mdi name="key-remove" class="w-4 h-4" />
+                        <.dm_icon name="ui:block" class="w-4 h-4" />
                       </.dm_btn>
                     </.dm_tooltip>
                   </div>

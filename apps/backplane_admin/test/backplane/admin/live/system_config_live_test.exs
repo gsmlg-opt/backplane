@@ -64,10 +64,12 @@ defmodule Backplane.Admin.SystemConfigLiveTest do
     for {slug, label, panel} <- sections do
       path = "/system/config/" <> slug
       assert has_element?(root, ~s(#system-config-nav a[href="#{path}"]), label)
+      assert has_element?(root, ~s(#system-config-nav a[href="#{path}"] svg[data-icon^="ui:"]))
       {:ok, view, html} = live(conn, path)
       document = Floki.parse_document!(html)
       assert [_] = Floki.find(document, "h1")
       assert [_] = Floki.find(document, "#system-config-nav a[aria-current=page]")
+      assert [] = Floki.find(document, "svg[data-icon-missing], svg[data-icon-provider]")
 
       assert has_element?(
                view,

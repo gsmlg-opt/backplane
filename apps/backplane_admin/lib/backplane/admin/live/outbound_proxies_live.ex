@@ -104,7 +104,7 @@ defmodule Backplane.Admin.OutboundProxiesLive do
             <.dm_tooltip :let={attrs} content={dgettext("admin", "Add proxy")} position="bottom">
               <.dm_btn {attrs} id="add-proxy" patch={~p"/system/config/proxies/new"} variant="primary"
                 size="xs" shape="square" aria-label={dgettext("admin", "Add proxy")} phx-click={JS.push_focus()}>
-                <.dm_mdi name="plus" class="size-4" aria-hidden="true" />
+                <.dm_icon name="ui:add" class="size-4" />
               </.dm_btn>
             </.dm_tooltip>
           </:toolbar>
@@ -118,7 +118,7 @@ defmodule Backplane.Admin.OutboundProxiesLive do
                 <.dm_btn {attrs} patch={~p"/system/config/proxies/#{proxy.id}/edit"} size="xs" shape="circle"
                   variant="ghost" aria-label={dgettext("admin", "Edit %{name}", name: proxy.name)}
                   phx-click={JS.push_focus()}>
-                  <.dm_mdi name="pencil" class="size-4" aria-hidden="true" />
+                  <.dm_icon name="ui:edit" class="size-4" />
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip :let={attrs} content={dgettext("common", "Delete")} position="bottom">
@@ -126,7 +126,7 @@ defmodule Backplane.Admin.OutboundProxiesLive do
                   aria-label={dgettext("admin", "Delete %{name}", name: proxy.name)}
                   phx-click="delete" phx-value-id={proxy.id}
                   data-confirm={dgettext("admin", "Delete proxy %{name}?", name: proxy.name)}>
-                  <.dm_mdi name="delete" class="size-4" aria-hidden="true" />
+                  <.dm_icon name="ui:trash" class="size-4" />
                 </.dm_btn>
               </.dm_tooltip>
             </div>

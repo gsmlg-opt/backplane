@@ -25,6 +25,9 @@ defmodule Backplane.Admin.ManagedToolDetailLiveTest do
     assert html =~ "Get the current date and time"
     assert html =~ "Input Schema"
     assert html =~ "Test Tool"
+    assert has_element?(view, "button svg[data-icon='ui:arrow-left'][aria-hidden=true]")
+    assert has_element?(view, "details summary", "Raw JSON Schema")
+    assert has_element?(view, "details summary svg[data-icon='ui:chevron-right']")
 
     html =
       view

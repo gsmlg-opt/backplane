@@ -173,7 +173,7 @@ defmodule Backplane.Admin.SessionTitlesLive do
           <.dm_settings_tile title={dgettext("admin", "Title policy")}>
             <.dm_tooltip :let={attrs} content={dgettext("common", "Edit")}>
               <.dm_btn {attrs} id="edit-title-policy" type="button" size="sm" variant="outline" aria-label={dgettext("admin", "Edit title policy")} phx-click={JS.push("open") |> JS.push_focus()}>
-                <.dm_mdi name="pencil" class="h-4 w-4"/>
+                <.dm_icon name="ui:edit" class="h-4 w-4"/>
                 {dgettext("common", "Edit")}
               </.dm_btn>
             </.dm_tooltip>

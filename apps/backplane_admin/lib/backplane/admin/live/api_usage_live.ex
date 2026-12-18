@@ -255,7 +255,7 @@ defmodule Backplane.Admin.ApiUsageLive do
             <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Edit")} position="bottom">
               <.dm_btn {tooltip_attrs} id={"edit-api-account-#{account.id}"} patch={~p"/system/monitor/api-usage/#{account.id}/edit"}
                 size="xs" shape="circle" variant="outline" aria-label={dgettext("admin", "Edit %{name}", name: account.name)}>
-                <.dm_mdi name="pencil" class="h-4 w-4" /><span class="sr-only">{dgettext("common", "Edit")}</span>
+                <.dm_icon name="ui:edit" class="h-4 w-4" /><span class="sr-only">{dgettext("common", "Edit")}</span>
               </.dm_btn>
             </.dm_tooltip>
             <.dm_tooltip :let={tooltip_attrs} content={if account.active, do: dgettext("admin", "Pause"), else: dgettext("admin", "Resume")} position="bottom">
@@ -263,7 +263,7 @@ defmodule Backplane.Admin.ApiUsageLive do
                 variant={if account.active, do: "warning", else: "success"}
                 aria-label={if account.active, do: dgettext("admin", "Pause %{name}", name: account.name), else: dgettext("admin", "Resume %{name}", name: account.name)}
                 phx-click="toggle_active" phx-value-id={account.id}>
-                <.dm_mdi name={if account.active, do: "pause", else: "play"} class="h-4 w-4" />
+                <.dm_icon name={if account.active, do: "ui:disable", else: "ui:enable"} class="h-4 w-4" />
                 <span class="sr-only">{if account.active, do: dgettext("admin", "Pause"), else: dgettext("admin", "Resume")}</span>
               </.dm_btn>
             </.dm_tooltip>
@@ -271,7 +271,7 @@ defmodule Backplane.Admin.ApiUsageLive do
               <.dm_btn {tooltip_attrs} id={"delete-api-account-#{account.id}"} type="button" size="xs" shape="circle" variant="error"
                 aria-label={dgettext("admin", "Delete %{name}", name: account.name)} phx-click="delete" phx-value-id={account.id}
                 confirm={dgettext("admin", "Delete this API account?")}>
-                <.dm_mdi name="trash-can" class="h-4 w-4" /><span class="sr-only">{dgettext("common", "Delete")}</span>
+                <.dm_icon name="ui:trash" class="h-4 w-4" /><span class="sr-only">{dgettext("common", "Delete")}</span>
               </.dm_btn>
             </.dm_tooltip>
           </div>

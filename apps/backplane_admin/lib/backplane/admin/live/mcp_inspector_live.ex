@@ -1295,7 +1295,7 @@ defmodule Backplane.Admin.McpInspectorLive do
             @live_action != :index && "border-transparent text-on-surface-variant hover:text-on-surface hover:border-outline"
           ]}
         >
-          <.dm_mdi name="access-point-network" class="w-4 h-4 mr-1.5 inline-block align-text-bottom" />
+          <.dm_icon name="ui:network" class="w-4 h-4 mr-1.5 inline-block align-text-bottom" />
           {dgettext("admin", "External")}
         </.link>
         <.link
@@ -1306,7 +1306,7 @@ defmodule Backplane.Admin.McpInspectorLive do
             @live_action != :internal && "border-transparent text-on-surface-variant hover:text-on-surface hover:border-outline"
           ]}
         >
-          <.dm_mdi name="toolbox-outline" class="w-4 h-4 mr-1.5 inline-block align-text-bottom" />
+          <.dm_icon name="ui:tool" class="w-4 h-4 mr-1.5 inline-block align-text-bottom" />
           {dgettext("admin", "Internal")}
         </.link>
       </div>
@@ -1446,7 +1446,7 @@ defmodule Backplane.Admin.McpInspectorLive do
               native_submit
               disabled={@loading}
             >
-              <.dm_mdi name="power-plug" class="w-4 h-4 mr-1" />
+              <.dm_icon name="ui:plug" class="w-4 h-4 mr-1" />
               {dgettext("admin", "Initialize")}
             </.dm_btn>
             <.dm_btn
@@ -1456,7 +1456,7 @@ defmodule Backplane.Admin.McpInspectorLive do
               variant="outline"
               phx-click="disconnect"
             >
-              <.dm_mdi name="power-plug-off" class="w-4 h-4 mr-1" />
+              <.dm_icon name="ui:plug-off" class="w-4 h-4 mr-1" />
               {dgettext("common", "Disconnect")}
             </.dm_btn>
             <.dm_btn
@@ -1467,7 +1467,7 @@ defmodule Backplane.Admin.McpInspectorLive do
               phx-click="list_tools"
               disabled={@loading}
             >
-              <.dm_mdi name="toolbox" class="w-4 h-4 mr-1" />
+              <.dm_icon name="ui:tool" class="w-4 h-4 mr-1" />
               {dgettext("admin", "List Tools")}
             </.dm_btn>
             <.dm_btn
@@ -1477,7 +1477,7 @@ defmodule Backplane.Admin.McpInspectorLive do
               phx-click="ping"
               disabled={@loading}
             >
-              <.dm_mdi name="access-point-network" class="w-4 h-4 mr-1" />
+              <.dm_icon name="ui:network" class="w-4 h-4 mr-1" />
               {dgettext("admin", "Ping")}
             </.dm_btn>
             <.dm_btn
@@ -1486,13 +1486,13 @@ defmodule Backplane.Admin.McpInspectorLive do
               variant="outline"
               phx-click="clear_log"
             >
-              <.dm_mdi name="delete-outline" class="w-4 h-4 mr-1" />
+              <.dm_icon name="ui:trash" class="w-4 h-4 mr-1" />
               {dgettext("admin", "Clear Log")}
             </.dm_btn>
           </div>
 
           <p :if={@loading} class="text-sm text-on-surface-variant flex items-center gap-2">
-            <.dm_mdi name="loading" class="w-4 h-4 animate-spin" />
+            <.dm_icon name="ui:loading" class="w-4 h-4 animate-spin" />
             {dgettext("admin", "Waiting for response…")}
           </p>
           <p :if={@error} class="text-sm text-error">{@error}</p>
@@ -1545,8 +1545,8 @@ defmodule Backplane.Admin.McpInspectorLive do
               phx-click="toggle_tool"
               phx-value-name={tool["name"]}
             >
-              <.dm_mdi
-                name={if tool_expanded?(@expanded_tools, tool["name"]), do: "chevron-down", else: "chevron-right"}
+              <.dm_icon
+                name={if tool_expanded?(@expanded_tools, tool["name"]), do: "ui:chevron-down", else: "ui:chevron-right"}
                 class="w-5 h-5 shrink-0 text-on-surface-variant transition-transform"
               />
               <div class="flex-1 min-w-0">
@@ -1615,9 +1615,9 @@ defmodule Backplane.Admin.McpInspectorLive do
                     variant="primary"
                     disabled={get_tool_call(@tool_calls, tool["name"]).loading}
                   >
-                    <.dm_mdi
+                    <.dm_icon
                       :if={get_tool_call(@tool_calls, tool["name"]).loading}
-                      name="loading"
+                      name="ui:loading"
                       class="w-4 h-4 animate-spin mr-1"
                     />
                     {dgettext("admin", "Call")}
@@ -1748,7 +1748,7 @@ defmodule Backplane.Admin.McpInspectorLive do
             phx-click="internal_connect"
             disabled={@internal_source == ""}
           >
-            <.dm_mdi name="power-plug" class="w-4 h-4 mr-1" />
+            <.dm_icon name="ui:plug" class="w-4 h-4 mr-1" />
             {dgettext("common", "Connect")}
           </.dm_btn>
           <.dm_btn
@@ -1758,7 +1758,7 @@ defmodule Backplane.Admin.McpInspectorLive do
             variant="outline"
             phx-click="internal_disconnect"
           >
-            <.dm_mdi name="power-plug-off" class="w-4 h-4 mr-1" />
+            <.dm_icon name="ui:plug-off" class="w-4 h-4 mr-1" />
             {dgettext("common", "Disconnect")}
           </.dm_btn>
           <.dm_btn
@@ -1768,7 +1768,7 @@ defmodule Backplane.Admin.McpInspectorLive do
             variant="primary"
             phx-click="internal_list_tools"
           >
-            <.dm_mdi name="toolbox" class="w-4 h-4 mr-1" />
+            <.dm_icon name="ui:tool" class="w-4 h-4 mr-1" />
             {dgettext("admin", "List Tools")}
           </.dm_btn>
         </div>
@@ -1821,8 +1821,8 @@ defmodule Backplane.Admin.McpInspectorLive do
             phx-click="toggle_internal_tool"
             phx-value-name={tool.name}
           >
-            <.dm_mdi
-              name={if tool_expanded?(@internal_expanded_tools, tool.name), do: "chevron-down", else: "chevron-right"}
+            <.dm_icon
+              name={if tool_expanded?(@internal_expanded_tools, tool.name), do: "ui:chevron-down", else: "ui:chevron-right"}
               class="w-5 h-5 shrink-0 text-on-surface-variant transition-transform"
             />
             <div class="flex-1 min-w-0">
@@ -1891,9 +1891,9 @@ defmodule Backplane.Admin.McpInspectorLive do
                   variant="primary"
                   disabled={get_tool_call(@internal_tool_calls, tool.name).loading}
                 >
-                  <.dm_mdi
+                  <.dm_icon
                     :if={get_tool_call(@internal_tool_calls, tool.name).loading}
-                    name="loading"
+                    name="ui:loading"
                     class="w-4 h-4 animate-spin mr-1"
                   />
                   {dgettext("admin", "Call")}

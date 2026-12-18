@@ -461,7 +461,7 @@ defmodule Backplane.Admin.SkillUploadLive do
               class="relative border-2 border-dashed border-outline-variant rounded-lg p-8 text-center transition-colors hover:border-primary hover:bg-primary/5"
               phx-drop-target={@uploads.archive.ref}
             >
-              <.dm_mdi name="cloud-upload" class="w-12 h-12 mx-auto text-on-surface-variant mb-3" />
+              <.dm_icon name="ui:cloud-upload" class="w-12 h-12 mx-auto text-on-surface-variant mb-3" />
               <p class="text-on-surface font-medium mb-1">
                 {dgettext("admin", "Drag & drop a skill package here")}
               </p>
@@ -469,7 +469,7 @@ defmodule Backplane.Admin.SkillUploadLive do
                 {dgettext("admin", "or click to browse — accepts .tar.gz, .tgz, .zip (max 50 MB)")}
               </p>
               <label class="focus-within:ring-2 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-on-primary cursor-pointer hover:bg-primary/90 transition-colors text-sm font-medium">
-                <.dm_mdi name="folder-open" class="w-4 h-4" />
+                <.dm_icon name="ui:folder-open" class="w-4 h-4" />
                 {dgettext("admin", "Choose File")}
                 <.live_file_input upload={@uploads.archive} class="sr-only" autofocus />
               </label>
@@ -477,7 +477,7 @@ defmodule Backplane.Admin.SkillUploadLive do
 
             <%!-- Selected file preview --%>
             <div :for={entry <- @uploads.archive.entries} class="mt-4 flex items-center gap-3 p-3 rounded-lg bg-surface-container">
-              <.dm_mdi name="file-document" class="w-6 h-6 text-primary shrink-0" />
+              <.dm_icon name="ui:file-text" class="w-6 h-6 text-primary shrink-0" />
               <div class="flex-1 min-w-0">
                 <p class="text-sm font-medium text-on-surface truncate">{entry.client_name}</p>
                 <p class="text-xs text-on-surface-variant">{format_size(entry.client_size)}</p>
@@ -489,7 +489,7 @@ defmodule Backplane.Admin.SkillUploadLive do
                 class="p-1 rounded hover:bg-error/10 text-on-surface-variant hover:text-error transition-colors"
                 aria-label={dgettext("admin", "Remove file")}
               >
-                <.dm_mdi name="close" class="w-5 h-5" />
+                <.dm_icon name="ui:close" class="w-5 h-5" />
               </button>
             </div>
 
@@ -524,7 +524,7 @@ defmodule Backplane.Admin.SkillUploadLive do
                 aria-label={dgettext("admin", "Close %{name} skill details", name: @detail_skill.name)}
                 phx-click="close-detail"
               >
-                <.dm_mdi name="close" class="w-4 h-4" />
+                <.dm_icon name="ui:close" class="w-4 h-4" />
                 <span class="sr-only">{dgettext("common", "Close")}</span>
               </.dm_btn>
             </.dm_tooltip>
@@ -587,7 +587,7 @@ defmodule Backplane.Admin.SkillUploadLive do
             <.dm_btn {attrs} id="open-skill-upload" type="button" variant="primary" size="xs" shape="square"
               aria-label={dgettext("admin", "Upload Skill Package")} aria-haspopup="dialog"
               phx-click={JS.push("open-upload") |> JS.push_focus()}>
-              <.dm_mdi name="upload" class="size-4" aria-hidden="true" />
+              <.dm_icon name="ui:upload" class="size-4" />
             </.dm_btn>
           </.dm_tooltip>
         </:toolbar>
@@ -639,7 +639,7 @@ defmodule Backplane.Admin.SkillUploadLive do
                 variant="outline"
                 aria-label={dgettext("admin", "View %{name} skill", name: skill.name)}
               >
-                <.dm_mdi name="eye" class="w-4 h-4" />
+                <.dm_icon name="ui:eye" class="w-4 h-4" />
                 <span class="sr-only">{dgettext("common", "View")}</span>
               </.dm_btn>
             </.dm_tooltip>
@@ -655,7 +655,7 @@ defmodule Backplane.Admin.SkillUploadLive do
                 phx-click="delete"
                 phx-value-id={skill.id}
               >
-                <.dm_mdi name="delete" class="w-4 h-4" />
+                <.dm_icon name="ui:trash" class="w-4 h-4" />
                 <span class="sr-only">{dgettext("common", "Delete")}</span>
               </.dm_btn>
             </.dm_tooltip>

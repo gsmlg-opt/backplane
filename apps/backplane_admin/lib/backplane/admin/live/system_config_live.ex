@@ -505,8 +505,8 @@ defmodule Backplane.Admin.SystemConfigLive do
           </.dm_settings_section>
         </.form>
         <.dm_settings_section id="api-usage-links" title={dgettext("admin", "API Usage")} heading_level={3}>
-          <.dm_settings_link_tile navigate="/system/monitor/api-usage" title={dgettext("admin", "Configure API accounts")} icon="cog-outline" />
-          <.dm_settings_link_tile navigate="/dashboard/usage/api" title={dgettext("admin", "View API Usage dashboard")} icon="chart-line" />
+          <.dm_settings_link_tile navigate="/system/monitor/api-usage" title={dgettext("admin", "Configure API accounts")} icon="ui:settings" />
+          <.dm_settings_link_tile navigate="/dashboard/usage/api" title={dgettext("admin", "View API Usage dashboard")} icon="ui:chart-line" />
         </.dm_settings_section>
       </.dm_settings_list>
 

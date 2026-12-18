@@ -141,13 +141,13 @@ defmodule Backplane.Admin.ProvidersLive do
                   variant="outline"
                   aria-label={dgettext("admin", "View %{name}", name: provider.name)}
                 >
-                  <.dm_mdi name="eye" class="h-4 w-4" />
+                  <.dm_icon name="ui:eye" class="h-4 w-4" />
                   <span class="sr-only">{dgettext("common", "View")}</span>
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip :let={tooltip_attrs} content="Configure LLM" position="bottom">
                 <.dm_btn {tooltip_attrs} id={"llm-provider-#{provider.id}"} navigate={~p"/llama/llm"} size="xs" shape="circle" variant="outline" aria-label={"Configure LLM for #{provider.name}"}>
-                  <.dm_mdi name="message-text-outline" class="h-4 w-4" />
+                  <.dm_icon name="ui:chat-text" class="h-4 w-4" />
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip :let={tooltip_attrs} content={if provider.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
@@ -164,7 +164,7 @@ defmodule Backplane.Admin.ProvidersLive do
                   phx-click="toggle_enabled"
                   phx-value-id={provider.id}
                 >
-                  <.dm_mdi name={if provider.enabled, do: "pause", else: "play"} class="h-4 w-4" />
+                  <.dm_icon name={if provider.enabled, do: "ui:disable", else: "ui:enable"} class="h-4 w-4" />
                   <span class="sr-only">{if provider.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")}</span>
                 </.dm_btn>
               </.dm_tooltip>
@@ -179,7 +179,7 @@ defmodule Backplane.Admin.ProvidersLive do
                   phx-click="delete"
                   phx-value-id={provider.id}
                 >
-                  <.dm_mdi name="delete" class="h-4 w-4" />
+                  <.dm_icon name="ui:trash" class="h-4 w-4" />
                   <span class="sr-only">{dgettext("common", "Delete")}</span>
                 </.dm_btn>
               </.dm_tooltip>

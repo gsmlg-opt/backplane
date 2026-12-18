@@ -52,7 +52,26 @@ defmodule Backplane.Api.PageControllerTest do
     assert html =~ "theme-controller-dropdown-icon"
     assert html =~ ~s(aria-label="Select theme")
     assert html =~ ~s(<span class="sr-only">Theme</span>)
-    assert html =~ ~s(<svg xmlns="http://www.w3.org/2000/svg")
+
+    assert [_] =
+             Floki.find(
+               document,
+               ~s(svg[data-icon="ui:theme-auto"][aria-hidden="true"][xmlns="http://www.w3.org/2000/svg"])
+             )
+
+    for {guide, color, icon} <- [
+          {"mcp", "secondary", "hub"},
+          {"llm", "primary", "route"},
+          {"google", "tertiary", "sparkles"}
+        ] do
+      assert [_] =
+               Floki.find(
+                 document,
+                 ~s(a[href="/docs/#{guide}"] .bg-#{color}.text-#{color}-content svg[data-icon="ui:#{icon}"])
+               )
+    end
+
+    assert [] = Floki.find(document, "svg[data-icon-missing], svg[data-icon-provider]")
     assert html =~ ~s(phx-hook="ThemeSwitcher")
     assert html =~ "<footer"
     assert html =~ "bg-surface-container-high text-on-surface"

@@ -293,19 +293,19 @@ defmodule Backplane.Admin.SkillConfigLive do
           <.dm_tooltip :let={attrs} content={dgettext("admin", "Set Always return")} position="bottom">
             <.dm_btn {attrs} id="set-selected-skill-always-return" type="button" size="xs" shape="circle" variant="outline"
               aria-label={dgettext("admin", "Set Always return")} phx-click="set-selected-loading" phx-value-always="true" disabled={MapSet.size(@selected) == 0 or @loading_tags != nil}>
-              <.dm_mdi name="pin" class="size-4" aria-hidden="true" />
+              <.dm_icon name="ui:pin" class="size-4" />
             </.dm_btn>
           </.dm_tooltip>
           <.dm_tooltip :let={attrs} content={dgettext("admin", "Set Search only")} position="bottom">
             <.dm_btn {attrs} id="set-selected-skill-search-only" type="button" size="xs" shape="circle" variant="outline"
               aria-label={dgettext("admin", "Set Search only")} phx-click="set-selected-loading" phx-value-always="false" disabled={MapSet.size(@selected) == 0 or @loading_tags != nil}>
-              <.dm_mdi name="magnify" class="size-4" aria-hidden="true" />
+              <.dm_icon name="ui:search" class="size-4" />
             </.dm_btn>
           </.dm_tooltip>
           <.dm_tooltip :let={attrs} content={dgettext("common", "Save")} position="bottom">
             <.dm_btn {attrs} id="save-skill-config" type="button" size="xs" shape="circle" variant="primary" aria-label={dgettext("common", "Save")}
               phx-click="save" disabled={map_size(@changes) == 0 or @loading_tags != nil}>
-              <.dm_mdi name="content-save-outline" class="size-4" aria-hidden="true" />
+              <.dm_icon name="ui:save" class="size-4" />
             </.dm_btn>
           </.dm_tooltip>
         </div>

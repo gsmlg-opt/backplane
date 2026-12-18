@@ -55,7 +55,12 @@ defmodule Backplane.Admin.MemorySessionsLiveTest do
 
     refute has_element?(view, "td[data-label='Error']", "model rejected tools")
     refute has_element?(view, "dialog#distill-error-dialog")
-    assert has_element?(view, "button#distill-error-#{subject_id}[aria-label] svg")
+
+    assert has_element?(
+             view,
+             "button#distill-error-#{subject_id}[aria-label] svg[data-icon='ui:error-circle'][aria-hidden=true]"
+           )
+
     view |> element("#distill-error-#{subject_id}") |> render_click()
     assert has_element?(view, "dialog#distill-error-dialog", "last detail")
     refute has_element?(view, "dialog#distill-error-dialog", "other session error")

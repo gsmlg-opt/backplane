@@ -290,7 +290,7 @@ defmodule Backplane.Admin.EmbeddingLive do
             variant="primary"
             phx-click="open_provider_modal"
           >
-            <.dm_mdi name="plus" class="h-4 w-4" />
+            <.dm_icon name="ui:add" class="h-4 w-4" />
             {dgettext("admin", "Add Provider")}
           </.dm_btn>
         </div>
@@ -347,7 +347,7 @@ defmodule Backplane.Admin.EmbeddingLive do
                   phx-click="edit_provider"
                   phx-value-id={model.id}
                 >
-                  <.dm_mdi name="pencil" class="h-4 w-4" />
+                  <.dm_icon name="ui:edit" class="h-4 w-4" />
                   <span class="sr-only">{dgettext("common", "Edit")}</span>
                 </.dm_btn>
               </.dm_tooltip>
@@ -367,7 +367,7 @@ defmodule Backplane.Admin.EmbeddingLive do
                   phx-click="delete_provider"
                   phx-value-id={model.id}
                 >
-                  <.dm_mdi name="delete" class="h-4 w-4" />
+                  <.dm_icon name="ui:trash" class="h-4 w-4" />
                   <span class="sr-only">{dgettext("common", "Delete")}</span>
                 </.dm_btn>
               </.dm_tooltip>

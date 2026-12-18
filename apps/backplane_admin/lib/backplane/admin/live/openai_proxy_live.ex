@@ -477,7 +477,7 @@ defmodule Backplane.Admin.OpenAIProxyLive do
                     aria-label={dgettext("admin", "Edit %{name} route", name: service.provider.name)}
                     phx-click={JS.push("edit", value: %{id: service.id}) |> JS.push_focus()}
                   >
-                    <.dm_mdi name="pencil" class="h-4 w-4" />
+                    <.dm_icon name="ui:edit" class="h-4 w-4" />
                     <span class="sr-only">{dgettext("common", "Edit")}</span>
                   </.dm_btn>
                 </.dm_tooltip>
@@ -500,7 +500,7 @@ defmodule Backplane.Admin.OpenAIProxyLive do
                     phx-click="toggle"
                     phx-value-id={service.id}
                   >
-                    <.dm_mdi name={if service.enabled, do: "pause", else: "play"} class="h-4 w-4" />
+                    <.dm_icon name={if service.enabled, do: "ui:disable", else: "ui:enable"} class="h-4 w-4" />
                     <span class="sr-only">
                       {if service.enabled,
                         do: dgettext("common", "Disable"),
@@ -520,7 +520,7 @@ defmodule Backplane.Admin.OpenAIProxyLive do
                     phx-value-id={service.id}
                     data-confirm={dgettext("admin", "Delete this API proxy configuration?")}
                   >
-                    <.dm_mdi name="delete" class="h-4 w-4" />
+                    <.dm_icon name="ui:trash" class="h-4 w-4" />
                     <span class="sr-only">{dgettext("common", "Delete")}</span>
                   </.dm_btn>
                 </.dm_tooltip>

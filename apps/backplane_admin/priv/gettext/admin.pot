@@ -935,6 +935,22 @@ msgstr ""
 msgid "Awaiting heartbeat"
 msgstr ""
 
+#: lib/backplane/admin/live/logs_llm_live.ex:72
+#, elixir-autogen, elixir-format
+msgid "Back to %{logs}"
+msgstr ""
+
+#: lib/backplane/admin/live/logs_mcp_live.ex:74
+#, elixir-autogen, elixir-format
+msgid "Back to MCP logs"
+msgstr ""
+
+#: lib/backplane/admin/live/skill_upstream_live.ex:846
+#: lib/backplane/admin/live/skill_upstream_live.ex:920
+#, elixir-autogen, elixir-format
+msgid "Back to Upstream Sources"
+msgstr ""
+
 #: lib/backplane/admin/live/logs_jobs_live.ex:50
 #, elixir-autogen, elixir-format
 msgid "Background Jobs"
@@ -3794,6 +3810,11 @@ msgstr ""
 msgid "Monthly Limit"
 msgstr ""
 
+#: lib/backplane/admin/live/settings_live.ex:1633
+#, elixir-autogen, elixir-format
+msgid "More credential options"
+msgstr ""
+
 #: lib/backplane/admin/live/memory_events_live.ex:25
 #, elixir-autogen, elixir-format
 msgid "Most recent captured events"
@@ -5107,9 +5128,9 @@ msgstr ""
 msgid "RPM Limit"
 msgstr ""
 
-#: lib/backplane/admin/live/managed_tool_detail_live.ex:294
+#: lib/backplane/admin/live/managed_tool_detail_live.ex:314
 #, elixir-autogen, elixir-format
-msgid "Raw JSON Schema ▸"
+msgid "Raw JSON Schema"
 msgstr ""
 
 #: lib/backplane/admin/live/audio_live.ex:603
@@ -7330,22 +7351,6 @@ msgstr ""
 #: lib/backplane/admin/live/agent_mcp_live.ex:697
 #, elixir-autogen, elixir-format
 msgid "← Agent MCP"
-msgstr ""
-
-#: lib/backplane/admin/live/logs_llm_live.ex:64
-#, elixir-autogen, elixir-format
-msgid "← Back to LLM logs"
-msgstr ""
-
-#: lib/backplane/admin/live/logs_mcp_live.ex:67
-#, elixir-autogen, elixir-format
-msgid "← Back to MCP logs"
-msgstr ""
-
-#: lib/backplane/admin/live/skill_upstream_live.ex:656
-#: lib/backplane/admin/live/skill_upstream_live.ex:732
-#, elixir-autogen, elixir-format
-msgid "← Back to Upstream Sources"
 msgstr ""
 
 #: lib/backplane/admin/live/host_services_live.ex:151

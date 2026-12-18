@@ -234,7 +234,8 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
     <div>
       <div class="mb-6 flex items-center gap-3">
         <.dm_btn variant="link" size="sm" phx-click={JS.navigate(~p"/mcp/managed")}>
-          &larr; {dgettext("navigation", "Managed Services")}
+          <.dm_icon name="ui:arrow-left" class="size-4" />
+          {dgettext("navigation", "Managed Services")}
         </.dm_btn>
         <div>
           <h1 class="text-2xl font-bold">{@tool.name}</h1>
@@ -309,8 +310,9 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
 
             <%!-- Raw JSON schema --%>
             <details class="group">
-              <summary class="cursor-pointer text-xs text-on-surface-variant hover:text-on-surface transition-colors">
-                {dgettext("admin", "Raw JSON Schema ▸")}
+              <summary class="inline-flex cursor-pointer list-none items-center gap-1 text-xs text-on-surface-variant hover:text-on-surface transition-colors">
+                {dgettext("admin", "Raw JSON Schema")}
+                <.dm_icon name="ui:chevron-right" class="size-4 group-open:rotate-90" />
               </summary>
               <pre class="mt-2 overflow-x-auto rounded-md bg-surface-container-high p-4 text-sm"><code>{@schema_text}</code></pre>
             </details>
@@ -330,7 +332,7 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
                   aria-label={dgettext("admin", "Clear %{name} test results", name: @tool.name)}
                   phx-click="clear_result"
                 >
-                  <.dm_mdi name="close" class="w-4 h-4" />
+                  <.dm_icon name="ui:close" class="w-4 h-4" />
                 </.dm_btn>
               </.dm_tooltip>
             </div>
@@ -349,7 +351,7 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
               />
             </div>
             <.dm_btn type="submit" variant="primary">
-              <.dm_mdi name="play" class="w-4 h-4 mr-1" /> {dgettext("admin", "Call Tool")}
+              <.dm_icon name="ui:play" class="w-4 h-4 mr-1" /> {dgettext("admin", "Call Tool")}
             </.dm_btn>
           </form>
         </.dm_card>
@@ -358,7 +360,7 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
         <.dm_card :if={@test_error} variant="bordered">
           <:title>
             <div class="flex items-center gap-2">
-              <.dm_mdi name="alert-circle" class="w-5 h-5 text-error" />
+              <.dm_icon name="ui:error-circle" class="w-5 h-5 text-error" />
               <span>{dgettext("common", "Error")}</span>
             </div>
           </:title>
@@ -369,7 +371,7 @@ defmodule Backplane.Admin.ManagedToolDetailLive do
         <.dm_card :if={@test_result} variant="bordered">
           <:title>
             <div class="flex items-center gap-2">
-              <.dm_mdi name="check-circle" class="w-5 h-5 text-success" />
+              <.dm_icon name="ui:check-circle" class="w-5 h-5 text-success" />
               <span>{dgettext("admin", "Result")}</span>
             </div>
           </:title>

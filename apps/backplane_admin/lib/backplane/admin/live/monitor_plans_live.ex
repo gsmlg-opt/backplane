@@ -357,7 +357,7 @@ defmodule Backplane.Admin.MonitorPlansLive do
                 shape="circle"
                 aria-label={dgettext("admin", "Edit %{name}", name: plan.name)}
               >
-                <.dm_mdi name="pencil" class="h-4 w-4" />
+                <.dm_icon name="ui:edit" class="h-4 w-4" />
                 <span class="sr-only">{dgettext("common", "Edit")}</span>
               </.dm_btn>
             </.dm_tooltip>
@@ -380,7 +380,7 @@ defmodule Backplane.Admin.MonitorPlansLive do
                 phx-click="toggle_active"
                 phx-value-id={plan.id}
               >
-                <.dm_mdi name={if plan.active, do: "pause", else: "play"} class="h-4 w-4" />
+                <.dm_icon name={if plan.active, do: "ui:disable", else: "ui:enable"} class="h-4 w-4" />
                 <span class="sr-only">
                   {if plan.active,
                     do: dgettext("admin", "Deactivate"),
@@ -400,7 +400,7 @@ defmodule Backplane.Admin.MonitorPlansLive do
                 phx-click="delete"
                 phx-value-id={plan.id}
               >
-                <.dm_mdi name="trash-can" class="h-4 w-4" />
+                <.dm_icon name="ui:trash" class="h-4 w-4" />
                 <span class="sr-only">{dgettext("common", "Delete")}</span>
               </.dm_btn>
             </.dm_tooltip>

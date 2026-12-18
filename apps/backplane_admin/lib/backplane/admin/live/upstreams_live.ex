@@ -462,7 +462,7 @@ defmodule Backplane.Admin.UpstreamsLive do
           <.dm_tooltip :let={attrs} content={dgettext("admin", "New Upstream")} position="bottom">
             <.dm_btn {attrs} patch={~p"/mcp/upstreams/new"} variant="primary" shape="square" size="xs"
               aria-label={dgettext("admin", "New Upstream")}>
-              <.dm_mdi name="plus" class="size-4" aria-hidden="true" />
+              <.dm_icon name="ui:add" class="size-4" />
             </.dm_btn>
           </.dm_tooltip>
         </:toolbar>
@@ -568,7 +568,7 @@ defmodule Backplane.Admin.UpstreamsLive do
                       variant="outline"
                       aria-label={dgettext("admin", "Edit %{name} upstream", name: upstream.name)}
                     >
-                      <.dm_mdi name="pencil" class="w-4 h-4" />
+                      <.dm_icon name="ui:edit" class="w-4 h-4" />
                     </.dm_btn>
                   </.dm_tooltip>
                   <.dm_tooltip :let={tooltip_attrs} content={
@@ -588,8 +588,8 @@ defmodule Backplane.Admin.UpstreamsLive do
                       phx-click="toggle"
                       phx-value-id={upstream.id}
                     >
-                      <.dm_mdi
-                        name={if upstream.enabled, do: "pause", else: "play"}
+                      <.dm_icon
+                        name={if upstream.enabled, do: "ui:disable", else: "ui:enable"}
                         class="w-4 h-4"
                       />
                     </.dm_btn>
@@ -603,7 +603,7 @@ defmodule Backplane.Admin.UpstreamsLive do
                       phx-click="connect"
                       phx-value-id={upstream.id}
                     >
-                      <.dm_mdi name="connection" class="w-4 h-4" />
+                      <.dm_icon name="ui:connection" class="w-4 h-4" />
                     </.dm_btn>
                   </.dm_tooltip>
                   <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Delete")} position="bottom">
@@ -616,7 +616,7 @@ defmodule Backplane.Admin.UpstreamsLive do
                       phx-value-id={upstream.id}
                       data-confirm={dgettext("admin", "Delete upstream %{name}?", name: upstream.name)}
                     >
-                      <.dm_mdi name="delete" class="w-4 h-4" />
+                      <.dm_icon name="ui:trash" class="w-4 h-4" />
                     </.dm_btn>
                   </.dm_tooltip>
                 </div>
@@ -633,8 +633,9 @@ defmodule Backplane.Admin.UpstreamsLive do
     ~H"""
     <div>
       <div class="flex items-center gap-3 mb-6">
-        <.link patch={~p"/mcp/upstreams"} class="text-sm text-primary hover:underline">
-          &larr; {dgettext("admin", "Upstreams")}
+        <.link patch={~p"/mcp/upstreams"} class="inline-flex items-center gap-2 text-sm text-primary hover:underline">
+          <.dm_icon name="ui:arrow-left" class="size-4 shrink-0" />
+          {dgettext("admin", "Upstreams")}
         </.link>
         <h1 class="text-2xl font-bold">
           {if @editing == :new,

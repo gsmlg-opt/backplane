@@ -387,7 +387,7 @@ defmodule Backplane.Admin.AuthRbacLive do
                   aria-label={dgettext("user", "Edit %{email}", email: user.email)}
                   phx-click={JS.push("edit-user", value: %{id: user.id}) |> JS.push_focus()}
                 >
-                  <.dm_mdi name="pencil" class="h-4 w-4" aria-hidden="true" />
+                  <.dm_icon name="ui:edit" class="h-4 w-4" />
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip
@@ -407,7 +407,7 @@ defmodule Backplane.Admin.AuthRbacLive do
                   aria-label={dgettext("user", "Change password for %{email}", email: user.email)}
                   phx-click={JS.push("change-user-password", value: %{id: user.id}) |> JS.push_focus()}
                 >
-                  <.dm_mdi name="key" class="h-4 w-4" aria-hidden="true" />
+                  <.dm_icon name="ui:key" class="h-4 w-4" />
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip
@@ -428,7 +428,7 @@ defmodule Backplane.Admin.AuthRbacLive do
                   aria-label={dgettext("user", "Set up TOTP for %{email}", email: user.email)}
                   phx-click={JS.push("setup-user-totp", value: %{id: user.id}) |> JS.push_focus()}
                 >
-                  <.dm_mdi name="shield-key" class="h-4 w-4" aria-hidden="true" />
+                  <.dm_icon name="ui:shield-key" class="h-4 w-4" />
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip
@@ -450,7 +450,7 @@ defmodule Backplane.Admin.AuthRbacLive do
                   phx-value-id={user.id}
                   data-confirm={dgettext("user", "Disable Auth user %{email}?", email: user.email)}
                 >
-                  <.dm_mdi name="pause" class="h-4 w-4" aria-hidden="true" />
+                  <.dm_icon name="ui:disable" class="h-4 w-4" />
                 </.dm_btn>
               </.dm_tooltip>
             </div>

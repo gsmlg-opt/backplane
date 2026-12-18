@@ -234,7 +234,7 @@ defmodule Backplane.Admin.SkillDraftLive do
           </p>
         </div>
         <.dm_btn :if={!@show_form} patch={~p"/skills/draft/new"} variant="primary" size="sm" shape="circle" class="no-underline group relative">
-          <.dm_mdi name="plus" class="w-5 h-5" />
+          <.dm_icon name="ui:add" class="w-5 h-5" />
           <span class="pointer-events-none invisible group-hover:visible absolute -bottom-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-inverse-surface px-2 py-1 text-xs text-inverse-on-surface shadow-md z-50">
             {dgettext("admin", "New Skill")}
           </span>
@@ -352,7 +352,7 @@ defmodule Backplane.Admin.SkillDraftLive do
         <:col :let={skill} label={dgettext("common", "Actions")}>
           <div class="flex gap-1">
             <.dm_btn type="button" size="xs" shape="circle" class="group relative" phx-click="edit" phx-value-id={skill.id}>
-              <.dm_mdi name="pencil" class="w-4 h-4" />
+              <.dm_icon name="ui:edit" class="w-4 h-4" />
               <span class="pointer-events-none invisible group-hover:visible absolute -bottom-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-inverse-surface px-2 py-1 text-xs text-inverse-on-surface shadow-md z-50">
                 {dgettext("common", "Edit")}
               </span>
@@ -368,7 +368,7 @@ defmodule Backplane.Admin.SkillDraftLive do
               phx-click="delete"
               phx-value-id={skill.id}
             >
-              <.dm_mdi name="delete" class="w-4 h-4" />
+              <.dm_icon name="ui:trash" class="w-4 h-4" />
               <span class="pointer-events-none invisible group-hover:visible absolute -bottom-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-inverse-surface px-2 py-1 text-xs text-inverse-on-surface shadow-md z-50">
                 {dgettext("common", "Delete")}
               </span>

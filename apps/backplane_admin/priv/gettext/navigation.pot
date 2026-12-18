@@ -241,7 +241,8 @@ msgstr ""
 msgid "Managed MCP"
 msgstr ""
 
-#: lib/backplane/admin/live/managed_tool_detail_live.ex:218
+#: lib/backplane/admin/live/managed_service_settings_live.ex:601
+#: lib/backplane/admin/live/managed_tool_detail_live.ex:238
 #, elixir-autogen, elixir-format
 msgid "Managed Services"
 msgstr ""
@@ -436,11 +437,6 @@ msgstr ""
 #: lib/backplane/admin/components/layouts.ex:126
 #, elixir-autogen, elixir-format
 msgid "Users"
-msgstr ""
-
-#: lib/backplane/admin/live/managed_service_settings_live.ex:573
-#, elixir-autogen, elixir-format
-msgid "← Managed Services"
 msgstr ""
 
 #: lib/backplane/admin/components/layouts.ex:149

@@ -49,7 +49,12 @@ defmodule Backplane.Admin.EndpointsLiveTest do
     endpoint = Endpoints.get_by_name("chatgpt")
     assert endpoint.enabled
     assert endpoint.mcp_prefixes == ["day"]
-    assert has_element?(view, "#endpoints-table-grid [data-grid-toolbar] #add-endpoint[aria-label]")
+
+    assert has_element?(
+             view,
+             "#endpoints-table-grid [data-grid-toolbar] #add-endpoint[aria-label]"
+           )
+
     assert has_element?(view, "#endpoints-table td[data-label=Name]", "chatgpt")
     assert has_element?(view, "#endpoints-table td[data-label=Description]", "ChatGPT")
     refute has_element?(view, "#endpoints-table td[data-label=Name]", "ChatGPT")
@@ -141,10 +146,12 @@ defmodule Backplane.Admin.EndpointsLiveTest do
     endpoint = create!(%{})
     {:ok, view, _} = live(conn, "/system/endpoints")
     assert has_element?(view, "#toggle-endpoint-chatgpt[aria-label='Disable chatgpt endpoint']")
+    assert has_element?(view, "#toggle-endpoint-chatgpt svg[data-icon='ui:disable']")
     view |> element("#toggle-endpoint-chatgpt") |> render_click()
     refute Endpoints.get!(endpoint.id).enabled
     assert has_element?(view, "#endpoints-table", "Disabled")
     assert has_element?(view, "#toggle-endpoint-chatgpt[aria-label='Enable chatgpt endpoint']")
+    assert has_element?(view, "#toggle-endpoint-chatgpt svg[data-icon='ui:enable']")
     view |> element("#toggle-endpoint-chatgpt") |> render_click()
     assert Endpoints.get!(endpoint.id).enabled
     assert Enum.sort(audit(endpoint.id)) == ["endpoint.disable", "endpoint.enable"]
@@ -221,5 +228,8 @@ defmodule Backplane.Admin.EndpointsLiveTest do
     assert has_element?(view, "#edit-endpoint-chatgpt[aria-label='Edit chatgpt endpoint']")
     assert has_element?(view, "#toggle-endpoint-chatgpt[aria-label]")
     assert has_element?(view, "#delete-endpoint-chatgpt[aria-label]")
+    assert has_element?(view, "#edit-endpoint-chatgpt svg[data-icon='ui:edit'][aria-hidden=true]")
+    assert has_element?(view, "#delete-endpoint-chatgpt svg[data-icon='ui:trash']")
+    refute has_element?(view, "svg[data-icon-missing], svg[data-icon-provider]")
   end
 end

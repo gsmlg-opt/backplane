@@ -574,7 +574,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
         phx-click="export-sources"
         disabled={@sources == []}
       >
-        <.dm_mdi name="export" class="w-4 h-4" />
+        <.dm_icon name="ui:download" class="w-4 h-4" />
       </.dm_btn>
     </.dm_tooltip>
     <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Import")} position="bottom">
@@ -585,7 +585,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
         aria-label={dgettext("admin", "Import skill sources")}
         phx-click="toggle-import"
       >
-        <.dm_mdi name="import" class="w-4 h-4" />
+        <.dm_icon name="ui:upload" class="w-4 h-4" />
       </.dm_btn>
     </.dm_tooltip>
     <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Sync all")} position="bottom">
@@ -597,7 +597,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
         phx-click="sync-all"
         disabled={@sources == [] or @syncing_id != nil}
       >
-        <.dm_mdi name="sync" class={["w-4 h-4", @syncing_id == :all && "animate-spin"]} />
+        <.dm_icon name="ui:sync" class={["w-4 h-4", @syncing_id == :all && "animate-spin"]} />
       </.dm_btn>
     </.dm_tooltip>
     <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Add source")} position="bottom">
@@ -608,7 +608,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
         shape="square"
         aria-label={dgettext("admin", "Add skill source")}
       >
-        <.dm_mdi name="plus" class="w-4 h-4" />
+        <.dm_icon name="ui:add" class="w-4 h-4" />
       </.dm_btn>
     </.dm_tooltip>
     """
@@ -631,7 +631,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             aria-haspopup="dialog"
             phx-click={JS.push("open-bulk-category") |> JS.push_focus()}
           >
-            <.dm_mdi name="shape" class="w-4 h-4" aria-hidden="true" />
+            <.dm_icon name="ui:layers" class="w-4 h-4" />
           </.dm_btn>
         </.dm_tooltip>
         <.dm_tooltip :let={attrs} content={dgettext("common", "Delete")} position="bottom">
@@ -652,7 +652,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             phx-click="bulk-delete-sources"
             phx-disable-with={dgettext("common", "Deleting…")}
           >
-            <.dm_mdi name="delete" class="w-4 h-4" aria-hidden="true" />
+            <.dm_icon name="ui:trash" class="w-4 h-4" />
           </.dm_btn>
         </.dm_tooltip>
         <.source_tools :if={@sources == []} sources={@sources} syncing_id={@syncing_id} />
@@ -796,7 +796,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
                 variant="outline"
                 aria-label={dgettext("admin", "Edit %{name} source", name: source.name)}
               >
-                <.dm_mdi name="pencil" class="w-4 h-4" />
+                <.dm_icon name="ui:edit" class="w-4 h-4" />
               </.dm_btn>
             </.dm_tooltip>
             <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Sync")} position="bottom">
@@ -811,7 +811,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
                 phx-value-id={source.id}
                 disabled={@syncing_id != nil}
               >
-                <.dm_mdi name="sync" class={["w-4 h-4", (@syncing_id == source.id or @syncing_id == :all) && "animate-spin"]} />
+                <.dm_icon name="ui:sync" class={["w-4 h-4", (@syncing_id == source.id or @syncing_id == :all) && "animate-spin"]} />
               </.dm_btn>
             </.dm_tooltip>
           </div>
@@ -841,8 +841,9 @@ defmodule Backplane.Admin.SkillUpstreamLive do
   defp render_new(assigns) do
     ~H"""
     <div class="mb-6">
-      <.link navigate={~p"/skills/upstream"} class="text-sm text-on-surface-variant hover:text-on-surface no-underline">
-        {dgettext("admin", "← Back to Upstream Sources")}
+      <.link navigate={~p"/skills/upstream"} class="inline-flex items-center gap-2 text-sm text-on-surface-variant hover:text-on-surface no-underline">
+        <.dm_icon name="ui:arrow-left" class="size-4 shrink-0" />
+        {dgettext("admin", "Back to Upstream Sources")}
       </.link>
     </div>
 
@@ -914,8 +915,9 @@ defmodule Backplane.Admin.SkillUpstreamLive do
   defp render_edit(assigns) do
     ~H"""
     <div class="mb-6">
-      <.link navigate={~p"/skills/upstream"} class="text-sm text-on-surface-variant hover:text-on-surface no-underline">
-        {dgettext("admin", "← Back to Upstream Sources")}
+      <.link navigate={~p"/skills/upstream"} class="inline-flex items-center gap-2 text-sm text-on-surface-variant hover:text-on-surface no-underline">
+        <.dm_icon name="ui:arrow-left" class="size-4 shrink-0" />
+        {dgettext("admin", "Back to Upstream Sources")}
       </.link>
     </div>
 

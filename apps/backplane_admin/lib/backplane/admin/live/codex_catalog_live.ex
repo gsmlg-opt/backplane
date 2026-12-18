@@ -262,7 +262,7 @@ defmodule Backplane.Admin.CodexCatalogLive do
         <.dm_modal id="codex-catalog-preview-dialog" size="xl">
           <:trigger :let={id}>
             <.dm_btn type="button" size="sm" variant="outline" command="show-modal" commandfor={id} phx-click="preview">
-              <.dm_mdi name="code-json" class="h-4 w-4" /> {dgettext("admin", "Preview JSON")}
+              <.dm_icon name="ui:code-block" class="h-4 w-4" /> {dgettext("admin", "Preview JSON")}
             </.dm_btn>
           </:trigger>
           <:title>{dgettext("admin", "Effective Codex catalog preview")}</:title>
@@ -328,12 +328,12 @@ defmodule Backplane.Admin.CodexCatalogLive do
               <div class="flex items-center gap-1">
                 <.dm_tooltip :let={tooltip_attrs} content={if entry.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
                   <.dm_btn {tooltip_attrs} type="button" size="xs" shape="circle" variant={if entry.enabled, do: "success", else: "outline"} phx-click="toggle" phx-value-id={entry.id} disabled={@busy != nil or (not imported?(entry) and not entry.enabled)} aria-label={if entry.enabled, do: dgettext("admin", "Disable %{name}", name: entry.public_model_id), else: dgettext("admin", "Enable %{name}", name: entry.public_model_id)}>
-                    <.dm_mdi name={if entry.enabled, do: "check", else: "minus"} class="h-4 w-4" />
+                    <.dm_icon name={if entry.enabled, do: "ui:disable", else: "ui:enable"} class="h-4 w-4" />
                   </.dm_btn>
                 </.dm_tooltip>
                 <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Remove")} position="bottom">
                   <.dm_btn {tooltip_attrs} type="button" size="xs" shape="circle" variant="error" phx-click="delete" phx-value-id={entry.id} disabled={@busy != nil} data-confirm={dgettext("admin", "Remove this Codex catalog entry?")} aria-label={dgettext("admin", "Remove %{name}", name: entry.public_model_id)}>
-                    <.dm_mdi name="delete" class="h-4 w-4" />
+                    <.dm_icon name="ui:trash" class="h-4 w-4" />
                   </.dm_btn>
                 </.dm_tooltip>
               </div>

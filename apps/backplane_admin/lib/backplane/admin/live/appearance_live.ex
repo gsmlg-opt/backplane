@@ -24,15 +24,15 @@ defmodule Backplane.Admin.AppearanceLive do
               phx-hook="ThemeSegmentControl"
             >
               <:item active rest={%{"data-theme-value" => "default"}}>
-                <.dm_bsi name="display" class="segment-icon" />
+                <.dm_icon name="ui:theme-auto" class="segment-icon" />
                 <span>{dgettext("admin", "Auto")}</span>
               </:item>
               <:item rest={%{"data-theme-value" => "sunshine"}}>
-                <.dm_bsi name="sun" class="segment-icon" />
+                <.dm_icon name="ui:sun" class="segment-icon" />
                 <span>{dgettext("admin", "Light")}</span>
               </:item>
               <:item rest={%{"data-theme-value" => "moonlight"}}>
-                <.dm_bsi name="moon" class="segment-icon" />
+                <.dm_icon name="ui:moon" class="segment-icon" />
                 <span>{dgettext("admin", "Dark")}</span>
               </:item>
             </.dm_segment_control>

@@ -93,12 +93,12 @@ end %>
 
     <aside :if={memory_section?} class="memory-mobile-sidebar lg:hidden">
       <details id="memory-mobile-navigation" class="memory-mobile-menu">
-        <summary><span class="text-xs text-on-surface-variant">{dgettext("navigation", "Memory /")}</span><span>{memory_page_label}</span><.dm_mdi name="chevron-down" class="ml-auto h-5 w-5" /></summary>
+        <summary><span class="text-xs text-on-surface-variant">{dgettext("navigation", "Memory /")}</span><span>{memory_page_label}</span><.dm_icon name="ui:chevron-down" class="ml-auto h-5 w-5" /></summary>
         <nav aria-label={dgettext("navigation", "Memory navigation")} class="memory-mobile-links">
           <div :for={group <- left_nav_groups} class="memory-mobile-group">
             <span :if={!String.starts_with?(group.id, "links-")} class="memory-eyebrow">{group.label}</span>
             <.link :for={child <- group.items} navigate={child.to} aria-current={Backplane.Admin.Layouts.active_left_nav_id(current_path) == child.id && "page"}>
-              <.dm_mdi name={child.icon} class="h-4 w-4" />{child.label}
+              <.dm_icon name={child.icon} class="h-4 w-4" />{child.label}
             </.link>
           </div>
         </nav>
@@ -111,7 +111,7 @@ end %>
         <div :for={item <- left_nav_items} class="contents">
           <div :if={Map.has_key?(item, :items)} class="admin-sidebar-group">
             <div class="admin-sidebar-group-title">
-              <.dm_mdi :if={item[:icon]} name={item[:icon]} class="admin-sidebar-icon" />
+              <.dm_icon :if={item[:icon]} name={item[:icon]} class="admin-sidebar-icon" />
               <span>{item.label}</span>
             </div>
             <.link
@@ -123,7 +123,7 @@ end %>
               ]}
               aria-current={Backplane.Admin.Layouts.active_left_nav?(current_path, child) && "page"}
             >
-              <.dm_mdi :if={child[:icon]} name={child[:icon]} class="admin-sidebar-icon" />
+              <.dm_icon :if={child[:icon]} name={child[:icon]} class="admin-sidebar-icon" />
               <span>{child.label}</span>
             </.link>
           </div>
@@ -137,7 +137,7 @@ end %>
             ]}
             aria-current={Backplane.Admin.Layouts.active_left_nav?(current_path, item) && "page"}
           >
-            <.dm_mdi :if={item[:icon]} name={item[:icon]} class="admin-sidebar-icon" />
+            <.dm_icon :if={item[:icon]} name={item[:icon]} class="admin-sidebar-icon" />
             <span>{item.label}</span>
           </.link>
         </div>

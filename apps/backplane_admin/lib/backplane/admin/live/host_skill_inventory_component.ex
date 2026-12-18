@@ -453,7 +453,7 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
         <.dm_btn id="configure-host-skills" type="button" variant="primary" aria-haspopup="dialog"
           size="sm"
           phx-click={JS.push("configure", target: @configure_target) |> JS.push_focus()}>
-          <.dm_mdi name="cog-outline" class="size-4" aria-hidden="true" />
+          <.dm_icon name="ui:settings" class="size-4" />
           {dgettext("admin", "Configure deployment")}
         </.dm_btn>
       </header>
@@ -565,35 +565,35 @@ defmodule Backplane.Admin.HostSkillInventoryComponent do
           filter_values={%{"query" => @query, "status" => @statuses}}>
           <:toolbar>
             <.dm_tooltip :for={{id, event, icon, label, disabled} <- [
-              {"refresh-host-skills", "refresh", "refresh", dgettext("admin", "Refresh from agent"), not @online or not @controls_supported},
-              {"sync-host-skills", "sync", "sync", dgettext("admin", "Sync all configured skills from Backplane"), not @online or not @controls_supported},
-              {"init-host-skills", "prepare-reset", "restore", dgettext("admin", "Initialize skills"), not @reset_available}
+              {"refresh-host-skills", "refresh", "ui:refresh", dgettext("admin", "Refresh from agent"), not @online or not @controls_supported},
+              {"sync-host-skills", "sync", "ui:sync", dgettext("admin", "Sync all configured skills from Backplane"), not @online or not @controls_supported},
+              {"init-host-skills", "prepare-reset", "ui:archive-restore", dgettext("admin", "Initialize skills"), not @reset_available}
             ]} :let={attrs} content={label} position="bottom">
               <.dm_btn {attrs} id={id} type="button" variant="ghost" size="xs" shape="circle" aria-label={label}
                 aria-haspopup={if event == "prepare-reset", do: "dialog"}
                 disabled={disabled or @locked} phx-target={@myself} phx-click={event}>
-                <.dm_mdi name={icon} class="size-4" aria-hidden="true" />
+                <.dm_icon name={icon} class="size-4" />
               </.dm_btn>
             </.dm_tooltip>
             <.dm_tooltip :let={attrs} id="host-skill-clear-selection-tip" content={dgettext("admin", "Clear selection")} position="bottom">
               <.dm_btn {attrs} id="host-skill-clear-selection" type="button" size="xs" shape="circle" variant="ghost"
                 aria-label={dgettext("admin", "Clear skill selection")} disabled={@locked or @count == 0}
                 phx-target={@myself} phx-click="clear-selection">
-                <.dm_mdi name="close" class="size-4" aria-hidden="true" />
+                <.dm_icon name="ui:close" class="size-4" />
               </.dm_btn>
             </.dm_tooltip>
             <.dm_tooltip :let={attrs} id="host-skill-upload-selected-tip" content={dgettext("admin", "Upload selected skills")} position="bottom">
               <.dm_btn {attrs} id="host-skill-upload-selected" type="button" size="xs" shape="circle" variant="outline"
                 aria-label={dgettext("admin", "Upload selected skills")} disabled={not @available or @locked or @count == 0}
                 phx-target={@myself} phx-click="upload">
-                <.dm_mdi name="upload" class="size-4" aria-hidden="true" />
+                <.dm_icon name="ui:upload" class="size-4" />
               </.dm_btn>
             </.dm_tooltip>
             <.dm_tooltip :let={attrs} id="host-skill-delete-selected-tip" content={dgettext("admin", "Delete selected skills")} position="bottom">
               <.dm_btn {attrs} id="host-skill-delete-selected" type="button" size="xs" shape="circle" variant="error"
                 aria-label={dgettext("admin", "Delete selected skills")} aria-haspopup="dialog"
                 disabled={not @available or @locked or @count == 0} phx-click={JS.push("delete", target: @myself) |> JS.push_focus()}>
-                <.dm_mdi name="delete" class="size-4" aria-hidden="true" />
+                <.dm_icon name="ui:trash" class="size-4" />
               </.dm_btn>
             </.dm_tooltip>
           </:toolbar>

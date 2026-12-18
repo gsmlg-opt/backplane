@@ -23,7 +23,7 @@
         <:col :let={issue} label="Actions">
           <.dm_tooltip :let={attrs} content="Open issue" position="bottom">
             <.dm_btn {attrs} id={"open-diagnostic-issue-#{issue["id"]}"} navigate={~p"/system/diagnostics/issues/#{issue["id"]}"} size="xs" shape="circle" variant="outline" aria-label={"Open diagnostic issue #{issue["id"]}"}>
-              <.dm_mdi name="open-in-new" class="h-4 w-4" />
+              <.dm_icon name="ui:external-link" class="h-4 w-4" />
             </.dm_btn>
           </.dm_tooltip>
         </:col>

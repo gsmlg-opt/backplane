@@ -650,7 +650,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
               phx-click={JS.push("show-bulk") |> JS.push_focus()}
               phx-value-action="tags"
             >
-              <.dm_mdi name="tag-multiple" class="w-4 h-4" aria-hidden="true" />
+              <.dm_icon name="ui:tags" class="w-4 h-4" />
             </.dm_btn>
           </.dm_tooltip>
           <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Set category")} position="bottom">
@@ -666,7 +666,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
               phx-click={JS.push("show-bulk") |> JS.push_focus()}
               phx-value-action="category"
             >
-              <.dm_mdi name="shape" class="w-4 h-4" aria-hidden="true" />
+              <.dm_icon name="ui:layers" class="w-4 h-4" />
             </.dm_btn>
           </.dm_tooltip>
           <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Delete")} position="bottom">
@@ -687,7 +687,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
               phx-click="bulk-delete"
               phx-disable-with={dgettext("common", "Deleting…")}
             >
-              <.dm_mdi name="delete" class="w-4 h-4" aria-hidden="true" />
+              <.dm_icon name="ui:trash" class="w-4 h-4" />
             </.dm_btn>
           </.dm_tooltip>
           <.dm_tooltip :let={tooltip_attrs} content={dgettext("admin", "Clear selection")} position="bottom">
@@ -701,7 +701,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
               aria-label={dgettext("admin", "Clear skill selection")}
               phx-click="clear-selection"
             >
-              <.dm_mdi name="close" class="w-4 h-4" aria-hidden="true" />
+              <.dm_icon name="ui:close" class="w-4 h-4" />
             </.dm_btn>
           </.dm_tooltip>
         </div>
@@ -841,7 +841,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
                         aria-label={dgettext("admin", "View %{name} skill", name: skill.name)}
                         patch={~p"/skills/browse/#{skill.id}?#{browse_params(assigns)}"}
                       >
-                        <.dm_mdi name="eye" class="w-4 h-4" />
+                        <.dm_icon name="ui:eye" class="w-4 h-4" />
                       </.dm_btn>
                     </.dm_tooltip>
                   </div>
@@ -884,7 +884,7 @@ defmodule Backplane.Admin.SkillBrowseLive do
     ~H"""
     <section class="min-w-0 space-y-6" id="skill-detail">
       <.link patch={browse_path(assigns)} class="inline-flex items-center gap-2 text-sm text-primary hover:underline">
-        <.dm_mdi name="arrow-left" class="h-4 w-4" />
+        <.dm_icon name="ui:arrow-left" class="h-4 w-4" />
         {dgettext("admin", "Back to Skills")}
       </.link>
 

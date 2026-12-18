@@ -14,7 +14,7 @@
         <nav class="appbar-actions" aria-label={dgettext("navigation", "Backplane public gateway")}>
           <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Docs")} position="bottom" class="inline-flex">
             <a {tooltip_attrs} href={~p"/docs"} class="appbar-action" aria-label={dgettext("common", "Docs")}>
-              <.dm_mdi name="book-open-page-variant" class="h-5 w-5" />
+              <.dm_icon name="ui:book-open" class="h-5 w-5" />
               <span class="sr-only">{dgettext("common", "Docs")}</span>
             </a>
           </.dm_tooltip>
@@ -31,7 +31,7 @@
               aria-label={dgettext("common", "Select theme")}
               aria-haspopup="menu"
             >
-              <.dm_mdi name="theme-light-dark" class="h-5 w-5" />
+              <.dm_icon name="ui:theme-auto" class="h-5 w-5" />
               <span class="sr-only">{dgettext("common", "Theme")}</span>
             </summary>
             <div class="theme-controller-menu" role="radiogroup" aria-label={dgettext("common", "Select theme")}>
@@ -90,12 +90,12 @@
           <div class="mt-6 flex flex-wrap gap-3">
             <a href={~p"/docs"} class="no-underline">
               <.dm_btn variant="primary" size="sm">
-                <.dm_mdi name="book-open-page-variant" class="h-4 w-4" /> {dgettext("common", "Open docs")}
+                <.dm_icon name="ui:book-open" class="h-4 w-4" /> {dgettext("common", "Open docs")}
               </.dm_btn>
             </a>
             <a href={~p"/docs/agents"} class="no-underline">
               <.dm_btn variant="outline" size="sm">
-                <.dm_mdi name="console" class="h-4 w-4" /> {dgettext("common", "Agent setup")}
+                <.dm_icon name="ui:terminal" class="h-4 w-4" /> {dgettext("common", "Agent setup")}
               </.dm_btn>
             </a>
           </div>
@@ -156,7 +156,7 @@
           </p>
         </div>
         <a href={~p"/docs"} class="text-sm font-medium text-primary no-underline hover:underline">
-          {dgettext("common", "Browse all guides")} <.dm_mdi name="arrow-right" class="inline h-4 w-4" />
+          {dgettext("common", "Browse all guides")} <.dm_icon name="ui:arrow-right" class="inline h-4 w-4" />
         </a>
       </div>
 
@@ -164,13 +164,13 @@
         <a href={~p"/docs/mcp"} class="group rounded-lg border border-secondary bg-secondary-container/30 p-5 text-on-surface no-underline transition hover:-translate-y-0.5 hover:shadow-md">
           <div class="flex items-start justify-between gap-4">
             <div class="flex items-center gap-3">
-              <span class="rounded-md bg-secondary p-2 text-on-secondary"><.dm_mdi name="hubspot" class="h-5 w-5" /></span>
+              <span class="rounded-md bg-secondary p-2 text-secondary-content"><.dm_icon name="ui:hub" class="h-5 w-5" /></span>
               <div>
                 <p class="text-xs font-semibold uppercase tracking-widest text-on-surface-variant">{dgettext("common", "For tools")}</p>
                 <h2 class="mt-1 text-xl font-semibold tracking-normal">{dgettext("common", "MCP Hub")}</h2>
               </div>
             </div>
-            <.dm_mdi name="arrow-top-right" class="h-5 w-5 text-secondary" />
+            <.dm_icon name="ui:external-link" class="h-5 w-5 text-secondary" />
           </div>
           <p class="mt-4 text-sm leading-6 text-on-surface-variant">{dgettext("common", "Connect an MCP client to one Streamable HTTP resource and discover namespaced tools from every configured service.")}</p>
           <div class="mt-4 flex flex-wrap gap-2 text-xs font-medium">
@@ -182,13 +182,13 @@
         <a href={~p"/docs/llm"} class="group rounded-lg border border-primary bg-primary-container/30 p-5 text-on-surface no-underline transition hover:-translate-y-0.5 hover:shadow-md">
           <div class="flex items-start justify-between gap-4">
             <div class="flex items-center gap-3">
-              <span class="rounded-md bg-primary p-2 text-on-primary"><.dm_mdi name="routes" class="h-5 w-5" /></span>
+              <span class="rounded-md bg-primary p-2 text-primary-content"><.dm_icon name="ui:route" class="h-5 w-5" /></span>
               <div>
                 <p class="text-xs font-semibold uppercase tracking-widest text-on-surface-variant">{dgettext("common", "For models")}</p>
                 <h2 class="mt-1 text-xl font-semibold tracking-normal">{dgettext("common", "LLM proxy")}</h2>
               </div>
             </div>
-            <.dm_mdi name="arrow-top-right" class="h-5 w-5 text-primary" />
+            <.dm_icon name="ui:external-link" class="h-5 w-5 text-primary" />
           </div>
           <p class="mt-4 text-sm leading-6 text-on-surface-variant">{dgettext("common", "Use an OpenAI or Anthropic compatible API while Backplane keeps provider credentials, routing, and usage behind the gateway.")}</p>
           <div class="mt-4 flex flex-wrap gap-2 text-xs font-medium">
@@ -200,14 +200,14 @@
 
       <a href={~p"/docs/google"} class="group mt-4 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-tertiary bg-tertiary-container/30 p-5 text-on-surface no-underline transition hover:-translate-y-0.5 hover:shadow-md">
         <div class="flex items-center gap-3">
-          <span class="rounded-md bg-tertiary p-2 text-on-tertiary"><.dm_mdi name="google" class="h-5 w-5" /></span>
+          <span class="rounded-md bg-tertiary p-2 text-tertiary-content"><.dm_icon name="ui:sparkles" class="h-5 w-5" /></span>
           <div>
             <p class="text-xs font-semibold uppercase tracking-widest text-on-surface-variant">{dgettext("common", "For Google clients")}</p>
             <h2 class="mt-1 text-xl font-semibold tracking-normal">{dgettext("common", "Google GenAI + agy")}</h2>
             <p class="mt-1 text-sm leading-6 text-on-surface-variant">{dgettext("common", "Native Gemini GenerateContent, model discovery, and the separate Antigravity subscription route.")}</p>
           </div>
         </div>
-        <span class="flex items-center gap-2 text-sm font-medium text-tertiary">{dgettext("common", "Open guide")} <.dm_mdi name="arrow-right" class="h-4 w-4 transition group-hover:translate-x-0.5" /></span>
+        <span class="flex items-center gap-2 text-sm font-medium text-tertiary">{dgettext("common", "Open guide")} <.dm_icon name="ui:arrow-right" class="h-4 w-4 transition group-hover:translate-x-0.5" /></span>
       </a>
 
       <div class="mt-10 grid gap-4 md:grid-cols-3">
@@ -233,11 +233,11 @@
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="rounded-md bg-primary-container p-2 text-on-primary-container">
-                <.dm_mdi name="routes" class="h-5 w-5" />
+                <.dm_icon name="ui:route" class="h-5 w-5" />
               </span>
               <h2 class="text-xl font-semibold tracking-normal">{dgettext("common", "Model gateway")}</h2>
             </div>
-            <.dm_mdi name="arrow-right" class="h-5 w-5 text-primary transition group-hover:translate-x-0.5" />
+            <.dm_icon name="ui:arrow-right" class="h-5 w-5 text-primary transition group-hover:translate-x-0.5" />
           </div>
           <p class="mt-3 text-sm leading-6 text-on-surface-variant">
             {dgettext("common", "Provider routing, model aliases, usage capture, and compatible model APIs.")}
@@ -250,11 +250,11 @@
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="rounded-md bg-secondary-container p-2 text-on-secondary-container">
-                <.dm_mdi name="hubspot" class="h-5 w-5" />
+                <.dm_icon name="ui:hub" class="h-5 w-5" />
               </span>
               <h2 class="text-xl font-semibold tracking-normal">{dgettext("common", "MCP Hub")}</h2>
             </div>
-            <.dm_mdi name="arrow-right" class="h-5 w-5 text-primary transition group-hover:translate-x-0.5" />
+            <.dm_icon name="ui:arrow-right" class="h-5 w-5 text-primary transition group-hover:translate-x-0.5" />
           </div>
           <p class="mt-3 text-sm leading-6 text-on-surface-variant">
             {dgettext("common", "One managed tool gateway with upstream services and namespaced tools.")}
@@ -267,11 +267,11 @@
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="rounded-md bg-tertiary-container p-2 text-on-tertiary-container">
-                <.dm_mdi name="library" class="h-5 w-5" />
+                <.dm_icon name="ui:book-open" class="h-5 w-5" />
               </span>
               <h2 class="text-xl font-semibold tracking-normal">{dgettext("common", "Skills library")}</h2>
             </div>
-            <.dm_mdi name="arrow-right" class="h-5 w-5 text-primary transition group-hover:translate-x-0.5" />
+            <.dm_icon name="ui:arrow-right" class="h-5 w-5 text-primary transition group-hover:translate-x-0.5" />
           </div>
           <p class="mt-3 text-sm leading-6 text-on-surface-variant">
             {dgettext("common", "Reusable skill records and archive handling.")}
@@ -284,11 +284,11 @@
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="rounded-md bg-primary-container p-2 text-on-primary-container">
-                <.dm_mdi name="console-line" class="h-5 w-5" />
+                <.dm_icon name="ui:terminal" class="h-5 w-5" />
               </span>
               <h2 class="text-xl font-semibold tracking-normal">{dgettext("common", "Agent setup")}</h2>
             </div>
-            <.dm_mdi name="arrow-right" class="h-5 w-5 text-primary transition group-hover:translate-x-0.5" />
+            <.dm_icon name="ui:arrow-right" class="h-5 w-5 text-primary transition group-hover:translate-x-0.5" />
           </div>
           <p class="mt-3 text-sm leading-6 text-on-surface-variant">
             {dgettext("common", "Configure coding agents and API clients to use Backplane.")}
@@ -301,11 +301,11 @@
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="rounded-md bg-secondary-container p-2 text-on-secondary-container">
-                <.dm_mdi name="shield-key" class="h-5 w-5" />
+                <.dm_icon name="ui:shield-key" class="h-5 w-5" />
               </span>
               <h2 class="text-xl font-semibold tracking-normal">{dgettext("common", "Authentication")}</h2>
             </div>
-            <.dm_mdi name="arrow-right" class="h-5 w-5 text-primary transition group-hover:translate-x-0.5" />
+            <.dm_icon name="ui:arrow-right" class="h-5 w-5 text-primary transition group-hover:translate-x-0.5" />
           </div>
           <p class="mt-3 text-sm leading-6 text-on-surface-variant">
             {dgettext("common", "Client tokens, open local mode, and public OAuth endpoints.")}

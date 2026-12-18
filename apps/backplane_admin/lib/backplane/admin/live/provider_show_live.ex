@@ -1026,7 +1026,7 @@ defmodule Backplane.Admin.ProviderShowLive do
                       phx-click="edit_model"
                       phx-value-id={model.id}
                     >
-                      <.dm_mdi name="pencil" class="h-4 w-4" />
+                      <.dm_icon name="ui:edit" class="h-4 w-4" />
                       <span class="sr-only">{dgettext("common", "Edit")}</span>
                     </.dm_btn>
                   </.dm_tooltip>
@@ -1045,7 +1045,7 @@ defmodule Backplane.Admin.ProviderShowLive do
                       phx-click="toggle_model"
                       phx-value-id={model.id}
                     >
-                      <.dm_mdi name={if model.enabled, do: "pause", else: "play"} class="h-4 w-4" />
+                      <.dm_icon name={if model.enabled, do: "ui:disable", else: "ui:enable"} class="h-4 w-4" />
                       <span class="sr-only">{if model.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")}</span>
                     </.dm_btn>
                   </.dm_tooltip>
@@ -1060,7 +1060,7 @@ defmodule Backplane.Admin.ProviderShowLive do
                       phx-click="confirm_delete_model"
                       phx-value-id={model.id}
                     >
-                      <.dm_mdi name="delete" class="h-4 w-4" />
+                      <.dm_icon name="ui:trash" class="h-4 w-4" />
                       <span class="sr-only">{dgettext("common", "Remove")}</span>
                     </.dm_btn>
                   </.dm_tooltip>
@@ -1143,7 +1143,7 @@ defmodule Backplane.Admin.ProviderShowLive do
                   phx-click="edit_model"
                   phx-value-id={model.id}
                 >
-                  <.dm_mdi name="pencil" class="h-4 w-4" />
+                  <.dm_icon name="ui:edit" class="h-4 w-4" />
                   <span class="sr-only">{dgettext("common", "Edit")}</span>
                 </.dm_btn>
               </.dm_tooltip>
@@ -1162,7 +1162,7 @@ defmodule Backplane.Admin.ProviderShowLive do
                   phx-click="toggle_model"
                   phx-value-id={model.id}
                 >
-                  <.dm_mdi name={if model.enabled, do: "pause", else: "play"} class="h-4 w-4" />
+                  <.dm_icon name={if model.enabled, do: "ui:disable", else: "ui:enable"} class="h-4 w-4" />
                   <span class="sr-only">{if model.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")}</span>
                 </.dm_btn>
               </.dm_tooltip>
@@ -1177,7 +1177,7 @@ defmodule Backplane.Admin.ProviderShowLive do
                   phx-click="confirm_delete_model"
                   phx-value-id={model.id}
                 >
-                  <.dm_mdi name="delete" class="h-4 w-4" />
+                  <.dm_icon name="ui:trash" class="h-4 w-4" />
                   <span class="sr-only">{dgettext("common", "Remove")}</span>
                 </.dm_btn>
               </.dm_tooltip>
@@ -1253,7 +1253,7 @@ defmodule Backplane.Admin.ProviderShowLive do
           class="inline-flex items-center rounded p-1 text-on-surface-variant hover:bg-surface-container-high"
           aria-label={dgettext("admin", "Show metadata for %{model}", model: @model.model)}
         >
-          <.dm_mdi name="information-outline" class="h-4 w-4" />
+          <.dm_icon name="ui:info-circle" class="h-4 w-4" />
         </button>
       </:trigger>
       <div class="relative z-50 max-w-2xl space-y-2 rounded-md border border-outline-variant bg-surface p-3 text-xs text-on-surface-variant shadow-lg">

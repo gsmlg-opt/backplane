@@ -40,7 +40,7 @@ defmodule Backplane.Admin.Components.HostAgentDetails do
                   section != @active && "text-on-surface-variant hover:bg-surface-container-high"
                 ]}
               >
-                <.dm_mdi name={icon} class="size-4 shrink-0" aria-hidden="true" />
+                <.dm_icon name={icon} class="size-4 shrink-0" />
                 <span class="wrap-anywhere">{label}</span>
               </.link>
             </li>
@@ -55,21 +55,21 @@ defmodule Backplane.Admin.Components.HostAgentDetails do
 
   defp section_groups do
     [
-      {"overview", [{"overview", dgettext("admin", "Overview"), "view-dashboard-outline"}]},
+      {"overview", [{"overview", dgettext("admin", "Overview"), "ui:dashboard"}]},
       {"configuration",
        [
-         {"auth", dgettext("user", "Auth"), "shield-key-outline"},
-         {"config", dgettext("admin", "Config"), "cog-outline"},
-         {"status", dgettext("common", "Status"), "pulse"}
+         {"auth", dgettext("user", "Auth"), "ui:shield-key"},
+         {"config", dgettext("admin", "Config"), "ui:settings"},
+         {"status", dgettext("common", "Status"), "ui:activity"}
        ]},
       {"capabilities",
        [
-         {"plugin", dgettext("navigation", "Memory"), "brain"},
-         {"mcp", dgettext("admin", "MCP"), "connection"},
-         {"skills", dgettext("navigation", "Skills"), "lightning-bolt-outline"}
+         {"plugin", dgettext("navigation", "Memory"), "ui:brain"},
+         {"mcp", dgettext("admin", "MCP"), "ui:connection"},
+         {"skills", dgettext("navigation", "Skills"), "ui:bolt"}
        ]},
-      {"services", [{"services", dgettext("admin", "API Services"), "lan-connect"}]},
-      {"danger", [{"danger", dgettext("admin", "Danger"), "alert-outline"}]}
+      {"services", [{"services", dgettext("admin", "API Services"), "ui:connection"}]},
+      {"danger", [{"danger", dgettext("admin", "Danger"), "ui:warning-triangle"}]}
     ]
   end
 

@@ -201,7 +201,7 @@ defmodule Backplane.Admin.DashboardUsageLive do
     <.dm_card id="llm-daily-tokens" class="min-w-0">
       <:title>
         <h2 class="flex items-center gap-2 text-lg font-semibold">
-          <.dm_mdi name="chart-bar" class="h-5 w-5" /> {dgettext("admin", "Daily Token Usage")}
+          <.dm_icon name="ui:chart-bar" class="h-5 w-5" /> {dgettext("admin", "Daily Token Usage")}
         </h2>
       </:title>
       <p class="mb-4 text-sm text-on-surface-variant">

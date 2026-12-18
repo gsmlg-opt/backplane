@@ -597,7 +597,8 @@ defmodule Backplane.Admin.ManagedServiceSettingsLive do
     <div>
       <div class="mb-6 flex items-center gap-3">
         <.dm_btn variant="link" size="sm" phx-click={JS.navigate(~p"/mcp/managed")}>
-          {dgettext("navigation", "← Managed Services")}
+          <.dm_icon name="ui:arrow-left" class="size-4" />
+          {dgettext("navigation", "Managed Services")}
         </.dm_btn>
         <div>
           <h1 class="text-2xl font-bold">{dgettext("admin", "%{name} Settings", name: @service.name)}</h1>

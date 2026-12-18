@@ -301,7 +301,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
                 shape="circle"
                 aria-label={dgettext("admin", "Save %{name} tag name", name: tag_info.tag)}
               >
-                <.dm_mdi name="check" class="w-4 h-4" />
+                <.dm_icon name="ui:check" class="w-4 h-4" />
               </.dm_btn>
             </.dm_tooltip>
             <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-cancel"} content={dgettext("common", "Cancel")} position="bottom">
@@ -313,7 +313,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
                 aria-label={dgettext("admin", "Cancel renaming %{name} tag", name: tag_info.tag)}
                 phx-click="cancel-edit-tag"
               >
-                <.dm_mdi name="close" class="w-4 h-4" />
+                <.dm_icon name="ui:close" class="w-4 h-4" />
               </.dm_btn>
             </.dm_tooltip>
           </div>
@@ -329,7 +329,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
                 phx-click="edit-tag"
                 phx-value-tag={tag_info.tag}
               >
-                <.dm_mdi name="pencil" class="w-4 h-4" />
+                <.dm_icon name="ui:edit" class="w-4 h-4" />
               </.dm_btn>
             </.dm_tooltip>
             <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-delete"} content={dgettext("common", "Delete")} position="bottom">
@@ -352,7 +352,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
                 phx-click="delete-tag"
                 phx-value-tag={tag_info.tag}
               >
-                <.dm_mdi name="delete" class="w-4 h-4" />
+                <.dm_icon name="ui:trash" class="w-4 h-4" />
               </.dm_btn>
             </.dm_tooltip>
           </div>
@@ -403,7 +403,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
                 shape="circle"
                 aria-label={dgettext("admin", "Save %{name} category name", name: cat_info.category)}
               >
-                <.dm_mdi name="check" class="w-4 h-4" />
+                <.dm_icon name="ui:check" class="w-4 h-4" />
               </.dm_btn>
             </.dm_tooltip>
             <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-cancel"} content={dgettext("common", "Cancel")} position="bottom">
@@ -417,7 +417,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
                 }
                 phx-click="cancel-edit-category"
               >
-                <.dm_mdi name="close" class="w-4 h-4" />
+                <.dm_icon name="ui:close" class="w-4 h-4" />
               </.dm_btn>
             </.dm_tooltip>
           </div>
@@ -433,7 +433,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
                 phx-click="edit-category"
                 phx-value-category={cat_info.category}
               >
-                <.dm_mdi name="pencil" class="w-4 h-4" />
+                <.dm_icon name="ui:edit" class="w-4 h-4" />
               </.dm_btn>
             </.dm_tooltip>
             <.dm_tooltip :let={tooltip_attrs} id={row_id <> "-delete"} content={dgettext("common", "Delete")} position="bottom">
@@ -456,7 +456,7 @@ defmodule Backplane.Admin.SkillMetadataLive do
                 phx-click="delete-category"
                 phx-value-category={cat_info.category}
               >
-                <.dm_mdi name="delete" class="w-4 h-4" />
+                <.dm_icon name="ui:trash" class="w-4 h-4" />
               </.dm_btn>
             </.dm_tooltip>
           </div>

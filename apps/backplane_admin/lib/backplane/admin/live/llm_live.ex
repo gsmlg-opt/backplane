@@ -463,7 +463,7 @@ defmodule Backplane.Admin.LLMLive do
   defp protocol_tag(assigns) do
     ~H"""
     <.dm_badge variant={if @enabled, do: "success", else: "neutral"} size="sm">
-      <.dm_mdi name={if @enabled, do: "check", else: "minus"} class="h-3.5 w-3.5" aria-hidden="true" />
+      <.dm_icon name={if @enabled, do: "ui:check", else: "ui:minus"} class="h-3.5 w-3.5" />
       {@label}
       <span class="sr-only">{if @enabled, do: dgettext("common", "Enabled"), else: dgettext("common", "Disabled")}</span>
     </.dm_badge>
@@ -505,17 +505,17 @@ defmodule Backplane.Admin.LLMLive do
             <div class="flex gap-1">
               <.dm_tooltip :let={attrs} content={dgettext("common", "Edit")} position="bottom">
                 <.dm_btn {attrs} id={"edit-llm-#{provider.id}"} patch={~p"/llama/llm/#{provider.id}/edit"} size="xs" shape="circle" variant="outline" aria-label={"Edit #{provider.name} LLM"}>
-                  <.dm_mdi name="pencil" class="h-4 w-4" />
+                  <.dm_icon name="ui:edit" class="h-4 w-4" />
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip :let={attrs} content={dgettext("admin", "Manage models")} position="bottom">
                 <.dm_btn {attrs} id={"models-llm-#{provider.id}"} navigate={~p"/llama/llm/#{provider.id}/models"} size="xs" shape="circle" variant="outline" aria-label={"Manage #{provider.name} models"}>
-                  <.dm_mdi name="format-list-bulleted" class="h-4 w-4" />
+                  <.dm_icon name="ui:list" class="h-4 w-4" />
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip :let={attrs} content={dgettext("common", "Delete")} position="bottom">
                 <.dm_btn {attrs} id={"delete-llm-#{provider.id}"} size="xs" shape="circle" variant="error" aria-label={"Delete #{provider.name} LLM configuration"} phx-click="delete" phx-value-id={provider.id} data-confirm={dgettext("admin", "Remove all conversation APIs from this Provider's LLM configuration?")}>
-                  <.dm_mdi name="delete" class="h-4 w-4" />
+                  <.dm_icon name="ui:trash" class="h-4 w-4" />
                 </.dm_btn>
               </.dm_tooltip>
             </div>

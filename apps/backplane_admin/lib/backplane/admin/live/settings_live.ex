@@ -1629,18 +1629,8 @@ defmodule Backplane.Admin.SettingsLive do
               </.link>
               <.dm_dropdown id="cred-add-dropdown" position="bottom" dropdown_class="popover-end split-btn-dropdown">
                 <:trigger class="split-btn-trigger">
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    viewBox="0 0 20 20"
-                    fill="currentColor"
-                    class="size-4"
-                  >
-                    <path
-                      fill-rule="evenodd"
-                      d="M5.22 8.22a.75.75 0 0 1 1.06 0L10 11.94l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 9.28a.75.75 0 0 1 0-1.06Z"
-                      clip-rule="evenodd"
-                    />
-                  </svg>
+                  <.dm_icon name="ui:chevron-down" class="size-4" />
+                  <span class="sr-only">{dgettext("admin", "More credential options")}</span>
                 </:trigger>
                 <:content>
                   <.link
@@ -1714,7 +1704,7 @@ defmodule Backplane.Admin.SettingsLive do
                         variant="outline"
                         aria-label={dgettext("admin", "Edit %{name}", name: cred.name)}
                       >
-                        <.dm_mdi name="pencil" class="h-4 w-4" />
+                        <.dm_icon name="ui:edit" class="h-4 w-4" />
                         <span class="sr-only">{dgettext("common", "Edit")}</span>
                       </.dm_btn>
                     </.dm_tooltip>
@@ -1729,7 +1719,7 @@ defmodule Backplane.Admin.SettingsLive do
                         phx-click="show_delete_confirm"
                         phx-value-name={cred.name}
                       >
-                        <.dm_mdi name="delete" class="h-4 w-4" />
+                        <.dm_icon name="ui:trash" class="h-4 w-4" />
                         <span class="sr-only">{dgettext("common", "Delete")}</span>
                       </.dm_btn>
                     </.dm_tooltip>
@@ -1741,24 +1731,27 @@ defmodule Backplane.Admin.SettingsLive do
 
         <% :credentials_new -> %>
           <div class="flex items-center gap-3 mb-6">
-            <.link patch={~p"/system/credentials"} class="text-sm text-primary hover:underline">
-              &larr; {dgettext("navigation", "Credentials")}
+            <.link patch={~p"/system/credentials"} class="inline-flex items-center gap-2 text-sm text-primary hover:underline">
+              <.dm_icon name="ui:arrow-left" class="size-4 shrink-0" />
+              {dgettext("navigation", "Credentials")}
             </.link>
           </div>
           <.render_cred_form kind_options={@kind_options} {assigns} />
 
         <% :credentials_new_oauth -> %>
           <div class="flex items-center gap-3 mb-6">
-            <.link patch={~p"/system/credentials"} class="text-sm text-primary hover:underline">
-              &larr; {dgettext("navigation", "Credentials")}
+            <.link patch={~p"/system/credentials"} class="inline-flex items-center gap-2 text-sm text-primary hover:underline">
+              <.dm_icon name="ui:arrow-left" class="size-4 shrink-0" />
+              {dgettext("navigation", "Credentials")}
             </.link>
           </div>
           <.render_device_auth_form {assigns} />
 
         <% :credentials_edit -> %>
           <div class="flex items-center gap-3 mb-6">
-            <.link patch={~p"/system/credentials"} class="text-sm text-primary hover:underline">
-              &larr; {dgettext("navigation", "Credentials")}
+            <.link patch={~p"/system/credentials"} class="inline-flex items-center gap-2 text-sm text-primary hover:underline">
+              <.dm_icon name="ui:arrow-left" class="size-4 shrink-0" />
+              {dgettext("navigation", "Credentials")}
             </.link>
           </div>
           <%= cond do %>

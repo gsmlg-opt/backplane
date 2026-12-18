@@ -317,7 +317,7 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
                   <.dm_btn {attrs} id={"remove-host-skill-directory-#{id}"} type="button" variant="outline" size="sm" shape="circle"
                     aria-label={dgettext("admin", "Remove directory %{path}", path: path)}
                     phx-target={@myself} phx-click="remove-directory" phx-value-id={id}>
-                    <.dm_mdi name="minus" class="size-4" aria-hidden="true" />
+                    <.dm_icon name="ui:minus" class="size-4" />
                   </.dm_btn>
                 </.dm_tooltip>
               </div>
@@ -326,7 +326,7 @@ defmodule Backplane.Admin.HostSkillSelectionComponent do
               </datalist>
               <p :if={@directory_rows == []} class="text-sm text-on-surface-variant">{dgettext("admin", "No deployment directories.")}</p>
               <.dm_btn id="add-host-skill-directory" type="button" variant="outline" size="sm" phx-target={@myself} phx-click="add-directory">
-                <.dm_mdi name="plus" class="size-4" aria-hidden="true" />
+                <.dm_icon name="ui:add" class="size-4" />
                 {dgettext("admin", "Add directory")}
               </.dm_btn>
             </fieldset>

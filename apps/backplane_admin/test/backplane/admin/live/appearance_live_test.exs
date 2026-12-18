@@ -32,6 +32,13 @@ defmodule Backplane.Admin.AppearanceLiveTest do
              "Dark"
            )
 
+    for {theme, icon} <- [{"default", "theme-auto"}, {"sunshine", "sun"}, {"moonlight", "moon"}] do
+      assert has_element?(
+               view,
+               ~s(#appearance-theme-switcher button[data-theme-value="#{theme}"] svg[data-icon="ui:#{icon}"])
+             )
+    end
+
     assert has_element?(view, ~s(#system-config-nav a[aria-current="page"]), "Appearance")
     assert has_element?(view, ~s(#admin-sidebar-navigation[data-active-nav="system-config"]))
 

@@ -313,21 +313,21 @@ defmodule Backplane.Admin.HostServicesLive do
                   <.dm_btn {attrs} id={"edit-host-api-service-#{service.id}"} type="button" size="xs" shape="circle" variant="outline"
                     aria-label={dgettext("admin", "Edit %{name}", name: service.name)} aria-haspopup="dialog"
                     phx-click={JS.push("edit_service", value: %{id: service.id}) |> JS.push_focus()}>
-                    <.dm_mdi name="pencil" class="size-4" aria-hidden="true" />
+                    <.dm_icon name="ui:edit" class="size-4" />
                   </.dm_btn>
                 </.dm_tooltip>
                 <.dm_tooltip :let={attrs} content={if service.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
                   <.dm_btn {attrs} id={"toggle-host-api-service-#{service.id}"} type="button" size="xs" shape="circle" variant="outline"
                     aria-label={if service.enabled, do: dgettext("admin", "Disable %{name}", name: service.name), else: dgettext("admin", "Enable %{name}", name: service.name)}
                     phx-click="set_enabled" phx-value-id={service.id} phx-value-enabled={to_string(!service.enabled)}>
-                    <.dm_mdi name={if service.enabled, do: "pause", else: "play"} class="size-4" aria-hidden="true" />
+                    <.dm_icon name={if service.enabled, do: "ui:disable", else: "ui:enable"} class="size-4" />
                   </.dm_btn>
                 </.dm_tooltip>
                 <.dm_tooltip :let={attrs} content={dgettext("common", "Delete")} position="bottom">
                   <.dm_btn {attrs} id={"delete-host-api-service-#{service.id}"} type="button" size="xs" shape="circle" variant="error"
                     aria-label={dgettext("admin", "Delete %{name}", name: service.name)}
                     phx-click="delete_service" phx-value-id={service.id} data-confirm={dgettext("admin", "Delete this API service?")}>
-                    <.dm_mdi name="delete" class="size-4" aria-hidden="true" />
+                    <.dm_icon name="ui:trash" class="size-4" />
                   </.dm_btn>
                 </.dm_tooltip>
               </div>

@@ -225,7 +225,7 @@ defmodule Backplane.Admin.ManagedLive do
                       variant="outline"
                       aria-label={dgettext("admin", "Open %{name} settings", name: service.name)}
                     >
-                      <.dm_mdi name="cog" class="w-4 h-4" />
+                      <.dm_icon name="ui:settings" class="w-4 h-4" />
                     </.dm_btn>
                   </.dm_tooltip>
                   <.dm_tooltip :let={tooltip_attrs} content={if service.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
@@ -237,8 +237,8 @@ defmodule Backplane.Admin.ManagedLive do
                       phx-click="toggle"
                       phx-value-prefix={service.prefix}
                     >
-                      <.dm_mdi
-                        name={if service.enabled, do: "pause", else: "play"}
+                      <.dm_icon
+                        name={if service.enabled, do: "ui:disable", else: "ui:enable"}
                         class="w-4 h-4"
                       />
                     </.dm_btn>

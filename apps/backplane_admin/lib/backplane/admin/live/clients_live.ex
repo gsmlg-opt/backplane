@@ -549,7 +549,7 @@ defmodule Backplane.Admin.ClientsLive do
                   aria-label={dgettext("admin", "Edit %{name}", name: client.name)}
                   phx-click={JS.push("edit", value: %{id: client.id}) |> JS.push_focus()}
                 >
-                  <.dm_mdi name="pencil" class="h-4 w-4" />
+                  <.dm_icon name="ui:edit" class="h-4 w-4" />
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip :let={tooltip_attrs} content={status_action} position="bottom">
@@ -576,7 +576,7 @@ defmodule Backplane.Admin.ClientsLive do
                   phx-value-id={client.id}
                   phx-value-active={to_string(!client.active)}
                 >
-                  <.dm_mdi name={if client.active, do: "pause", else: "play"} class="h-4 w-4" />
+                  <.dm_icon name={if client.active, do: "ui:disable", else: "ui:enable"} class="h-4 w-4" />
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip :let={tooltip_attrs} content={token_action} position="bottom">
@@ -603,7 +603,7 @@ defmodule Backplane.Admin.ClientsLive do
                   phx-value-id={client.id}
                   phx-disable-with={dgettext("common", "Saving...")}
                 >
-                  <.dm_mdi name={if client.token_digest, do: "key-change", else: "key-plus"} class="h-4 w-4" />
+                  <.dm_icon name={if client.token_digest, do: "ui:refresh", else: "ui:key"} class="h-4 w-4" />
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Delete")} position="bottom">
@@ -621,7 +621,7 @@ defmodule Backplane.Admin.ClientsLive do
                   phx-click="delete"
                   phx-value-id={client.id}
                 >
-                  <.dm_mdi name="delete" class="h-4 w-4" />
+                  <.dm_icon name="ui:trash" class="h-4 w-4" />
                 </.dm_btn>
               </.dm_tooltip>
             </div>

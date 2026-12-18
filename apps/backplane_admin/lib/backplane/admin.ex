@@ -65,6 +65,9 @@ defmodule Backplane.Admin do
       use Gettext, backend: Backplane.Admin.Gettext
 
       use DuskmoonPhoenix.Component
+      # Keep only the original Duskmoon icon renderer in HEEx.
+      import DuskmoonPhoenix.Component.Icon.Icons, only: []
+      import DuskmoonPhoenix.Component.Icon.Original, only: [dm_icon: 1]
       import Backplane.Admin.Components.DataGrid
 
       import Backplane.Admin.Components.LocalTime

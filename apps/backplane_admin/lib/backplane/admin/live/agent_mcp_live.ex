@@ -455,12 +455,12 @@ defmodule Backplane.Admin.AgentMcpLive do
       <.enhance_data_grid :if={@proxied_servers != []} id="proxied-mcp-grid" selected_count={MapSet.size(@proxied_selection)} class="overflow-x-auto">
         <:toolbar>
           <.dm_tooltip :for={{operation, icon, label} <- [
-            {"enable", "play", dgettext("admin", "Enable selected MCP servers")},
-            {"disable", "pause", dgettext("admin", "Disable selected MCP servers")}
+            {"enable", "ui:enable", dgettext("admin", "Enable selected MCP servers")},
+            {"disable", "ui:disable", dgettext("admin", "Disable selected MCP servers")}
           ]} :let={attrs} id={"#{operation}-proxied-selection-tip"} content={label} position="bottom">
             <.dm_btn {attrs} id={"#{operation}-proxied-selection"} type="submit" form="proxied-mcp-selection" name="proxied[operation]" value={operation}
               variant="ghost" size="xs" shape="circle" aria-label={label} disabled={MapSet.size(@proxied_selection) == 0}>
-              <.dm_mdi name={icon} class="size-4" aria-hidden="true" />
+              <.dm_icon name={icon} class="size-4" />
             </.dm_btn>
           </.dm_tooltip>
         </:toolbar>
@@ -534,7 +534,7 @@ defmodule Backplane.Admin.AgentMcpLive do
             <.dm_tooltip :let={attrs} content={dgettext("admin", "Add MCP Server")} position="bottom">
               <.dm_btn {attrs} id="add-host-mcp" patch={~p"/mcp/agent/new"} variant="primary" shape="square" size="xs"
                 aria-label={dgettext("admin", "Add MCP Server")} phx-click={JS.push_focus()}>
-                <.dm_mdi name="plus" class="size-4" aria-hidden="true" />
+                <.dm_icon name="ui:add" class="size-4" />
               </.dm_btn>
             </.dm_tooltip>
           </:toolbar>
@@ -576,7 +576,7 @@ defmodule Backplane.Admin.AgentMcpLive do
                       phx-value-prefix={server.prefix}
                       phx-value-enabled={to_string(!server.enabled)}
                     >
-                      <.dm_mdi name={if server.enabled, do: "pause", else: "play"} class="w-4 h-4" />
+                      <.dm_icon name={if server.enabled, do: "ui:disable", else: "ui:enable"} class="w-4 h-4" />
                     </.dm_btn>
                   </.dm_tooltip>
                 </td>
@@ -622,7 +622,7 @@ defmodule Backplane.Admin.AgentMcpLive do
                         variant="outline"
                         aria-label={dgettext("admin", "Edit %{name} MCP server", name: server.name)}
                       >
-                        <.dm_mdi name="pencil" class="w-4 h-4" />
+                        <.dm_icon name="ui:edit" class="w-4 h-4" />
                       </.dm_btn>
                     </.dm_tooltip>
                     <.dm_tooltip :let={tooltip_attrs} content={if server.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
@@ -638,8 +638,8 @@ defmodule Backplane.Admin.AgentMcpLive do
                         phx-click="toggle_server"
                         phx-value-id={server.id}
                       >
-                        <.dm_mdi
-                          name={if server.enabled, do: "pause", else: "play"}
+                        <.dm_icon
+                          name={if server.enabled, do: "ui:disable", else: "ui:enable"}
                           class="w-4 h-4"
                         />
                       </.dm_btn>
@@ -654,7 +654,7 @@ defmodule Backplane.Admin.AgentMcpLive do
                         phx-value-id={server.id}
                         data-confirm={dgettext("admin", "Delete MCP server %{name}?", name: server.name)}
                       >
-                        <.dm_mdi name="delete" class="w-4 h-4" />
+                        <.dm_icon name="ui:trash" class="w-4 h-4" />
                       </.dm_btn>
                     </.dm_tooltip>
                   </div>

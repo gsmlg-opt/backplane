@@ -12,9 +12,9 @@
     </nav>
     <details id="system-config-mobile-menu" class="group rounded-[var(--radius-md)] bg-surface-container md:hidden">
       <summary class="flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 text-sm font-medium">
-        <.dm_mdi name="menu" class="size-4" aria-hidden="true" />
+        <.dm_icon name="ui:menu" class="size-4" />
         {dgettext("admin", "Config sections")}
-        <.dm_mdi name="chevron-down" class="ml-auto size-5 group-open:rotate-180" aria-hidden="true" />
+        <.dm_icon name="ui:chevron-down" class="ml-auto size-5 group-open:rotate-180" />
       </summary>
       <nav aria-label={dgettext("admin", "System Config")} class="p-2 pt-0">
         <.system_config_links current_path={@current_path} />

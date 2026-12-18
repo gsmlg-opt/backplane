@@ -381,9 +381,12 @@ defmodule Backplane.Admin.AdminSettingsSplitLiveTest do
     end
 
     test "renders credentials tab", %{conn: conn} do
-      {:ok, _view, html} = live(conn, "/system/credentials")
+      {:ok, view, html} = live(conn, "/system/credentials")
       assert html =~ "Credential Store"
       assert html =~ "Add Credential"
+      trigger = "#cred-add-dropdown-popover-trigger"
+      assert has_element?(view, trigger, "More credential options")
+      assert has_element?(view, trigger <> " svg[data-icon='ui:chevron-down'][aria-hidden=true]")
     end
 
     test "renders credential action icon buttons with tooltip labels", %{conn: conn} do

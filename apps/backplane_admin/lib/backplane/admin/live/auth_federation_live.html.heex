@@ -42,7 +42,7 @@
               aria-label={dgettext("admin", "Edit %{name}", name: provider.name)}
               phx-click={JS.push("edit", value: %{id: provider.id}) |> JS.push_focus()}
             >
-              <.dm_mdi name="pencil" class="h-4 w-4" />
+              <.dm_icon name="ui:edit" class="h-4 w-4" />
             </.dm_btn>
           </.dm_tooltip>
           <% label = if provider.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable") %>
@@ -58,7 +58,7 @@
               phx-click="toggle"
               phx-value-id={provider.id}
             >
-              <.dm_mdi name={if provider.enabled, do: "pause", else: "play"} class="h-4 w-4" />
+              <.dm_icon name={if provider.enabled, do: "ui:disable", else: "ui:enable"} class="h-4 w-4" />
             </.dm_btn>
           </.dm_tooltip>
         </div>

@@ -859,7 +859,7 @@ defmodule Backplane.Admin.PluginsLive do
           variant="outline"
           phx-click={JS.dispatch("phx:copy-to-clipboard", detail: %{text: @raw_json})}
         >
-          <.dm_mdi name="content-copy" class="h-4 w-4" aria-hidden="true" />
+          <.dm_icon name="ui:copy" class="h-4 w-4" />
           <span>{dgettext("admin", "Copy JSON")}</span>
         </.dm_btn>
         <.dm_btn type="button" size="sm" variant="ghost" command="close" commandfor="source-diagnostics-modal">
@@ -886,7 +886,7 @@ defmodule Backplane.Admin.PluginsLive do
             <code class="min-w-0 break-all text-sm">{@git_url}</code>
             <.dm_tooltip :let={attrs} content={dgettext("admin", "Copy URL")} position="bottom">
               <.dm_btn {attrs} id="copy-marketplace-url" type="button" size="sm" shape="circle" variant="ghost" aria-label={dgettext("admin", "Copy marketplace Git URL")} phx-click={JS.dispatch("phx:copy-to-clipboard", detail: %{text: @git_url})}>
-                <.dm_mdi name="content-copy" class="size-4" />
+                <.dm_icon name="ui:copy" class="size-4" />
               </.dm_btn>
             </.dm_tooltip>
           </div>
@@ -936,7 +936,7 @@ defmodule Backplane.Admin.PluginsLive do
           <div class={["flex gap-3", if(@selected, do: "items-center", else: "flex-wrap items-baseline")]}>
             <.dm_tooltip :if={@selected} :let={attrs} content={dgettext("admin", "Back to catalog")} position="bottom">
               <.dm_btn {attrs} id="back-to-catalog" navigate={~p"/plugins"} shape="circle" variant="ghost" size="sm" aria-label={dgettext("admin", "Back to catalog")}>
-                <.dm_mdi name="arrow-left" class="h-5 w-5" />
+                <.dm_icon name="ui:arrow-left" class="h-5 w-5" />
               </.dm_btn>
             </.dm_tooltip>
             <h1 class="min-w-0 break-words text-3xl font-bold">{if @selected, do: @detail_name, else: page_title(@live_action)}</h1>
@@ -948,8 +948,8 @@ defmodule Backplane.Admin.PluginsLive do
         <div :if={@live_action == :index} id="catalog-selection-actions" class="ml-auto flex shrink-0 items-center gap-2">
           <.dm_tooltip
             :for={{id, enabled, icon, label} <- [
-              {"catalog-enable", "true", "play", dgettext("admin", "Enable selected plugins")},
-              {"catalog-disable", "false", "pause", dgettext("admin", "Disable selected plugins")}
+              {"catalog-enable", "true", "ui:enable", dgettext("admin", "Enable selected plugins")},
+              {"catalog-disable", "false", "ui:disable", dgettext("admin", "Disable selected plugins")}
             ]}
             :let={attrs}
             id={id}
@@ -959,7 +959,7 @@ defmodule Backplane.Admin.PluginsLive do
             <.dm_btn {attrs} id={id} type="button" size="sm" shape="circle" variant="outline"
               aria-label={label} disabled={MapSet.size(@catalog_selection) == 0}
               phx-click="catalog-enable" phx-value-enabled={enabled}>
-              <.dm_mdi name={icon} class="size-4" aria-hidden="true" />
+              <.dm_icon name={icon} class="size-4" />
             </.dm_btn>
           </.dm_tooltip>
         </div>
@@ -983,7 +983,7 @@ defmodule Backplane.Admin.PluginsLive do
             </:col>
             <:col :let={plugin} label={dgettext("admin", "Source")} filter_field="source"
               filter_options={@plugins |> Enum.map(&catalog_source(&1, @source_names)) |> Enum.uniq() |> Enum.sort() |> enum_options()}>
-              <span class="inline-flex items-center gap-2 text-on-surface-variant"><.dm_mdi name={if Craft.local?(plugin), do: "hammer-wrench", else: "source-branch"} class="h-4 w-4 shrink-0" />
+              <span class="inline-flex items-center gap-2 text-on-surface-variant"><.dm_icon name={if Craft.local?(plugin), do: "ui:wrench", else: "ui:git-branch"} class="h-4 w-4 shrink-0" />
                 {catalog_source(plugin, @source_names)}
               </span>
             </:col>
@@ -1002,7 +1002,7 @@ defmodule Backplane.Admin.PluginsLive do
           <:col :let={plugin} label={dgettext("admin", "Plugin")}><.dm_link navigate={~p"/plugins/#{plugin.id}"}>{plugin.name}</.dm_link></:col>
           <:col :let={plugin} label={dgettext("admin", "Publisher")}>{plugin.publisher}</:col>
           <:col :let={plugin} label={dgettext("common", "Actions")}>
-            <.dm_tooltip :let={attrs} content={dgettext("admin", "New version")} position="bottom"><.dm_btn {attrs} id={"craft-version-#{plugin.id}"} aria-label={dgettext("admin", "Create new version of %{name}", name: plugin.name)} type="button" shape="circle" size="xs" variant="outline" navigate={~p"/plugins/craft/#{plugin.id}/versions/new"}><.dm_mdi name="source-branch-plus" class="h-4 w-4" /></.dm_btn></.dm_tooltip>
+            <.dm_tooltip :let={attrs} content={dgettext("admin", "New version")} position="bottom"><.dm_btn {attrs} id={"craft-version-#{plugin.id}"} aria-label={dgettext("admin", "Create new version of %{name}", name: plugin.name)} type="button" shape="circle" size="xs" variant="outline" navigate={~p"/plugins/craft/#{plugin.id}/versions/new"}><.dm_icon name="ui:git-branch" class="h-4 w-4" /></.dm_btn></.dm_tooltip>
           </:col>
         </.admin_data_grid>
         <.pagination id="craft-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
@@ -1124,7 +1124,7 @@ defmodule Backplane.Admin.PluginsLive do
                   aria-label={dngettext("admin", "Inspect %{count} diagnostic for %{name}", "Inspect %{count} diagnostics for %{name}", length(row.diagnostics), count: length(row.diagnostics), name: row.name)}
                   phx-click={JS.push("inspect-diagnostics", value: %{id: row.source_id}) |> JS.push_focus()}
                 >
-                  <.dm_mdi name="alert-circle-outline" class={["h-4 w-4 shrink-0", diagnostic_icon_class(row.status)]} aria-hidden="true" />
+                  <.dm_icon name="ui:error-circle" class={["h-4 w-4 shrink-0", diagnostic_icon_class(row.status)]} />
                   <span>{dngettext("admin", "%{count} issue", "%{count} issues", length(row.diagnostics), count: length(row.diagnostics))}</span>
                 </.dm_btn>
               </.dm_tooltip>
@@ -1133,16 +1133,16 @@ defmodule Backplane.Admin.PluginsLive do
             <:col :let={row} label={dgettext("common", "Actions")} class="whitespace-nowrap">
               <div id={"plugin-source-#{row.key}"} class="flex gap-2">
                 <.dm_tooltip :if={row.persisted} :let={attrs} content={dgettext("common", "Edit")} position="bottom">
-                  <.dm_btn {attrs} id={"edit-source-#{row.source_id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"Edit #{row.name} source"} phx-click={JS.push("edit-source", value: %{id: row.source_id}) |> JS.push_focus()}><.dm_mdi name="pencil" class="h-4 w-4" /></.dm_btn>
+                  <.dm_btn {attrs} id={"edit-source-#{row.source_id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"Edit #{row.name} source"} phx-click={JS.push("edit-source", value: %{id: row.source_id}) |> JS.push_focus()}><.dm_icon name="ui:edit" class="h-4 w-4" /></.dm_btn>
                 </.dm_tooltip>
                 <.dm_tooltip :let={attrs} content={if row.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
-                  <.dm_btn {attrs} id={if row.persisted, do: "toggle-source-#{row.source_id}", else: "toggle-preset-#{row.preset_id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"#{if row.enabled, do: "Disable", else: "Enable"} #{row.name} source"} phx-click={if row.persisted, do: "toggle-source", else: "toggle-preset"} phx-value-id={row.source_id || row.preset_id}><.dm_mdi name={if row.enabled, do: "pause", else: "play"} class="h-4 w-4" /></.dm_btn>
+                  <.dm_btn {attrs} id={if row.persisted, do: "toggle-source-#{row.source_id}", else: "toggle-preset-#{row.preset_id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"#{if row.enabled, do: "Disable", else: "Enable"} #{row.name} source"} phx-click={if row.persisted, do: "toggle-source", else: "toggle-preset"} phx-value-id={row.source_id || row.preset_id}><.dm_icon name={if row.enabled, do: "ui:disable", else: "ui:enable"} class="h-4 w-4" /></.dm_btn>
                 </.dm_tooltip>
                 <.dm_tooltip :let={attrs} content={dgettext("admin", "Sync now")} position="bottom">
-                  <.dm_btn {attrs} id={if row.persisted, do: "sync-source-#{row.source_id}", else: "sync-preset-#{row.preset_id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"Sync #{row.name} source"} phx-click={if row.persisted, do: "sync-source", else: "sync-preset"} phx-value-id={row.source_id || row.preset_id} disabled={row.persisted and (not row.enabled or row.source_id in @busy)}><.dm_mdi name="sync" class={["h-4 w-4", row.persisted and row.source_id in @busy && "motion-safe:animate-spin"]} /></.dm_btn>
+                  <.dm_btn {attrs} id={if row.persisted, do: "sync-source-#{row.source_id}", else: "sync-preset-#{row.preset_id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"Sync #{row.name} source"} phx-click={if row.persisted, do: "sync-source", else: "sync-preset"} phx-value-id={row.source_id || row.preset_id} disabled={row.persisted and (not row.enabled or row.source_id in @busy)}><.dm_icon name="ui:sync" class={["h-4 w-4", row.persisted and row.source_id in @busy && "motion-safe:animate-spin"]} /></.dm_btn>
                 </.dm_tooltip>
                 <.dm_tooltip :if={row.persisted and not row.builtin} :let={attrs} content={dgettext("common", "Delete")} position="bottom">
-                  <.dm_btn {attrs} id={"delete-source-#{row.source_id}"} type="button" size="xs" shape="circle" variant="error" aria-label={"Delete #{row.name} source"} phx-click="delete-source" phx-value-id={row.source_id} confirm={"Delete #{row.name}, its plugins and all their versions?"}><.dm_mdi name="delete" class="h-4 w-4" /></.dm_btn>
+                  <.dm_btn {attrs} id={"delete-source-#{row.source_id}"} type="button" size="xs" shape="circle" variant="error" aria-label={"Delete #{row.name} source"} phx-click="delete-source" phx-value-id={row.source_id} confirm={"Delete #{row.name}, its plugins and all their versions?"}><.dm_icon name="ui:trash" class="h-4 w-4" /></.dm_btn>
                 </.dm_tooltip>
               </div>
             </:col>

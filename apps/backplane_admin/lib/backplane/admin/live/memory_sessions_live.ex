@@ -86,7 +86,7 @@ defmodule Backplane.Admin.MemorySessionsLive do
                 size="sm" shape="circle" variant="ghost" class="text-error" aria-haspopup="dialog"
                 aria-label={dgettext("admin", "View distillation error for %{session}", session: s.session.session_id)}
                 phx-click={JS.push("show-error", value: %{subject_id: s.session.subject_id}) |> JS.push_focus()}>
-                <.dm_mdi name="alert-circle" class="h-5 w-5" aria-hidden="true" />
+                <.dm_icon name="ui:error-circle" class="h-5 w-5" />
               </.dm_btn>
             </.dm_tooltip>
           </:col>

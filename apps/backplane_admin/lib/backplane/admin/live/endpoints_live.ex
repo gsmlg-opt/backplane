@@ -288,7 +288,7 @@ defmodule Backplane.Admin.EndpointsLive do
               <.dm_tooltip :let={attrs} content={dgettext("common", "Add")} position="bottom">
                 <.dm_btn {attrs} id="add-endpoint" type="button" variant="primary" shape="square" size="xs"
                   aria-label={dgettext("admin", "Add endpoint")} phx-click={JS.push("add") |> JS.push_focus()}>
-                  <.dm_mdi name="plus" class="size-4" aria-hidden="true" />
+                  <.dm_icon name="ui:add" class="size-4" />
                 </.dm_btn>
               </.dm_tooltip>
             </:toolbar>
@@ -345,7 +345,7 @@ defmodule Backplane.Admin.EndpointsLive do
                     aria-label={dgettext("admin", "Edit %{name} endpoint", name: endpoint.name)}
                     phx-click={JS.push("edit", value: %{id: endpoint.id}) |> JS.push_focus()}
                   >
-                    <.dm_mdi name="pencil" class="h-4 w-4" />
+                    <.dm_icon name="ui:edit" class="h-4 w-4" />
                     <span class="sr-only">{dgettext("common", "Edit")}</span>
                   </.dm_btn>
                 </.dm_tooltip>
@@ -368,7 +368,7 @@ defmodule Backplane.Admin.EndpointsLive do
                     phx-click="toggle"
                     phx-value-id={endpoint.id}
                   >
-                    <.dm_mdi name={if endpoint.enabled, do: "pause", else: "play"} class="h-4 w-4" />
+                    <.dm_icon name={if endpoint.enabled, do: "ui:disable", else: "ui:enable"} class="h-4 w-4" />
                     <span class="sr-only">
                       {if endpoint.enabled,
                         do: dgettext("common", "Disable"),
@@ -394,7 +394,7 @@ defmodule Backplane.Admin.EndpointsLive do
                       )
                     }
                   >
-                    <.dm_mdi name="delete" class="h-4 w-4" />
+                    <.dm_icon name="ui:trash" class="h-4 w-4" />
                     <span class="sr-only">{dgettext("common", "Delete")}</span>
                   </.dm_btn>
                 </.dm_tooltip>

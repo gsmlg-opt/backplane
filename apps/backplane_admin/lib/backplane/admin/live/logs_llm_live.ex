@@ -67,8 +67,9 @@ defmodule Backplane.Admin.LogsLlmLive do
     ~H"""
     <div>
       <div class="mb-4">
-        <.link navigate={@current_path} class="text-sm text-primary underline">
-          {dgettext("admin", "← Back to %{logs}", logs: @page_title)}
+        <.link navigate={@current_path} class="inline-flex items-center gap-2 text-sm text-primary underline">
+          <.dm_icon name="ui:arrow-left" class="size-4 shrink-0" />
+          {dgettext("admin", "Back to %{logs}", logs: @page_title)}
         </.link>
       </div>
 
