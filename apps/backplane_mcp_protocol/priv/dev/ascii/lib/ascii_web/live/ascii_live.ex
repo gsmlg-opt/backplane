@@ -1,5 +1,6 @@
 defmodule AsciiWeb.AsciiLive do
   use AsciiWeb, :live_view
+  import Duskmoon.Icons, only: [dm_icon: 1]
   alias Ascii.{ArtGenerator, ArtHistory}
 
   @impl true
@@ -171,7 +172,7 @@ defmodule AsciiWeb.AsciiLive do
                     <%= if @generating do %>
                       <span class="flex items-center justify-center">
                         <div class="animate-spin -ml-1 mr-3 h-5 w-5">
-                          <.icon name="hero-arrow-path" class="w-5 h-5" />
+                          <.dm_icon name="ui:loading" class="w-5 h-5" />
                         </div>
                         Generating...
                       </span>
@@ -185,7 +186,7 @@ defmodule AsciiWeb.AsciiLive do
                     disabled={String.trim(@text) == ""}
                     phx-click="generate_banner"
                   >
-                    <.icon name="hero-document-text" class="w-5 h-5 inline-block mr-2" /> Banner Style
+                    <.dm_icon name="ui:file-text" class="w-5 h-5 inline-block mr-2" /> Banner Style
                   </.gradient_button>
                 </div>
               </form>
@@ -203,19 +204,19 @@ defmodule AsciiWeb.AsciiLive do
               phx-click="toggle_history"
               class="lg:hidden w-full px-4 py-3 bg-gray-800/50 backdrop-blur-md rounded-lg border border-gray-700 text-gray-300 font-medium flex items-center justify-center"
             >
-              <.icon name="hero-clock" class="w-5 h-5 mr-2" />
+              <.dm_icon name="ui:history" class="w-5 h-5 mr-2" />
               {if @show_history, do: "Hide", else: "Show"} History
             </button>
 
             <div class={["lg:block space-y-6", (@show_history && "block") || "hidden"]}>
               <.glass_panel>
                 <h3 class="text-lg font-semibold text-gray-300 mb-4 flex items-center">
-                  <.icon name="hero-clock" class="w-5 h-5 mr-2 text-purple-400" /> Recent Creations
+                  <.dm_icon name="ui:history" class="w-5 h-5 mr-2 text-purple-400" /> Recent Creations
                 </h3>
 
                 <%= if @recent_arts == [] do %>
                   <div class="text-center py-8">
-                    <.icon name="hero-document" class="w-12 h-12 mx-auto text-gray-600 mb-3" />
+                    <.dm_icon name="ui:file" class="w-12 h-12 mx-auto text-gray-600 mb-3" />
                     <p class="text-gray-500 text-sm">No art generated yet</p>
                     <p class="text-gray-600 text-xs mt-1">Start creating!</p>
                   </div>
@@ -230,7 +231,7 @@ defmodule AsciiWeb.AsciiLive do
 
               <.glass_panel>
                 <h3 class="text-lg font-semibold text-gray-300 mb-4 flex items-center">
-                  <.icon name="hero-chart-bar" class="w-5 h-5 mr-2 text-pink-400" /> Statistics
+                  <.dm_icon name="ui:chart-bar" class="w-5 h-5 mr-2 text-pink-400" /> Statistics
                 </h3>
                 <div class="space-y-4">
                   <.stat_item

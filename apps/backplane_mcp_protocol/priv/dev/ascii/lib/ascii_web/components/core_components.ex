@@ -5,32 +5,7 @@ defmodule AsciiWeb.CoreComponents do
 
   use Phoenix.Component
 
-  @doc """
-  Renders a [Heroicon](https://heroicons.com).
-
-  Heroicons come in three styles – outline, solid, and mini.
-  By default, the outline style is used, but solid and mini may
-  be applied by using the `-solid` and `-mini` suffix.
-
-  You can customize the size and colors of the icons by setting
-  width, height, and background color classes.
-
-  Icons are extracted from the `deps/heroicons` directory and bundled within
-  your compiled app.css by the plugin in your `assets/tailwind.config.js`.
-
-  ## Examples
-
-      <.icon name="hero-x-mark-solid" />
-      <.icon name="hero-arrow-path" class="ml-1 w-3 h-3 animate-spin" />
-  """
-  attr :name, :string, required: true
-  attr :class, :string, default: nil
-
-  def icon(%{name: "hero-" <> _} = assigns) do
-    ~H"""
-    <span class={[@name, @class]} />
-    """
-  end
+  import Duskmoon.Icons, only: [dm_icon: 1]
 
   @doc """
   Renders a glass panel with backdrop blur effect.
@@ -113,7 +88,7 @@ defmodule AsciiWeb.CoreComponents do
         value={@value}
         placeholder={@placeholder}
         maxlength={@maxlength}
-        class="w-full px-4 py-3 bg-gray-900/50 border border-gray-600 rounded-lg text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all duration-200"
+        class="w-full px-4 py-3 bg-gray-900/50 border border-gray-600 rounded-lg text-white placeholder-gray-400 appearance-none focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all duration-200"
         {@rest}
       />
       <%= if @show_count && @maxlength do %>
@@ -155,7 +130,7 @@ defmodule AsciiWeb.CoreComponents do
           <% end %>
         </select>
         <div class="absolute inset-y-0 right-0 flex items-center px-2 pointer-events-none">
-          <.icon name="hero-chevron-down" class="w-5 h-5 text-gray-400" />
+          <.dm_icon name="ui:chevron-down" class="w-5 h-5 text-gray-400" />
         </div>
       </div>
     </div>
@@ -184,9 +159,9 @@ defmodule AsciiWeb.CoreComponents do
           ]}
         >
           <%= if @copied do %>
-            <.icon name="hero-check" class="w-4 h-4 inline-block mr-1" /> Copied!
+            <.dm_icon name="ui:check" class="w-4 h-4 inline-block mr-1" /> Copied!
           <% else %>
-            <.icon name="hero-clipboard-document" class="w-4 h-4 inline-block mr-1" /> Copy
+            <.dm_icon name="ui:copy" class="w-4 h-4 inline-block mr-1" /> Copy
           <% end %>
         </button>
       </div>
@@ -216,7 +191,7 @@ defmodule AsciiWeb.CoreComponents do
         </div>
         <div class="text-xs text-gray-500 mt-1 flex items-center justify-between">
           <span class="flex items-center">
-            <.icon name="hero-paint-brush" class="w-3 h-3 mr-1" />
+            <.dm_icon name="ui:palette" class="w-3 h-3 mr-1" />
             {String.capitalize(@art.font)}
           </span>
           <span>{format_time_ago(@art.inserted_at)}</span>
@@ -224,11 +199,12 @@ defmodule AsciiWeb.CoreComponents do
       </button>
       <button
         phx-click="delete_art"
+        aria-label="Delete art"
         phx-value-id={@art.id}
         data-confirm="Are you sure you want to delete this art?"
         class="px-3 py-2 bg-red-600/20 text-red-400 rounded-lg hover:bg-red-600/30 transition-all duration-200"
       >
-        <.icon name="hero-trash" class="w-4 h-4" />
+        <.dm_icon name="ui:trash" class="w-4 h-4" />
       </button>
     </div>
     """
