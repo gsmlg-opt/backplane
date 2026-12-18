@@ -210,6 +210,37 @@ defmodule Backplane.Api.HostApiServicesTest do
     assert {"authorization", "Bearer local-key"} in headers
     refute {"authorization", "Bearer #{c.token}"} in headers
     refute Enum.any?(headers, fn {name, _} -> name in ["x-api-key", "cookie"] end)
+
+    task =
+      Task.async(fn ->
+        Backplane.LLM.Router.memory_request(:embedding, %{model: model_id, input: ["hello"]}, [])
+      end)
+
+    assert_push("api_request", %{"timeout_ms" => 120_000} = payload)
+    assert :ok = ApiForwarder.request(c.forwarder, payload)
+    assert %{status: 200} = complete(task, c)
+  end
+
+  test "Memory streams Responses through the host with a one-hour connection limit", c do
+    data = ~s(data: {"type":"response.output_text.delta","delta":"ok"}\n\n)
+    service = service(c, %{"openai_responses" => upstream({:stream, [data]}) <> "/responses"})
+    model = llm_model(service, :openai_responses, :openai)
+    owner = self()
+
+    task =
+      Task.async(fn ->
+        Backplane.LLM.Router.memory_request(
+          :responses,
+          %{model: model, input: "hello", stream: true},
+          [],
+          &send(owner, {:memory_chunk, &1})
+        )
+      end)
+
+    assert_push("api_request", %{"timeout_ms" => 3_600_000} = payload)
+    assert :ok = ApiForwarder.request(c.forwarder, payload)
+    assert %{status: 200} = complete(task, c)
+    assert_received {:memory_chunk, "data: " <> _}
   end
 
   for {api, path, family, stream?} <- [

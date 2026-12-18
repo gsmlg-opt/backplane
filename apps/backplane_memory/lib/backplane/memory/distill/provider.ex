@@ -2,11 +2,8 @@ defmodule Backplane.Memory.Distill.Provider do
   @moduledoc """
   Agent-runtime provider adapter backed by `Backplane.Memory.LLM.ChatClient`.
 
-  Converts canonical runtime history to chat-completions messages, performs one
-  non-streaming completion and returns normalized events. Assistant tool calls
-  are carried as `:tool_call` content blocks on the completed message, so the
-  runtime stores them in history and they convert back into `tool_calls` on the
-  next request.
+  Converts runtime history to portable protocol messages. Tool calls are kept
+  in the assistant history for the next Responses or Messages request.
 
   Context keys: `:chat_client` (module, default `ChatClient`) and `:chat_opts`
   (keyword passed to `complete/3`).
@@ -21,7 +18,7 @@ defmodule Backplane.Memory.Distill.Provider do
   def stream(request, context) do
     client = Map.get(context, :chat_client, ChatClient)
     opts = Map.get(context, :chat_opts, [])
-    messages = Enum.map(Map.get(request, :messages, []), &to_chat/1)
+    messages = Enum.map(Map.get(request, :messages, []), &to_message/1)
 
     case client.complete(messages, Map.get(request, :tools, []), opts) do
       {:ok, response} -> completed_events(response)
@@ -30,7 +27,7 @@ defmodule Backplane.Memory.Distill.Provider do
   end
 
   defp completed_events(%{content: content, tool_calls: calls} = response) do
-    usage = normalize_usage(Map.get(response, :usage))
+    usage = Map.get(response, :usage)
 
     [%{type: :response_started}] ++
       Enum.map(calls, &%{type: :tool_call_completed, tool_call: &1}) ++
@@ -50,76 +47,30 @@ defmodule Backplane.Memory.Distill.Provider do
     text ++ Enum.map(calls, &Map.put(&1, :type, :tool_call))
   end
 
-  defp normalize_usage(usage) when is_map(usage) do
+  defp to_message(%{role: :tool} = message) do
     %{
-      input_tokens: count(usage["prompt_tokens"]),
-      cached_tokens: count(get_in(usage, ["prompt_tokens_details", "cached_tokens"])),
-      output_tokens: count(usage["completion_tokens"]),
-      reasoning_tokens: count(get_in(usage, ["completion_tokens_details", "reasoning_tokens"]))
+      role: :tool,
+      tool_call_id: message.tool_call_id,
+      content: blocks(tool_result_text(message.result))
     }
   end
 
-  defp normalize_usage(_), do: nil
-
-  defp count(value) when is_integer(value) and value >= 0, do: value
-  defp count(_), do: nil
-
-  # -- runtime history -> chat-completions messages --------------------------
-
-  defp to_chat(%{role: role} = message), do: to_chat(to_string(role), message)
-
-  defp to_chat("assistant", message) do
-    blocks = blocks(Map.get(message, :content))
-    calls = for %{type: :tool_call} = block <- blocks, do: chat_tool_call(block)
-    text = text(blocks)
-
-    base = %{
-      "role" => "assistant",
-      "content" => if(calls != [] and text == "", do: nil, else: text)
-    }
-
-    if calls == [], do: base, else: Map.put(base, "tool_calls", calls)
-  end
-
-  defp to_chat("tool", message) do
-    %{
-      "role" => "tool",
-      "tool_call_id" => Map.get(message, :tool_call_id),
-      "content" => tool_result_text(Map.get(message, :result))
-    }
-  end
-
-  defp to_chat(role, message),
-    do: %{"role" => role, "content" => text(blocks(Map.get(message, :content)))}
+  defp to_message(%{role: role, content: content}), do: %{role: role, content: blocks(content)}
 
   defp blocks(content) when is_binary(content), do: [%{type: :text, text: content}]
   defp blocks(content) when is_list(content), do: Enum.map(content, &block/1)
   defp blocks(_), do: []
 
-  defp block(%{type: :tool_call, tool_call: call}) when is_map(call),
-    do: Map.put(call, :type, :tool_call)
+  defp block(%{type: :tool_call, tool_call: call}), do: block(Map.put(call, :type, :tool_call))
 
-  defp block(block) when is_map(block), do: block
+  defp block(%{type: :tool_call, id: id, name: name} = call) do
+    args = Map.get(call, :arguments) || %{}
+    raw = if is_binary(args), do: {:json, args}, else: {:structured, args}
+    %{type: :tool_call, tool_call: %{id: id, name: name, raw_arguments: raw}}
+  end
+
+  defp block(%{type: :text, text: text}), do: %{type: :text, text: text}
   defp block(text) when is_binary(text), do: %{type: :text, text: text}
-  defp block(_), do: %{}
-
-  defp text(blocks) do
-    Enum.map_join(blocks, "", fn
-      %{type: :text, text: text} when is_binary(text) -> text
-      _ -> ""
-    end)
-  end
-
-  defp chat_tool_call(%{id: id, name: name} = call) do
-    arguments =
-      case Map.get(call, :arguments) do
-        args when is_binary(args) -> args
-        args when is_map(args) -> Formata.JSON.encode!(args)
-        _ -> "{}"
-      end
-
-    %{"id" => id, "type" => "function", "function" => %{"name" => name, "arguments" => arguments}}
-  end
 
   defp tool_result_text(%{is_error: true} = result),
     do: encode(%{"error" => error_map(Map.get(result, :error))})
@@ -128,7 +79,7 @@ defmodule Backplane.Memory.Distill.Provider do
 
   defp tool_result_text(%{content: content}) when is_list(content) do
     if Enum.all?(content, &match?(%{type: :text}, &1)),
-      do: text(content),
+      do: Enum.map_join(content, "", & &1.text),
       else: encode(content)
   end
 

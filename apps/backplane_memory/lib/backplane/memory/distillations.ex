@@ -45,7 +45,10 @@ defmodule Backplane.Memory.Distillations do
         ]
       )
 
-    repo().insert_all(Distillation, [attrs], on_conflict: on_conflict, conflict_target: :subject_id)
+    repo().insert_all(Distillation, [attrs],
+      on_conflict: on_conflict,
+      conflict_target: :subject_id
+    )
 
     {:ok, repo().get!(Distillation, subject_id)}
   end
@@ -129,7 +132,13 @@ defmodule Backplane.Memory.Distillations do
   def fail(subject_id, reason) do
     Logger.warning("memory distillation failed subject=#{subject_id}: #{reason}")
     now = now()
-    update_row(subject_id, status: "failed", last_error: reason, finished_at: now, updated_at: now)
+
+    update_row(subject_id,
+      status: "failed",
+      last_error: reason,
+      finished_at: now,
+      updated_at: now
+    )
   end
 
   @spec block_due(DateTime.t(), String.t()) :: non_neg_integer()
@@ -153,7 +162,13 @@ defmodule Backplane.Memory.Distillations do
     count
   end
 
-  @doc "Resets running rows whose heartbeat (claim or last completed chunk) is older than `older_than`."
+  @doc "Keep an active chunk claimed without advancing its progress."
+  def heartbeat(subject_id) do
+    from(d in Distillation, where: d.subject_id == ^subject_id and d.status == "running")
+    |> repo().update_all(set: [heartbeat_at: now()])
+  end
+
+  @doc "Resets running rows whose heartbeat is older than `older_than`."
   @spec reset_stale_running(DateTime.t()) :: non_neg_integer()
   def reset_stale_running(older_than) do
     {count, _} =
@@ -175,7 +190,9 @@ defmodule Backplane.Memory.Distillations do
       from(d in Distillation,
         where: d.subject_id == ^subject_id and d.status in ["failed", "blocked", "completed"]
       )
-      |> repo().update_all(set: [status: "pending", due_at: now, last_error: nil, updated_at: now])
+      |> repo().update_all(
+        set: [status: "pending", due_at: now, last_error: nil, updated_at: now]
+      )
 
     case {count, repo().get(Distillation, subject_id)} do
       {1, %Distillation{} = row} -> {:ok, row}

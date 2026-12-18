@@ -101,7 +101,18 @@ A background memory agent turns captured sessions into records.
   `memory.distill_delay_seconds`. A reopened session returns to `pending`.
 - **Scheduler and worker**: a scheduler claims due rows (at most
   `memory.distill_max_concurrency` running) and runs each through the memory
-  agent over the proxy using `memory.llm_model`.
+  agent over the in-process proxy using `memory.llm_model`. The worker refreshes
+  the claim every minute during a long chunk. Only a completed chunk advances
+  the progress watermark.
+- **Processing API** selects native Responses (`responses`, the default) or
+  Messages (`messages`) through `memory.llm_api`. Choose a model that supports
+  the selected protocol and tool calls. Switching APIs keeps the saved model
+  and marks it unavailable if the new route cannot serve it.
+- **Timeouts** apply separately to each streamed model request. The first text,
+  reasoning or tool output must arrive within 600 seconds. HTTP headers and SSE
+  keepalives do not count. After that, only the one-hour limit measured from
+  request start applies. A new tool round starts a new request. Host-backed
+  routes require a Host Agent that accepts the one-hour request budget.
 - **Modes**: `distill` for a fresh session; `review` when the agent already
   wrote records for it, so it reconciles instead of duplicating.
 - **Chunking**: long sessions are split into event chunks, one agent run each;
@@ -112,10 +123,10 @@ A background memory agent turns captured sessions into records.
   `Records.replace/2`, worklogs are append-only.
 - **Failures are never silent**: a failed or blocked run stores `last_error`
   and logs a warning. A missing `memory.llm_model` marks due rows `blocked`
-  (`memory.llm_model not configured`); setting it unblocks them. The admin
-  Overview shows alerts for failed/blocked counts; the Sessions page shows
-  status, mode, error and records written, with a manual Retry.
-- **Settings**: `memory.llm_model`, `memory.distill_delay_seconds`,
+  (`memory.llm_model not configured`). Setting it unblocks them. The admin
+  Overview shows failed and blocked counts. In Sessions, the error icon opens
+  a dialog with the stored error. Retry resumes after the last completed chunk.
+- **Settings** include `memory.llm_api`, `memory.llm_model`, `memory.distill_delay_seconds`,
   `memory.distill_max_concurrency` (Config page).
 
 ## Recall

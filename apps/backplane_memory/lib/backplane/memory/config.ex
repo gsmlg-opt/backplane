@@ -23,6 +23,7 @@ defmodule Backplane.Memory.Config do
 
   @editable_settings [
     {"services.memory.enabled", "Memory service", :boolean, nil, nil, :service_enabled?},
+    {"memory.llm_api", "Processing API", :llm_api, nil, nil, :llm_api},
     {"memory.llm_model", "Processing model", :model, nil, nil, :llm_model},
     {"memory.embed_model", "Embedding model", :model, nil, nil, :embed_model},
     {@session_stale_after_seconds, "Stale session seconds", :integer, 60, 10_800,
@@ -138,6 +139,9 @@ defmodule Backplane.Memory.Config do
   defp parse_setting(value, {:boolean, nil, nil}) when value in [true, "true"], do: {:ok, true}
   defp parse_setting(value, {:boolean, nil, nil}) when value in [false, "false"], do: {:ok, false}
 
+  defp parse_setting(value, {:llm_api, nil, nil}) when value in ["responses", "messages"],
+    do: {:ok, value}
+
   defp parse_setting(value, {:integer, minimum, maximum}) do
     with {:ok, integer} <- parse_integer(value),
          true <- integer >= minimum and integer <= maximum do
@@ -177,6 +181,14 @@ defmodule Backplane.Memory.Config do
   defp value_class(_value), do: "other"
 
   def service_enabled?, do: enabled?("services.memory.enabled")
+
+  def llm_api do
+    case Settings.get("memory.llm_api") do
+      "messages" -> "messages"
+      _ -> "responses"
+    end
+  end
+
   def llm_model, do: normalized_setting("memory.llm_model")
   def embed_model, do: normalized_setting("memory.embed_model")
 
@@ -202,11 +214,12 @@ defmodule Backplane.Memory.Config do
     if embed_model(), do: "Used for both indexing and search", else: "No model selected"
   end
 
-  defp setting_reason("memory.llm_model" = key) do
-    if normalized_setting(key),
-      do: "Selected route; provider resolution and last request status shown below",
-      else: "No model selected"
-  end
+  defp setting_reason("memory.llm_api"),
+    do:
+      "Wait up to 600 seconds for the first token. Each connection can stay open for up to one hour."
+
+  defp setting_reason("memory.llm_model"),
+    do: if(llm_model(), do: "Model used for distillation", else: "No model selected")
 
   defp setting_reason(_key), do: "Effective policy shown"
 

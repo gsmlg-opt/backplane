@@ -22,7 +22,10 @@ defmodule Backplane.LLM.HostProxy do
              "headers" => request_headers(conn, auth_headers),
              "body" => body
            },
-           {:ok, id} <- Transport.open(service.host_id, service.id, service.revision, payload) do
+           {:ok, id} <-
+             Transport.open(service.host_id, service.id, service.revision, payload,
+               timeout: timeout(conn)
+             ) do
         monitor = Process.monitor(Transport)
 
         try do
@@ -38,6 +41,11 @@ defmodule Backplane.LLM.HostProxy do
   catch
     :exit, _reason -> error(conn, :not_connected)
   end
+
+  defp timeout(%{adapter: {Backplane.LLM.MemoryStream, _}}),
+    do: Backplane.LLM.MemoryStream.connection_timeout()
+
+  defp timeout(_), do: @idle_timeout
 
   defp receive_headers(conn, id, monitor, opts) do
     receive do
@@ -74,7 +82,7 @@ defmodule Backplane.LLM.HostProxy do
       {:DOWN, ^monitor, :process, _pid, _reason} ->
         error(conn, :not_connected)
     after
-      @idle_timeout -> error(conn, :timeout)
+      timeout(conn) -> error(conn, :timeout)
     end
   end
 
@@ -111,7 +119,7 @@ defmodule Backplane.LLM.HostProxy do
         _ = finish_host_stream_mapper(mapper_state, :not_connected)
         error(conn, :not_connected)
     after
-      @idle_timeout ->
+      timeout(conn) ->
         _ = finish_host_stream_mapper(mapper_state, :timeout)
         error(conn, :timeout)
     end

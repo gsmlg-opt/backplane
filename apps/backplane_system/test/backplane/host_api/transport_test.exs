@@ -36,6 +36,23 @@ defmodule Backplane.HostApi.TransportTest do
     assert {:error, :invalid_response} = deliver(c, id, chunk(1, "late"), :late)
   end
 
+  test "only Responses and Messages can request up to an hour", c do
+    for api <- ~w(openai_responses anthropic_messages) do
+      request = Map.put(payload(), "api", api)
+
+      assert {:ok, id} =
+               Transport.open("host", "service", 1, request, server: c.server, timeout: 3_600_000)
+
+      assert_receive {:channel, _, {:host_api_request, ^id, %{"timeout_ms" => 3_600_000}}}
+
+      assert {:error, :invalid_request} =
+               Transport.open("host", "service", 1, request, server: c.server, timeout: 3_600_001)
+    end
+
+    assert {:error, :invalid_request} =
+             Transport.open("host", "service", 1, payload(), server: c.server, timeout: 300_001)
+  end
+
   test "v2 binds raw bytes, response version, backpressure and ownership to this connection", c do
     :ok = Transport.connect("host", c.channel, "host_api.v2", c.server)
     :ok = Transport.ready("host", c.channel, %{"service" => 1}, c.server)

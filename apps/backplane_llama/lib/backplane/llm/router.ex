@@ -41,6 +41,7 @@ defmodule Backplane.LLM.Router do
   alias Backplane.Embedding
   alias Backplane.Endpoints
   alias Backplane.Endpoints.Endpoint
+  alias Backplane.LLM.MemoryStream
   alias Backplane.LLM.ModelCatalog
 
   alias Backplane.Audio.{
@@ -605,8 +606,9 @@ defmodule Backplane.LLM.Router do
   end
 
   @doc "In-process Memory calls only. Public requests always enter through the authenticated router."
-  def memory_request(operation, params, headers) when operation in [:chat, :embedding] do
-    path = if operation == :chat, do: "/v1/chat/completions", else: "/v1/embeddings"
+  def memory_request(operation, params, headers, on_chunk \\ nil)
+      when operation in [:responses, :messages, :embedding] do
+    path = if operation == :embedding, do: "/v1/embeddings", else: "/v1/#{operation}"
     body = Formata.JSON.encode!(params)
 
     conn =
@@ -618,10 +620,12 @@ defmodule Backplane.LLM.Router do
     conn =
       Enum.reduce(headers, conn, fn {key, value}, conn -> put_req_header(conn, key, value) end)
 
+    conn = if on_chunk, do: MemoryStream.attach(conn, on_chunk), else: conn
+
     result =
       case operation do
-        :chat -> proxy_request(conn, :openai_chat_completions)
         :embedding -> proxy_embedding_request(conn)
+        _ -> proxy_request(conn, ProtocolRoute.client_protocol(path))
       end
 
     case Formata.JSON.decode(result.resp_body) do
@@ -1154,6 +1158,18 @@ defmodule Backplane.LLM.Router do
        ) do
     api_type = api_type(client_protocol)
     stream? = is_stream_request?(rewritten_body)
+
+    upstream =
+      if conn.private[:backplane_internal] do
+        %{
+          upstream
+          | first_byte_timeout: MemoryStream.first_token_timeout(),
+            response_stream_idle_timeout: :infinity,
+            request_timeout: MemoryStream.connection_timeout()
+        }
+      else
+        upstream
+      end
 
     access =
       access

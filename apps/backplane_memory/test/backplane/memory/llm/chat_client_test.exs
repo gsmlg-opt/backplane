@@ -26,79 +26,155 @@ defmodule Backplane.Memory.LLM.ChatClientTest do
   defp respond(status, body) when is_binary(body), do: HTTP.Test.response(status, body)
   defp respond(status, body), do: HTTP.Test.json(body, status)
 
-  test "posts a non-streaming chat request with tools and decodes tool calls" do
+  defp sse(events), do: Enum.map_join(events, &("data: " <> Formata.JSON.encode!(&1) <> "\n\n"))
+
+  @messages [
+    %{role: :system, content: [%{type: :text, text: "remember"}]},
+    %{role: :user, content: [%{type: :text, text: "go"}]},
+    %{
+      role: :assistant,
+      content: [
+        %{
+          type: :tool_call,
+          tool_call: %{id: "c1", name: "read_chunk", raw_arguments: {:structured, %{}}}
+        }
+      ]
+    },
+    %{role: :tool, tool_call_id: "c1", content: [%{type: :text, text: "result"}]}
+  ]
+
+  test "Responses streams function calls and replays tool history without a gateway token" do
+    parent = self()
+
+    call = %{
+      type: "function_call",
+      id: "fc_2",
+      call_id: "c2",
+      name: "write_memory",
+      arguments: ~s({"kind":"fact"})
+    }
+
+    adapter = fn request ->
+      send(parent, {:request, request})
+
+      respond(
+        200,
+        sse([
+          %{type: "response.output_item.added", output_index: 0, item: %{call | arguments: ""}},
+          %{
+            type: "response.function_call_arguments.delta",
+            item_id: "fc_2",
+            delta: call.arguments
+          },
+          %{type: "response.output_item.done", output_index: 0, item: call},
+          %{
+            type: "response.completed",
+            response: %{
+              status: "completed",
+              output: [call],
+              usage: %{input_tokens: 10, output_tokens: 4}
+            }
+          }
+        ])
+      )
+    end
+
+    assert {:ok,
+            %{
+              content: nil,
+              tool_calls: [%{id: "c2", name: "write_memory", arguments: %{"kind" => "fact"}}],
+              usage: %{input_tokens: 10, output_tokens: 4}
+            }} =
+             ChatClient.complete(@messages, @tools, [model: @model] ++ stub(adapter))
+
+    assert_received {:request, request}
+    assert request.url.path == "/v1/responses"
+    assert HTTP.Headers.get_all(request.headers, "x-backplane-memory-capture") == ["skip"]
+    assert HTTP.Headers.get_all(request.headers, "x-backplane-memory-origin") == ["agent"]
+    assert HTTP.Headers.get_all(request.headers, "authorization") == []
+    body = Formata.JSON.decode!(IO.iodata_to_binary(request.body))
+    assert body["stream"] and body["store"] == false
+    assert body["instructions"] == "remember"
+
+    assert [
+             %{"role" => "user"},
+             %{"type" => "function_call", "call_id" => "c1"},
+             %{"type" => "function_call_output", "call_id" => "c1", "output" => "result"}
+           ] = body["input"]
+
+    assert [%{"name" => "write_memory", "type" => "function", "parameters" => %{}}] =
+             body["tools"]
+
+    refute Map.has_key?(body, "messages")
+  end
+
+  test "Messages uses native system, tool_use and tool_result blocks and split usage" do
+    saved = :ets.lookup(@settings_table, "memory.llm_api")
+
+    on_exit(fn ->
+      :ets.delete(@settings_table, "memory.llm_api")
+      :ets.insert(@settings_table, saved)
+    end)
+
+    :ets.insert(@settings_table, {"memory.llm_api", "messages"})
     parent = self()
 
     adapter = fn request ->
       send(parent, {:request, request})
 
-      respond(200, %{
-        "choices" => [
+      respond(
+        200,
+        sse([
+          %{type: "message_start", message: %{usage: %{input_tokens: 11}}},
           %{
-            "message" => %{
-              "role" => "assistant",
-              "content" => nil,
-              "tool_calls" => [
-                %{
-                  "id" => "call_1",
-                  "type" => "function",
-                  "function" => %{"name" => "write_memory", "arguments" => ~s({"kind":"fact"})}
-                },
-                %{
-                  "id" => "call_2",
-                  "type" => "function",
-                  "function" => %{"name" => "write_memory", "arguments" => "{not json"}
-                }
-              ]
-            }
-          }
-        ],
-        "usage" => %{"prompt_tokens" => 10, "completion_tokens" => 4}
-      })
+            type: "content_block_start",
+            index: 0,
+            content_block: %{type: "tool_use", id: "c2", name: "write_memory", input: %{}}
+          },
+          %{
+            type: "content_block_delta",
+            index: 0,
+            delta: %{type: "input_json_delta", partial_json: ~s({"kind":"fact"})}
+          },
+          %{type: "content_block_stop", index: 0},
+          %{type: "message_delta", delta: %{stop_reason: "tool_use"}, usage: %{output_tokens: 9}},
+          %{type: "message_stop"}
+        ])
+      )
     end
 
-    messages = [%{"role" => "user", "content" => "hi"}]
-
-    assert {:ok, %{content: nil, tool_calls: calls, usage: usage}} =
-             ChatClient.complete(messages, @tools, [model: @model] ++ stub(adapter))
-
-    assert calls == [
-             %{id: "call_1", name: "write_memory", arguments: %{"kind" => "fact"}},
-             %{id: "call_2", name: "write_memory", arguments: %{"_invalid_json" => "{not json"}}
-           ]
-
-    assert usage == %{"prompt_tokens" => 10, "completion_tokens" => 4}
+    assert {:ok,
+            %{
+              tool_calls: [%{id: "c2", name: "write_memory", arguments: %{"kind" => "fact"}}],
+              usage: %{input_tokens: 11, output_tokens: 9}
+            }} =
+             ChatClient.complete(@messages, @tools, [model: @model] ++ stub(adapter))
 
     assert_received {:request, request}
-    assert request.url.path == "/v1/chat/completions"
-    assert HTTP.Headers.get_all(request.headers, "x-backplane-memory-capture") == ["skip"]
-    assert HTTP.Headers.get_all(request.headers, "x-backplane-memory-origin") == ["agent"]
-
+    assert request.url.path == "/v1/messages"
     body = Formata.JSON.decode!(IO.iodata_to_binary(request.body))
-    assert body["stream"] == false
-    assert body["model"] == @model
-    assert body["tool_choice"] == "auto"
-    assert body["messages"] == messages
+    assert body["stream"] and body["max_tokens"] > 0
+    assert [%{"text" => "remember"}] = body["system"]
 
-    assert body["tools"] == [
-             %{
-               "type" => "function",
-               "function" => %{
-                 "name" => "write_memory",
-                 "description" => "Store a memory",
-                 "parameters" => %{"type" => "object", "properties" => %{}}
-               }
-             }
-           ]
+    assert [
+             %{"role" => "user"},
+             %{"role" => "assistant", "content" => [%{"type" => "tool_use", "id" => "c1"}]},
+             %{"role" => "user", "content" => [%{"type" => "tool_result", "tool_use_id" => "c1"}]}
+           ] = body["messages"]
+
+    assert [%{"input_schema" => %{}, "name" => "write_memory"}] = body["tools"]
+    refute Map.has_key?(body, "input")
   end
 
-  test "returns plain content without tool calls" do
-    adapter = fn _request ->
-      respond(200, %{"choices" => [%{"message" => %{"content" => "done"}}]})
+  test "rejects incomplete SSE and malformed tool calls without dispatching tools" do
+    for event <- [
+          %{type: "response.created"},
+          %{type: "response.output_item.added", item: %{type: "function_call", name: "x"}}
+        ] do
+      adapter = fn _ -> respond(200, sse([event])) end
+      assert {:error, error} = ChatClient.complete([], @tools, [model: @model] ++ stub(adapter))
+      assert error =~ @model
     end
-
-    assert {:ok, %{content: "done", tool_calls: [], usage: nil}} =
-             ChatClient.complete([], @tools, [model: @model] ++ stub(adapter))
   end
 
   test "maps HTTP errors to a readable string naming the model and status" do
@@ -119,24 +195,6 @@ defmodule Backplane.Memory.LLM.ChatClientTest do
 
     assert message ==
              "LLM proxy returned HTTP 422 for model #{@model}: " <> String.slice(body, 0, 300)
-  end
-
-  test "reports a response without choices" do
-    adapter = fn _request -> respond(200, %{"choices" => []}) end
-
-    assert {:error, "LLM response for model #{@model} had no choices"} ==
-             ChatClient.complete([], @tools, [model: @model] ++ stub(adapter))
-  end
-
-  test "reports a malformed tool call instead of passing it on" do
-    adapter = fn _request ->
-      respond(200, %{
-        "choices" => [%{"message" => %{"tool_calls" => [%{"function" => %{"name" => "x"}}]}}]
-      })
-    end
-
-    assert {:error, "LLM response for model #{@model} had a malformed tool call"} ==
-             ChatClient.complete([], @tools, [model: @model] ++ stub(adapter))
   end
 
   test "reports an unreachable proxy" do

@@ -182,7 +182,7 @@ defmodule Backplane.Admin.MemoryConfigLive do
       <p class="mt-5 mb-3 text-sm text-on-surface-variant">{dngettext("admin", "1 setting", "%{count} settings", length(@entries))}</p>
       <.dm_settings_list :if={@entries != []} id="memory-config-table">
         <.dm_settings_section :for={entry <- @entries} id={"memory-setting-#{form_id(entry.key)}"} title={entry.label} description={entry.key}>
-          <.dm_settings_tile title={dgettext("admin", "Configured value")} description={display(entry.configured)} stacked={entry.type == :model}>
+          <.dm_settings_tile title={dgettext("admin", "Configured value")} description={configured_value(entry)} stacked={entry.type in [:model, :llm_api]}>
             <:trailing>
               <.form id={"memory-config-form-#{form_id(entry.key)}"} for={%{}} phx-submit="set-setting" class="flex w-full min-w-0 flex-wrap items-center justify-end gap-3">
                 <input type="hidden" name="setting[key]" value={entry.key} />
@@ -190,9 +190,9 @@ defmodule Backplane.Admin.MemoryConfigLive do
                   <.dm_switch :if={entry.type == :boolean}
                     id={"memory-config-value-#{form_id(entry.key)}"} name="setting[value]"
                     label={entry.label} label_class="sr-only" checked={entry.configured == true} disabled={!@authorized?} />
-                  <.dm_select :if={entry.type == :model}
+                  <.dm_select :if={entry.type in [:model, :llm_api]}
                     id={"memory-config-value-#{form_id(entry.key)}"} name="setting[value]"
-                    label={entry.label} label_class="sr-only" options={entry.options} value={form_value(entry.configured)} disabled={!@authorized?} />
+                    label={entry.label} label_class="sr-only" options={entry.options} value={form_value(entry.effective)} disabled={!@authorized?} />
                   <.dm_input :if={entry.type in [:integer, :float]}
                     id={"memory-config-value-#{form_id(entry.key)}"} name="setting[value]" label={entry.label} label_class="sr-only"
                     type="number" step={if entry.type == :float, do: "any", else: "1"}
@@ -222,7 +222,8 @@ defmodule Backplane.Admin.MemoryConfigLive do
   defp entries(query) do
     normalized = String.downcase(query || "")
 
-    models = model_options()
+    api = Config.llm_api()
+    models = model_options(api)
 
     Config.editable_settings()
     |> Enum.map(fn entry ->
@@ -230,6 +231,9 @@ defmodule Backplane.Admin.MemoryConfigLive do
         case entry.type do
           :boolean ->
             [{"true", "true"}, {"false", "false"}]
+
+          :llm_api ->
+            [{"responses", "Responses"}, {"messages", "Messages"}]
 
           :model ->
             choices = if entry.key == @embedding_model_key, do: embedding_options(), else: models
@@ -240,7 +244,7 @@ defmodule Backplane.Admin.MemoryConfigLive do
         end
 
       entry = Map.merge(entry, %{options: options, profile: embedding_profile(entry)})
-      Map.put(entry, :route_status, route_status(entry))
+      Map.put(entry, :route_status, route_status(entry, api, models))
     end)
     |> Enum.filter(fn entry ->
       normalized == "" or String.contains?(String.downcase(entry.label), normalized) or
@@ -346,9 +350,15 @@ defmodule Backplane.Admin.MemoryConfigLive do
         "Could not verify the output size. Check the embedding provider and try again."
       )
 
-  defp model_options do
+  defp surface("responses"), do: :openai
+  defp surface("messages"), do: :anthropic
+
+  defp model_options(api) do
+    protocol = Backplane.LLM.ProtocolRoute.client_protocol("/v1/" <> api)
+
     routes =
-      Backplane.LLM.ProviderModelSurface.list_enabled(:openai)
+      Backplane.LLM.ProviderModelSurface.list_enabled(surface(api))
+      |> Enum.filter(&(protocol in &1.provider_api.native_protocols))
       |> Enum.map(fn surface ->
         model = surface.provider_model
         value = model.provider.name <> "/" <> model.model
@@ -356,10 +366,9 @@ defmodule Backplane.Admin.MemoryConfigLive do
       end)
 
     aliases =
-      Enum.map(
-        Backplane.LLM.ModelAlias.list(),
-        &{&1.alias, dgettext("admin", "%{name} (alias)", name: &1.alias)}
-      )
+      Backplane.LLM.ModelAlias.list()
+      |> Enum.filter(&List.keymember?(routes, &1.target, 0))
+      |> Enum.map(&{&1.alias, dgettext("admin", "%{name} (alias)", name: &1.alias)})
 
     [{"", dgettext("admin", "No model")} | Enum.sort(Enum.uniq(routes ++ aliases))]
   end
@@ -383,7 +392,7 @@ defmodule Backplane.Admin.MemoryConfigLive do
 
   defp with_current(options, _), do: options
 
-  defp route_status(%{key: key, effective: model, profile: profile})
+  defp route_status(%{key: key, effective: model, profile: profile}, _api, _models)
        when key == @embedding_model_key and is_binary(model) do
     case Backplane.Embedding.resolve_model(model) do
       {:ok, provider, raw_model} when is_integer(profile.dimensions) ->
@@ -405,27 +414,31 @@ defmodule Backplane.Admin.MemoryConfigLive do
     end
   end
 
-  defp route_status(%{type: :model, effective: model}) when is_binary(model) do
-    case Backplane.LLM.ModelResolver.resolve(:openai, model) do
-      {:ok, provider, raw_model} ->
-        dgettext(
-          "admin",
-          "Route resolved: %{provider} / %{model}; request health unverified",
-          provider: provider.name,
-          model: raw_model
-        )
-
+  defp route_status(%{type: :model, effective: model}, api, models) when is_binary(model) do
+    with {:ok, provider, raw_model} <- Backplane.LLM.ModelResolver.resolve(surface(api), model),
+         true <- List.keymember?(models, provider.name <> "/" <> raw_model, 0) do
+      dgettext(
+        "admin",
+        "Route resolved: %{provider} / %{model}; request health unverified",
+        provider: provider.name,
+        model: raw_model
+      )
+    else
       _ ->
-        dgettext(
-          "admin",
-          "Blocked: selected model has no enabled OpenAI-compatible provider route"
+        dgettext("admin", "Blocked: selected model has no enabled %{api} provider route",
+          api: String.capitalize(api)
         )
     end
   end
 
-  defp route_status(_), do: nil
+  defp route_status(_, _, _), do: nil
   defp form_value(nil), do: ""
   defp form_value(value), do: to_string(value)
+
+  defp configured_value(%{type: :llm_api, configured: nil}),
+    do: dgettext("admin", "Default (Responses)")
+
+  defp configured_value(entry), do: display(entry.configured)
 
   defp display(value) when is_binary(value), do: value
   defp display(value), do: inspect(value)

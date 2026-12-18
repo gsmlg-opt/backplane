@@ -53,6 +53,19 @@ defmodule Backplane.LLM.ResponseRouteTest do
     assert Repo.aggregate(ResponseRoute, :count) == 0
   end
 
+  test "internal Memory owns its Responses independently of public client identity", ctx do
+    public =
+      Plug.Test.conn(:post, "/v1/responses")
+      |> Plug.Conn.put_req_header("x-backplane-memory-origin", "agent")
+
+    memory = Plug.Conn.put_private(public, :backplane_internal, true)
+    assert {:ok, route} = ResponseRoute.admit(memory, ctx.provider, ctx.api)
+    assert :ok = ResponseRoute.bind(route, "resp_memory", "completed")
+    assert {:ok, _, _, _} = ResponseRoute.lookup(memory, "resp_memory")
+    assert {:error, :responses_identity_required} = ResponseRoute.lookup(public, "resp_memory")
+    assert {:error, :response_not_found} = ResponseRoute.lookup(ctx.conn, "resp_memory")
+  end
+
   test "original API target is retained without URL credentials or query secrets", ctx do
     {:ok, api} =
       ProviderApi.update(ctx.api, %{

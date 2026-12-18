@@ -31,8 +31,13 @@ defmodule Backplane.Memory.ProxyAuthTest do
         "/v1/embeddings" ->
           HTTP.Test.json(%{"data" => [%{"index" => 0, "embedding" => List.duplicate(0.1, 2560)}]})
 
-        "/v1/chat/completions" ->
-          HTTP.Test.json(%{"choices" => [%{"message" => %{"content" => "ok"}}]})
+        "/v1/responses" ->
+          HTTP.Test.response(200, """
+          data: {"type":"response.output_text.delta","delta":"ok"}
+
+          data: {"type":"response.completed","response":{"status":"completed","output":[]}}
+
+          """)
       end
     end)
 

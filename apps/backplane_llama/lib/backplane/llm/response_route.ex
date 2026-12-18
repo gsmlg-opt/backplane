@@ -181,6 +181,10 @@ defmodule Backplane.LLM.ResponseRoute do
   defp safe_status(status) when status in @statuses, do: status
   defp safe_status(_status), do: "in_progress"
 
+  # Only Router.memory_request sets this private flag. Request headers are untrusted.
+  defp owner_hash(%Plug.Conn{private: %{backplane_internal: true}}),
+    do: {:ok, digest({:internal, :memory})}
+
   defp owner_hash(%Plug.Conn{assigns: %{resource_auth: auth}}) do
     case auth do
       %{kind: :client_token, client_id: client} when is_binary(client) and client != "" ->

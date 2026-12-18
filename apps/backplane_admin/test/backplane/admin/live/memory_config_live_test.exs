@@ -144,6 +144,7 @@ defmodule Backplane.Admin.MemoryConfigLiveTest do
       Backplane.LLM.ProviderApi.create(%{
         provider_id: provider.id,
         api_surface: :openai,
+        native_protocols: [:openai_responses],
         base_url: "https://example.invalid/v1"
       })
 
@@ -242,7 +243,7 @@ defmodule Backplane.Admin.MemoryConfigLiveTest do
   test "model readiness is explicit and unavailable selected models remain visible", %{conn: conn} do
     :ets.insert(:backplane_settings, {"memory.llm_model", "missing-provider/model"})
     {:ok, view, _} = live(conn, "/memory/config?q=Processing+model")
-    assert has_element?(view, "#route-memory-llm_model", "no enabled OpenAI-compatible")
+    assert has_element?(view, "#route-memory-llm_model", "no enabled Responses")
     assert has_element?(view, "option[value='missing-provider/model']", "unavailable")
     assert render(view) =~ "persisted across restart"
 
@@ -252,6 +253,52 @@ defmodule Backplane.Admin.MemoryConfigLiveTest do
 
     assert Settings.get("memory.llm_model") == nil
     assert render(view) =~ "No model selected"
+  end
+
+  test "switching the processing API refreshes compatible routes and preserves the configured model",
+       %{conn: conn} do
+    alias Backplane.LLM.{Provider, ProviderApi, ProviderModel, ProviderModelSurface}
+    {:ok, _} = Credentials.store("memory-switch-key", "synthetic", "llm")
+    {:ok, provider} = Provider.create(%{name: "mem-switch", credential: "memory-switch-key"})
+
+    for {api, protocol, name} <- [
+          {:openai, :openai_chat_completions, "legacy"},
+          {:anthropic, :anthropic_messages, "claude"}
+        ] do
+      {:ok, surface} =
+        ProviderApi.create(%{
+          provider_id: provider.id,
+          api_surface: api,
+          native_protocols: [protocol],
+          base_url: "https://example.invalid"
+        })
+
+      {:ok, model} =
+        ProviderModel.create(%{provider_id: provider.id, model: name, source: :manual})
+
+      {:ok, _} =
+        ProviderModelSurface.create(%{provider_model_id: model.id, provider_api_id: surface.id})
+    end
+
+    :ets.insert(:backplane_settings, {"memory.llm_model", "mem-switch/claude"})
+    {:ok, view, _} = live(conn, "/memory/config")
+    select = "#memory-config-value-memory-llm_api"
+    assert has_element?(view, "#memory-setting-memory-llm_api", "Default (Responses)")
+    assert has_element?(view, "#{select} option[value=responses][selected]", "Responses")
+    assert has_element?(view, "#{select} option[value=messages]", "Messages")
+    refute has_element?(view, "#{select} option:nth-child(3)")
+    refute has_element?(view, "option[value='mem-switch/legacy']")
+    assert has_element?(view, "option[value='mem-switch/claude']", "unavailable")
+    assert has_element?(view, "#route-memory-llm_model", "no enabled Responses")
+
+    view
+    |> form("#memory-config-form-memory-llm_api", setting: %{value: "messages"})
+    |> render_submit()
+
+    assert Settings.get("memory.llm_api") == "messages"
+    assert Settings.get("memory.llm_model") == "mem-switch/claude"
+    assert has_element?(view, "#route-memory-llm_model", "Route resolved: mem-switch / claude")
+    refute has_element?(view, "option[value='mem-switch/claude']", "unavailable")
   end
 
   test "internal model calls have no gateway credential selector", %{conn: conn} do

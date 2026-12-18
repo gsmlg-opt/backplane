@@ -1,14 +1,11 @@
 defmodule Backplane.Memory.LLM.ChatClient do
-  @moduledoc """
-  Non-streaming OpenAI chat-completions client for the memory agent.
+  @moduledoc "Streamed Responses and Messages requests for Memory distillation."
 
-  Requests go through the Backplane LLM proxy with tool calling enabled. Every
-  failure is returned as a readable string naming the model where one is known.
-  """
-
+  alias Backplane.AiProtocol.{Codec, Request}
+  alias Backplane.LLM.MemoryStream
   alias Backplane.Memory.Config
+  alias Backplane.Memory.LLM.{Client, Stream}
 
-  @default_receive_timeout 120_000
   @body_preview_chars 300
 
   @type tool_call :: %{id: String.t(), name: String.t(), arguments: map()}
@@ -30,92 +27,77 @@ defmodule Backplane.Memory.LLM.ChatClient do
   end
 
   defp do_complete(messages, tools, model, opts) do
-    request_opts =
-      [
-        headers: [
-          {"x-backplane-memory-origin", "agent"},
-          {"x-backplane-memory-capture", "skip"}
-        ],
-        json: %{
-          model: model,
-          messages: messages,
-          tools: Enum.map(tools, &openai_tool/1),
-          tool_choice: "auto",
-          stream: false
-        },
-        receive_timeout: Keyword.get(opts, :receive_timeout, @default_receive_timeout),
-        retry: false
-      ] ++ Keyword.get(opts, :http_options, [])
+    {operation, codec, input, settings} = protocol(Config.llm_api(), messages)
 
-    request(request_opts, model)
+    with {:ok, request} <-
+           Request.new(%{
+             model: model,
+             input: input,
+             tools: Enum.map(tools, &tool/1),
+             settings: settings
+           }),
+         {:ok, body} <- Codec.encode_request(codec, request, stream: true),
+         {:ok, result} <- Stream.run(codec, &Client.stream(operation, options(body, opts), &1)) do
+      {:ok, result}
+    else
+      {:error, reason} -> {:error, failure(reason, model)}
+    end
   end
 
-  defp openai_tool(tool) do
+  defp protocol("responses", messages) do
+    {system, input} = Enum.split_with(messages, &(&1.role == :system))
+    instructions = for message <- system, block <- message.content, do: block.text
+
+    {:responses, :openai_responses, input,
+     %{"store" => false, "instructions" => Enum.join(instructions, "\n")}}
+  end
+
+  defp protocol("messages", messages),
+    do: {:messages, :anthropic, messages, %{"max_tokens" => 8192}}
+
+  defp tool(tool) do
     %{
-      type: "function",
-      function: %{
-        name: tool.name,
-        description: Map.get(tool, :description, ""),
-        parameters: Map.get(tool, :parameters, %{"type" => "object"})
-      }
+      name: tool.name,
+      description: Map.get(tool, :description, ""),
+      input_schema: Map.get(tool, :parameters, %{"type" => "object"})
     }
   end
 
-  defp request(request_opts, model) do
-    case Backplane.Memory.LLM.Client.post(:chat, request_opts) do
-      {:ok, %{status: 200, body: %{"choices" => [%{"message" => message} | _]} = body}}
-      when is_map(message) ->
-        with {:ok, calls} <- tool_calls(message["tool_calls"], model) do
-          {:ok,
-           %{content: content(message["content"]), tool_calls: calls, usage: usage(body["usage"])}}
-        end
-
-      {:ok, %{status: 200}} ->
-        {:error, "LLM response for model #{model} had no choices"}
-
-      {:ok, %{status: status, body: body}} ->
-        {:error, "LLM proxy returned HTTP #{status} for model #{model}: #{preview(body)}"}
-
-      {:error, reason} ->
-        {:error, "LLM proxy unreachable: #{reason_text(reason)}"}
-    end
+  defp options(body, opts) do
+    [
+      headers: [
+        {"accept", "text/event-stream"},
+        {"accept-encoding", "identity"},
+        {"x-backplane-memory-origin", "agent"},
+        {"x-backplane-memory-capture", "skip"}
+      ],
+      json: body,
+      receive_timeout: MemoryStream.connection_timeout(),
+      retry: false
+    ] ++ Keyword.get(opts, :http_options, [])
   end
 
-  defp content(text) when is_binary(text), do: text
-  defp content(_), do: nil
+  defp failure(:first_token_timeout, model),
+    do: "Timed out waiting 600 seconds for the first token from #{model}"
 
-  defp tool_calls(nil, _model), do: {:ok, []}
+  defp failure(:connection_timeout, model),
+    do: "Connection to #{model} exceeded the one-hour limit"
 
-  defp tool_calls(calls, model) when is_list(calls) do
-    Enum.reduce_while(calls, {:ok, []}, fn
-      %{"id" => id, "function" => %{"name" => name} = function}, {:ok, acc}
-      when is_binary(id) and id != "" and is_binary(name) and name != "" ->
-        call = %{id: id, name: name, arguments: decode_arguments(function["arguments"])}
-        {:cont, {:ok, acc ++ [call]}}
+  defp failure(:max_output_tokens, model),
+    do: "Model #{model} reached its output token limit before finishing"
 
-      _malformed, _acc ->
-        {:halt, {:error, "LLM response for model #{model} had a malformed tool call"}}
-    end)
-  end
+  defp failure(:refusal, model), do: "Model #{model} refused the request"
 
-  defp tool_calls(_calls, model),
-    do: {:error, "LLM response for model #{model} had a malformed tool call"}
+  defp failure({:http, status, body}, model),
+    do: "LLM proxy returned HTTP #{status} for model #{model}: #{preview(body)}"
 
-  defp decode_arguments(nil), do: %{}
-  defp decode_arguments(""), do: %{}
-  defp decode_arguments(args) when is_map(args), do: args
+  defp failure(%Backplane.HTTPClient.Error{} = error, _model),
+    do: "LLM proxy unreachable: #{reason_text(error)}"
 
-  defp decode_arguments(raw) when is_binary(raw) do
-    case Formata.JSON.decode(raw) do
-      {:ok, args} when is_map(args) -> args
-      _ -> %{"_invalid_json" => raw}
-    end
-  end
+  defp failure(%Backplane.AiProtocol.Error{message: message}, model),
+    do: "LLM protocol error for model #{model}: #{message}"
 
-  defp decode_arguments(raw), do: %{"_invalid_json" => inspect(raw)}
-
-  defp usage(usage) when is_map(usage), do: usage
-  defp usage(_), do: nil
+  defp failure(reason, model), do: "LLM stream for model #{model} ended: #{reason}"
 
   defp preview(body) when is_binary(body), do: String.slice(body, 0, @body_preview_chars)
 

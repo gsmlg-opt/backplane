@@ -5,6 +5,13 @@ defmodule Relayixir.Proxy.HttpClientTest do
 
   @auth_headers [{"proxy-authorization", "Basic " <> Base.encode64("user:secret")}]
 
+  test "an upstream can disable network idle expiry while retaining its overall deadline" do
+    opts = HttpClient.connect_options(struct!(Upstream, response_stream_idle_timeout: :infinity))
+    assert opts[:response_stream_idle_timeout] == :infinity
+    assert is_integer(opts[:timeout])
+    assert HttpClient.connect_options(%Upstream{})[:response_stream_idle_timeout] == nil
+  end
+
   test "keeps upstreams direct by default" do
     upstream = %Upstream{scheme: :https, host: "chatgpt.com", port: 443}
 

@@ -253,14 +253,22 @@ defmodule Backplane.LLM.AccessObservabilityTest do
   test "only in-process Memory calls persist the internal client label", ctx do
     alias Backplane.LLM.LogQuery
     headers = [{"x-backplane-memory-origin", "agent"}, {"x-backplane-memory-capture", "skip"}]
-    chat = %{model: ctx.openai.model, messages: [%{role: "user", content: "hi"}]}
+    responses = %{model: ctx.openai.model, input: "hi"}
+
+    messages = %{
+      model: ctx.anthropic.model,
+      messages: [%{role: "user", content: "hi"}],
+      max_tokens: 64
+    }
+
     embedding = %{model: "obs-embed/#{ctx.embedding.model.model}", input: "hello"}
 
-    assert %{status: 200} = Router.memory_request(:chat, chat, headers)
+    assert %{status: 200} = Router.memory_request(:responses, responses, headers)
+    assert %{status: 200} = Router.memory_request(:messages, messages, headers)
     assert %{status: 200} = Router.memory_request(:embedding, embedding, headers)
     flush_logs!()
     logs = LogQuery.list()
-    assert Enum.sort(Enum.map(logs, & &1.operation)) == ["chat_completions", "embeddings"]
+    assert Enum.sort(Enum.map(logs, & &1.operation)) == ["embeddings", "messages", "responses"]
 
     for log <- logs do
       assert log.metadata["client_name"] == "[internal]"
@@ -271,7 +279,7 @@ defmodule Backplane.LLM.AccessObservabilityTest do
     end
 
     conn =
-      conn(:post, "/v1/chat/completions", Formata.JSON.encode!(chat))
+      conn(:post, "/v1/responses", Formata.JSON.encode!(responses))
       |> put_req_header("content-type", "application/json")
       |> put_req_header("x-backplane-memory-origin", "agent")
       |> put_req_header("x-backplane-memory-capture", "skip")

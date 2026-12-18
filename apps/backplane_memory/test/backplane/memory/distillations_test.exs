@@ -225,6 +225,16 @@ defmodule Backplane.Memory.DistillationsTest do
       assert %{} = Distillations.for_subjects([a.subject_id])
     end
 
+    test "a heartbeat during a long chunk prevents requeue without advancing the watermark" do
+      old = DateTime.add(DateTime.utc_now(), -1800)
+      row = insert_row(%{status: "running", started_at: old, heartbeat_at: old})
+      Distillations.heartbeat(row.subject_id)
+      assert Distillations.reset_stale_running(DateTime.add(DateTime.utc_now(), -900)) == 0
+
+      assert %{status: "running", records_written: 0, distilled_through_sequence: 0} =
+               repo().get!(Distillation, row.subject_id)
+    end
+
     test "reset_stale_running and retry" do
       now = DateTime.utc_now()
       a = insert_row(%{status: "running", started_at: DateTime.add(now, -7200)})

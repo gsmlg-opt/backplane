@@ -3,7 +3,7 @@ defmodule Backplane.Memory.Distill.Agent do
   Runs the memory agent over one session chunk.
 
   Each run is a bounded `Backplane.AgentRuntime.Conversation` (ephemeral store,
-  five memory tools, `work: 40`, `run_timeout: 240_000`) owned by a task under
+  five memory tools, `work: 40`, per-request deadlines) owned by a task under
   `Backplane.Memory.Distill.TaskSupervisor`. The result counts records newly
   inserted by `write_memory` / `replace_memory`; idempotent request_key hits are
   not counted. A run that completes without ever calling `read_chunk` means the
@@ -17,12 +17,12 @@ defmodule Backplane.Memory.Distill.Agent do
   """
 
   alias Backplane.AgentRuntime.{Conversation, EphemeralStore, Error, ToolRegistry}
-  alias Backplane.Memory.Config
+  alias Backplane.LLM.MemoryStream
+  alias Backplane.Memory.{Config, Distillations}
   alias Backplane.Memory.Distill.{Prompts, ToolBackend}
 
   @work 40
-  @run_timeout 240_000
-  @receive_timeout 250_000
+  @heartbeat_interval :timer.minutes(1)
   @prompt "Process this session chunk."
 
   @spec run_chunk(map(), [map()], String.t(), keyword()) ::
@@ -33,10 +33,20 @@ defmodule Backplane.Memory.Distill.Agent do
         run(session, chunk, mode, opts)
       end)
 
-    case Task.yield(task, @receive_timeout + 5_000) || Task.shutdown(task, :brutal_kill) do
-      {:ok, result} -> result
-      {:exit, reason} -> {:error, "memory agent crashed: " <> Exception.format_exit(reason)}
-      nil -> {:error, "memory agent timed out"}
+    wait_for_chunk(task, session.subject_id)
+  end
+
+  defp wait_for_chunk(task, subject_id) do
+    case Task.yield(task, @heartbeat_interval) do
+      {:ok, result} ->
+        result
+
+      {:exit, reason} ->
+        {:error, "memory agent crashed: " <> Exception.format_exit(reason)}
+
+      nil ->
+        Distillations.heartbeat(subject_id)
+        wait_for_chunk(task, subject_id)
     end
   end
 
@@ -82,11 +92,16 @@ defmodule Backplane.Memory.Distill.Agent do
       },
       messages: [%{role: :system, content: Prompts.system(mode)}],
       work: @work,
-      run_timeout: @run_timeout
+      # Each tool round starts a new connection. The client owns the first-token
+      # deadline and the absolute connection limit, independent of tool timeouts.
+      provider_idle_timeout: MemoryStream.connection_timeout(),
+      run_timeout: :infinity
     )
   end
 
   defp await(pid, run_id, context, opts) do
+    monitor = Process.monitor(pid)
+
     with {:ok, _} <- Conversation.prompt(pid, @prompt) do
       receive do
         {:agent_runtime, ^run_id, %{type: :run_completed}} ->
@@ -95,8 +110,9 @@ defmodule Backplane.Memory.Distill.Agent do
         {:agent_runtime, ^run_id, %{type: type} = event}
         when type in [:run_failed, :run_cancelled] ->
           {:error, failure(event)}
-      after
-        @receive_timeout -> {:error, "memory agent run timed out"}
+
+        {:DOWN, ^monitor, :process, ^pid, reason} ->
+          {:error, "memory agent stopped: " <> Exception.format_exit(reason)}
       end
     else
       {:error, error} -> {:error, "memory agent prompt rejected: " <> reason(error)}
@@ -135,6 +151,12 @@ defmodule Backplane.Memory.Distill.Agent do
 
   defp failure(%{type: type, outcome: %{error: error}}) when not is_nil(error),
     do: reason(error) |> prefixed(type)
+
+  defp failure(%{outcome: %{"stop_reason" => "deadline_exceeded"}}),
+    do: "memory agent timed out (deadline_exceeded)"
+
+  defp failure(%{type: type, outcome: %{"stop_reason" => reason}}) when is_binary(reason),
+    do: prefixed(reason, type)
 
   defp failure(%{type: type}), do: prefixed("no error reported", type)
 

@@ -59,8 +59,8 @@ defmodule Backplane.HostAgent.ApiRequest do
          {:ok, method} <- request_method(api, Map.get(payload, "method", "POST")),
          {:ok, body} <- decode_body(protocol, payload),
          {:ok, headers} <- request_headers(Map.get(payload, "headers", [])),
-         timeout when is_integer(timeout) and timeout in 1..300_000 <-
-           Map.get(payload, "timeout_ms", 120_000) do
+         timeout when is_integer(timeout) <- Map.get(payload, "timeout_ms", 120_000),
+         true <- timeout in 1..max_timeout(api) do
       {:ok,
        %__MODULE__{
          protocol: protocol,
@@ -82,6 +82,9 @@ defmodule Backplane.HostAgent.ApiRequest do
   end
 
   def prepare(_payload, _services, _protocol), do: {:error, :invalid_request}
+
+  defp max_timeout(api) when api in ~w(openai_responses anthropic_messages), do: :timer.hours(1)
+  defp max_timeout(_api), do: 300_000
 
   def valid_id?(id), do: is_binary(id) and byte_size(id) in 1..128
 
@@ -108,7 +111,11 @@ defmodule Backplane.HostAgent.ApiRequest do
   defp do_run(request, push) do
     transfer = %{headers?: false, sequence: 0, bytes: 0, error: nil}
     deadline = System.monotonic_time(:millisecond) + request.timeout_ms
-    idle_timeout = min(request.timeout_ms, 120_000)
+
+    idle_timeout =
+      if request.api in ~w(openai_responses anthropic_messages),
+        do: request.timeout_ms,
+        else: min(request.timeout_ms, 120_000)
 
     fetch_options = [
       method: request.method,

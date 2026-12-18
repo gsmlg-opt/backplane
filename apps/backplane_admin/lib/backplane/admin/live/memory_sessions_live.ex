@@ -6,11 +6,10 @@ defmodule Backplane.Admin.MemorySessionsLive do
   alias Backplane.Memory.{AdminQueries, Distillations}
 
   @retryable ~w(failed blocked completed)
-  @error_limit 200
 
   @impl true
   def mount(_params, _session, socket) do
-    {:ok, assign(socket, current_path: "/memory/sessions", sessions: [])}
+    {:ok, assign(socket, current_path: "/memory/sessions", sessions: [], error_session: nil)}
   end
 
   @impl true
@@ -22,6 +21,15 @@ defmodule Backplane.Admin.MemorySessionsLive do
 
   @impl true
   def handle_event("refresh_grid", _params, socket), do: {:noreply, load_sessions(socket)}
+
+  def handle_event("show-error", %{"subject_id" => subject_id}, socket) do
+    session =
+      Enum.find(socket.assigns.sessions, &(&1.session.subject_id == subject_id && has_error?(&1)))
+
+    {:noreply, assign(socket, error_session: session)}
+  end
+
+  def handle_event("cancel", _params, socket), do: {:noreply, assign(socket, error_session: nil)}
 
   def handle_event("retry-distillation", %{"subject_id" => subject_id}, socket) do
     socket =
@@ -39,7 +47,8 @@ defmodule Backplane.Admin.MemorySessionsLive do
   defp retryable?(%{distillation: %{status: status}}), do: status in @retryable
   defp retryable?(_), do: false
 
-  defp truncate_error(error), do: String.slice(error, 0, @error_limit)
+  defp has_error?(%{distillation: %{last_error: error}}) when is_binary(error), do: error != ""
+  defp has_error?(_), do: false
 
   defp load_sessions(socket), do: assign(socket, sessions: AdminQueries.recent_sessions(100))
 
@@ -72,13 +81,14 @@ defmodule Backplane.Admin.MemorySessionsLive do
             <span :if={s.distillation} id={"distill-mode-#{s.session.subject_id}"}>{s.distillation.mode}</span>
           </:col>
           <:col :let={s} label={dgettext("errors", "Error")}>
-            <span
-              :if={s.distillation && s.distillation.last_error}
-              id={"distill-error-#{s.session.subject_id}"}
-              class="break-words text-error"
-            >
-              {truncate_error(s.distillation.last_error)}
-            </span>
+            <.dm_tooltip :if={has_error?(s)} :let={attrs} content={dgettext("admin", "View error")} position="top">
+              <.dm_btn {attrs} id={"distill-error-#{s.session.subject_id}"} type="button"
+                size="sm" shape="circle" variant="ghost" class="text-error" aria-haspopup="dialog"
+                aria-label={dgettext("admin", "View distillation error for %{session}", session: s.session.session_id)}
+                phx-click={JS.push("show-error", value: %{subject_id: s.session.subject_id}) |> JS.push_focus()}>
+                <.dm_mdi name="alert-circle" class="h-5 w-5" aria-hidden="true" />
+              </.dm_btn>
+            </.dm_tooltip>
           </:col>
           <:col :let={s} label={dgettext("admin", "Records")}>{s.distillation && s.distillation.records_written}</:col>
           <:col :let={s} id="actions" label={dgettext("common", "Actions")}>
@@ -96,6 +106,14 @@ defmodule Backplane.Admin.MemorySessionsLive do
           </:col>
         </.admin_data_grid>
       </div>
+      <.dm_modal :if={@error_session} id="distill-error-dialog" size="lg"
+        phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()} close_label={dgettext("common", "Close")}>
+        <:title>{dgettext("admin", "Distillation error")}</:title>
+        <:body class="space-y-3">
+          <p class="text-sm text-on-surface-variant wrap-anywhere">{@error_session.session.session_id}</p>
+          <pre class="max-h-[60vh] overflow-y-auto whitespace-pre-wrap wrap-anywhere text-sm">{@error_session.distillation.last_error}</pre>
+        </:body>
+      </.dm_modal>
     </div>
     """
   end

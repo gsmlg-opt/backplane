@@ -395,56 +395,123 @@ defmodule Backplane.Memory.DistillTest do
          get_req_header(conn, "x-backplane-memory-capture")}
       )
 
-      response =
-        case params do
-          %{"messages" => messages} ->
-            message =
-              case Enum.filter(messages, &(&1["role"] == "tool")) do
-                [] ->
-                  tool("read_chunk", %{})
+      case {conn.request_path, params} do
+        {"/v1/responses", %{"input" => input, "stream" => true}} ->
+          results =
+            for %{"type" => "function_call_output", "output" => result} <- input, do: result
 
-                [read] ->
-                  [obs] = Formata.JSON.decode!(read["content"])["observations"]
+          {events, output} =
+            case results do
+              [] ->
+                tool("read_chunk", %{})
 
-                  tool("write_memory", %{
-                    kind: "worklog",
-                    content: "verified memory",
-                    source_event_ids: [obs["event_id"]]
-                  })
+              [read] ->
+                [obs] = Formata.JSON.decode!(read)["observations"]
 
-                _ ->
-                  %{content: "Done"}
-              end
+                tool("write_memory", %{
+                  kind: "worklog",
+                  content: "verified memory",
+                  source_event_ids: [obs["event_id"]]
+                })
 
-            %{
-              choices: [%{message: message}],
-              usage: %{prompt_tokens: 7, completion_tokens: 2, total_tokens: 9}
+              _ ->
+                {[%{type: "response.output_text.delta", delta: "Done"}], []}
+            end
+
+          last = %{
+            type: "response.completed",
+            response: %{
+              id: "resp_#{length(results)}",
+              status: "completed",
+              output: output,
+              usage: %{input_tokens: 7, output_tokens: 2, total_tokens: 9}
             }
+          }
 
-          %{"input" => inputs} ->
-            %{
-              data:
-                Enum.with_index(inputs, fn _, index ->
-                  %{index: index, embedding: List.duplicate(0.25, 2560)}
-                end)
-            }
-        end
+          stream(conn, events ++ [last])
 
-      conn
-      |> put_resp_content_type("application/json")
-      |> send_resp(200, Formata.JSON.encode!(response))
+        {"/v1/messages", %{"messages" => messages, "stream" => true, "system" => [_]}} ->
+          send(owner, {:messages, get_req_header(conn, "anthropic-version")})
+
+          results =
+            for %{"content" => [%{"type" => "tool_result", "tool_use_id" => id}]} <- messages,
+                do: id
+
+          events =
+            case results do
+              [] ->
+                [
+                  %{
+                    type: "content_block_start",
+                    index: 0,
+                    content_block: %{type: "tool_use", id: "read", name: "read_chunk", input: %{}}
+                  },
+                  %{type: "content_block_stop", index: 0},
+                  %{type: "message_delta", delta: %{stop_reason: "tool_use"}}
+                ]
+
+              ["read"] ->
+                [
+                  %{
+                    type: "content_block_start",
+                    index: 0,
+                    content_block: %{type: "text", text: ""}
+                  },
+                  %{
+                    type: "content_block_delta",
+                    index: 0,
+                    delta: %{type: "text_delta", text: "Done"}
+                  },
+                  %{type: "content_block_stop", index: 0},
+                  %{type: "message_delta", delta: %{stop_reason: "end_turn"}}
+                ]
+            end
+
+          stream(
+            conn,
+            [
+              %{
+                type: "message_start",
+                message: %{model: params["model"], usage: %{input_tokens: 9}}
+              }
+            ] ++ events ++ [%{type: "message_stop"}]
+          )
+
+        {"/v1/embeddings", %{"input" => inputs}} ->
+          data =
+            Enum.with_index(inputs, fn _, index ->
+              %{index: index, embedding: List.duplicate(0.25, 2560)}
+            end)
+
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(200, Formata.JSON.encode!(%{data: data}))
+      end
     end
 
-    defp tool(name, args),
-      do: %{
-        tool_calls: [
-          %{
-            id: name,
-            type: "function",
-            function: %{name: name, arguments: Formata.JSON.encode!(args)}
-          }
-        ]
+    defp stream(conn, events) do
+      conn = conn |> put_resp_content_type("text/event-stream") |> send_chunked(200)
+
+      Enum.reduce(events, conn, fn event, conn ->
+        {:ok, conn} = chunk(conn, "data: " <> Formata.JSON.encode!(event) <> "\n\n")
+        conn
+      end)
+    end
+
+    defp tool(name, args) do
+      item = %{
+        type: "function_call",
+        id: "fc_" <> name,
+        call_id: name,
+        name: name,
+        arguments: Formata.JSON.encode!(args)
       }
+
+      {[
+         %{type: "response.output_item.added", output_index: 0, item: %{item | arguments: ""}},
+         %{type: "response.output_item.done", output_index: 0, item: item}
+       ], [item]}
+    end
   end
 
   describe "internal LLM routing under required public authentication" do
@@ -463,7 +530,11 @@ defmodule Backplane.Memory.DistillTest do
           active: true
         })
 
-      for {path, origin} <- [{"/v1/chat/completions", "agent"}, {"/v1/embeddings", "embedding"}] do
+      for {path, origin} <- [
+            {"/v1/responses", "agent"},
+            {"/v1/messages", "agent"},
+            {"/v1/embeddings", "embedding"}
+          ] do
         conn =
           Plug.Test.conn(:post, path, "{}")
           |> Plug.Conn.put_req_header("content-type", "application/json")
@@ -513,8 +584,32 @@ defmodule Backplane.Memory.DistillTest do
       assert Pgvector.to_list(repo().one!(vector)) == List.duplicate(0.25, 2560)
     end
 
+    test "Responses with lifecycle tracking admits each Memory tool round" do
+      configure_memory_models()
+      configure_providers(true)
+      id = Ecto.UUID.generate()
+      insert_row(id)
+      insert_observation(id, 1)
+      assert :ok = Distill.run(id)
+      assert %{status: "completed", records_written: 1} = row(id)
+      assert repo().aggregate(Backplane.LLM.ResponseRoute, :count) == 3
+    end
+
+    test "Messages streams through the internal proxy and receives the read_chunk result" do
+      configure_memory_models()
+      :ets.insert(:backplane_settings, {"memory.llm_api", "messages"})
+      configure_providers()
+      id = Ecto.UUID.generate()
+      insert_row(id)
+      insert_observation(id, 1)
+      assert :ok = Distill.run(id)
+      assert %{status: "completed", records_written: 0} = row(id)
+      assert_received {:messages, [_version]}
+      assert_received {:messages, [_version]}
+    end
+
     defp configure_memory_models do
-      keys = ~w(memory.proxy_credential memory.llm_model memory.embed_model)
+      keys = ~w(memory.proxy_credential memory.llm_api memory.llm_model memory.embed_model)
       saved = Enum.flat_map(keys, &:ets.lookup(:backplane_settings, &1))
 
       on_exit(fn ->
@@ -526,12 +621,13 @@ defmodule Backplane.Memory.DistillTest do
       :ets.delete(:backplane_settings, "memory.proxy_credential")
 
       :ets.insert(:backplane_settings, [
+        {"memory.llm_api", "responses"},
         {"memory.llm_model", "memory-chat/chat"},
         {"memory.embed_model", nil}
       ])
     end
 
-    defp configure_providers do
+    defp configure_providers(lifecycle \\ false) do
       alias Backplane.LLM.{
         ModelResolver,
         Provider,
@@ -551,18 +647,26 @@ defmodule Backplane.Memory.DistillTest do
       {:ok, provider} =
         Provider.create(%{name: "memory-chat", credential: "memory-test-provider"})
 
-      {:ok, api} =
-        ProviderApi.create(%{provider_id: provider.id, api_surface: :openai, base_url: url})
-
       {:ok, model} =
         ProviderModel.create(%{provider_id: provider.id, model: "chat", source: :manual})
 
-      {:ok, _} =
-        ProviderModelSurface.create(%{
-          provider_model_id: model.id,
-          provider_api_id: api.id,
-          enabled: true
-        })
+      for {surface, protocol} <- [{:openai, :openai_responses}, {:anthropic, :anthropic_messages}] do
+        {:ok, api} =
+          ProviderApi.create(%{
+            provider_id: provider.id,
+            api_surface: surface,
+            native_protocols: [protocol],
+            responses_lifecycle: lifecycle and surface == :openai,
+            base_url: url
+          })
+
+        {:ok, _} =
+          ProviderModelSurface.create(%{
+            provider_model_id: model.id,
+            provider_api_id: api.id,
+            enabled: true
+          })
+      end
 
       {:ok, _} =
         Backplane.Embedding.create_provider_with_model(%{

@@ -213,6 +213,20 @@ defmodule Backplane.HostAgent.ApiForwarderTest do
            ] = collect_frames()
   end
 
+  test "accepts hour-long streaming model requests without extending other APIs", ctx do
+    for api <- ~w(openai_responses anthropic_messages openai_embeddings) do
+      configure(ctx, "/empty", api)
+      services = :sys.get_state(ctx.forwarder).services
+      limit = if api == "openai_embeddings", do: 300_000, else: 3_600_000
+
+      assert {:ok, %{timeout_ms: ^limit}} =
+               ApiRequest.prepare(Map.put(payload(api: api), "timeout_ms", limit), services)
+
+      assert {:error, :invalid_request} =
+               ApiRequest.prepare(Map.put(payload(api: api), "timeout_ms", limit + 1), services)
+    end
+  end
+
   test "preserves API error responses and never follows redirects", ctx do
     configure(ctx, "/error", "openai_embeddings")
     assert :ok = ApiForwarder.request(ctx.forwarder, payload())

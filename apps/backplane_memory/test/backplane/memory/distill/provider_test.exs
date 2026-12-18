@@ -12,7 +12,7 @@ defmodule Backplane.Memory.Distill.ProviderTest do
        %{
          content: "Saving.",
          tool_calls: [%{id: "call_1", name: "noop", arguments: %{"note" => "x"}}],
-         usage: %{"prompt_tokens" => 7, "completion_tokens" => 3}
+         usage: %{input_tokens: 7, output_tokens: 3}
        }}
     end
   end
@@ -27,7 +27,7 @@ defmodule Backplane.Memory.Distill.ProviderTest do
     def complete(messages, tools, opts) do
       send(opts[:test_pid], {:chat_request, messages, tools})
 
-      if Enum.any?(messages, &(&1["role"] == "tool")) do
+      if Enum.any?(messages, &(&1.role == :tool)) do
         {:ok, %{content: "All done.", tool_calls: [], usage: nil}}
       else
         {:ok,
@@ -77,8 +77,8 @@ defmodule Backplane.Memory.Distill.ProviderTest do
     assert_received {:chat_request, messages, [@tool]}
 
     assert messages == [
-             %{"role" => "system", "content" => "sys"},
-             %{"role" => "user", "content" => "go"}
+             %{role: :system, content: [%{type: :text, text: "sys"}]},
+             %{role: :user, content: [%{type: :text, text: "go"}]}
            ]
   end
 
@@ -101,7 +101,7 @@ defmodule Backplane.Memory.Distill.ProviderTest do
            ] = Provider.stream(request([]), %{chat_client: Failing}) |> Enum.to_list()
   end
 
-  test "converts assistant tool calls and tool results to chat-completions messages" do
+  test "converts assistant tool calls and tool results to portable protocol messages" do
     messages = [
       %{role: :user, content: "go"},
       %{
@@ -130,21 +130,24 @@ defmodule Backplane.Memory.Distill.ProviderTest do
     assert_received {:chat_request, chat, _tools}
 
     assert [
-             %{"role" => "user", "content" => "go"},
+             %{role: :user, content: [%{text: "go"}]},
              %{
-               "role" => "assistant",
-               "content" => "Calling.",
-               "tool_calls" => [
+               role: :assistant,
+               content: [
+                 %{type: :text, text: "Calling."},
                  %{
-                   "id" => "c1",
-                   "type" => "function",
-                   "function" => %{"name" => "noop", "arguments" => ~s({"note":"a"})}
+                   type: :tool_call,
+                   tool_call: %{
+                     id: "c1",
+                     name: "noop",
+                     raw_arguments: {:structured, %{"note" => "a"}}
+                   }
                  }
                ]
              },
-             %{"role" => "tool", "tool_call_id" => "c1", "content" => "ok"},
-             %{"role" => "tool", "tool_call_id" => "c2", "content" => error_text},
-             %{"role" => "assistant", "content" => "plain"}
+             %{role: :tool, tool_call_id: "c1", content: [%{text: "ok"}]},
+             %{role: :tool, tool_call_id: "c2", content: [%{text: error_text}]},
+             %{role: :assistant, content: [%{text: "plain"}]}
            ] = chat
 
     assert error_text =~ "bad input"
@@ -189,7 +192,7 @@ defmodule Backplane.Memory.Distill.ProviderTest do
 
     assert_received {:chat_request, first, tools}
 
-    assert [%{"role" => "system"}, %{"role" => "user", "content" => "Distill this session"}] =
+    assert [%{role: :system}, %{role: :user, content: [%{text: "Distill this session"}]}] =
              first
 
     assert Enum.any?(tools, &(&1.name == "noop"))
@@ -197,10 +200,10 @@ defmodule Backplane.Memory.Distill.ProviderTest do
     assert_received {:chat_request, second, _}
 
     assert [
-             %{"role" => "system"},
-             %{"role" => "user"},
-             %{"role" => "assistant", "tool_calls" => [%{"id" => "call_1"}]},
-             %{"role" => "tool", "tool_call_id" => "call_1", "content" => "noted hello"}
+             %{role: :system},
+             %{role: :user},
+             %{role: :assistant, content: [%{tool_call: %{id: "call_1"}}]},
+             %{role: :tool, tool_call_id: "call_1", content: [%{text: "noted hello"}]}
            ] = second
 
     GenServer.stop(pid)

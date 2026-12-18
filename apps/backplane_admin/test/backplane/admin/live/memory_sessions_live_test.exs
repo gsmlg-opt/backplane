@@ -39,7 +39,9 @@ defmodule Backplane.Admin.MemorySessionsLiveTest do
   end
 
   test "failed distillation shows its error and Retry sets it pending", %{conn: conn} do
-    subject_id = seed_failed("model rejected tools")
+    error = String.duplicate("model rejected tools ", 12) <> "last detail"
+    subject_id = seed_failed(error)
+    other_id = seed_failed("other session error")
     {:ok, view, _} = live_with_sandbox(conn, "/memory/sessions")
 
     assert has_element?(view, "#distill-status-#{subject_id}", "failed")
@@ -51,12 +53,23 @@ defmodule Backplane.Admin.MemorySessionsLiveTest do
              "distill"
            )
 
-    assert has_element?(view, "#distill-error-#{subject_id}", "model rejected tools")
+    refute has_element?(view, "td[data-label='Error']", "model rejected tools")
+    refute has_element?(view, "dialog#distill-error-dialog")
+    assert has_element?(view, "button#distill-error-#{subject_id}[aria-label] svg")
+    view |> element("#distill-error-#{subject_id}") |> render_click()
+    assert has_element?(view, "dialog#distill-error-dialog", "last detail")
+    refute has_element?(view, "dialog#distill-error-dialog", "other session error")
+    render_click(view, "cancel")
+    refute has_element?(view, "dialog#distill-error-dialog")
+    view |> element("#distill-error-#{other_id}") |> render_click()
+    assert has_element?(view, "dialog#distill-error-dialog", "other session error")
+    render_click(view, "cancel")
 
     view |> element("#distill-retry-#{subject_id}") |> render_click()
 
     assert Backplane.Repo.get!(Distillation, subject_id).status == "pending"
     assert has_element?(view, "#distill-status-#{subject_id}", "pending")
     refute has_element?(view, "#distill-retry-#{subject_id}")
+    refute has_element?(view, "#distill-error-#{subject_id}")
   end
 end
