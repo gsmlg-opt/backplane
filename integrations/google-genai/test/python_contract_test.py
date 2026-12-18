@@ -65,7 +65,7 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(Handler.recordings, expected)
         for headers in server.headers_seen:
             self.assertEqual(headers.get("x-goog-api-key"), API_KEY)
-            self.assertTrue(headers.get("x-goog-api-client", "").startswith("google-genai-sdk/2.25.0 "))
+            self.assertTrue(headers.get("x-goog-api-client", "").startswith("google-genai-sdk/3.11.1 "))
 
 
 if __name__ == "__main__":

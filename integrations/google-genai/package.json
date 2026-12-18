@@ -9,8 +9,8 @@
     "test:go": "go test ./test/go"
   },
   "devDependencies": {
-    "@google/genai": "3.9.0",
-    "tsx": "4.23.15",
-    "typescript": "7.0.2"
+    "@google/genai": "3.11.1",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
   }
 }
