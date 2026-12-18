@@ -1,6 +1,6 @@
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
 
-mcp = FastMCP("Echo")
+mcp = MCPServer("Echo")
 
 @mcp.resource("echo://{message}")
 def echo_resource(message: str) -> str:

@@ -48,7 +48,7 @@ func main() {
 			log.Fatalf("Server error: %v", err)
 		}
 	case "sse":
-		sse := server.NewSSEServer(s, "")
+		sse := server.NewSSEServer(s)
 		log.Printf("SSE server listening on :8000")
 
 		if err := sse.Start(":8000"); err != nil {
@@ -63,9 +63,18 @@ func main() {
 }
 
 func handle_calculate_tool(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	op := request.Params.Arguments["operation"].(string)
-	x := request.Params.Arguments["x"].(float64)
-	y := request.Params.Arguments["y"].(float64)
+	op, err := request.RequireString("operation")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	x, err := request.RequireFloat("x")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	y, err := request.RequireFloat("y")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
 
 	if op == "div" && y == 0 {
 		return mcp.NewToolResultError("Cannot divide by zero"), nil
