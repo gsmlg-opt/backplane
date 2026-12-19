@@ -6,7 +6,7 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
   alias Backplane.LLM.{CodexCatalog, Provider, ProviderApi}
   alias Backplane.Settings.Credentials
 
-  @path "/llama/codex-catalog"
+  @path "/llama/model-catalog"
 
   setup do
     previous = Application.fetch_env(:backplane, :llm_model_discovery_http_options)
@@ -27,22 +27,25 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
     :ok
   end
 
-  test "shows import-only controls and no manual catalog editor", %{conn: conn} do
-    {:ok, _view, html} = live(conn, @path)
+  test "the former Codex menu redirects to the unified catalog", %{conn: conn} do
+    assert redirected_to(get(conn, "/llama/codex-catalog")) == @path
+  end
 
-    assert html =~ "Codex Model Catalog"
-    assert html =~ ~s(id="codex-provider-import-form")
-    assert html =~ "Add and configure an OpenAI Codex provider"
+  test "offers form and JSON controls alongside Codex discovery", %{conn: conn} do
+    {:ok, view, html} = live(conn, @path)
+
+    assert has_element?(view, "h1", "Model Catalog")
+    assert has_element?(view, "#catalog-tab-codex[aria-current=page]", "Codex")
+    assert has_element?(view, "#catalog-providers", "configure an OpenAI Codex provider")
     assert html =~ "No saved Codex models"
     assert html =~ "0 saved"
     assert html =~ "0 published"
     assert html =~ ~s(command="show-modal")
-    assert html =~ ~s(commandfor="codex-catalog-preview-dialog")
-    refute html =~ ~s(id="codex-catalog-search")
-    refute html =~ "Search catalog"
-    refute html =~ ~s(id="codex-catalog-form")
-    refute html =~ "Routable model candidates"
-    refute html =~ "Add model"
+    assert html =~ ~s(commandfor="catalog-preview-dialog")
+    assert has_element?(view, "#catalog-add")
+    assert has_element?(view, "#catalog-import")
+    refute has_element?(view, "#catalog-editor")
+    refute has_element?(view, "#codex-provider-import-form")
   end
 
   test "offers only configured Codex providers", %{conn: conn} do
@@ -53,6 +56,69 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
     assert html =~ codex.name
     assert html =~ ~s(value="#{codex.id}")
     refute html =~ "generic-admin-provider"
+  end
+
+  test "copies provider models onto independent routes and preserves edits across refresh", %{
+    conn: conn
+  } do
+    provider = create_codex_provider()
+    raw = Map.put(model("gpt-snapshot", "Original", 32000), "extra", %{"nested" => [1, 2]})
+    stub_models([raw])
+    {:ok, _} = CodexCatalog.import_provider(provider.id)
+    [entry] = CodexCatalog.list()
+    {:ok, view, _} = live(conn, @path)
+
+    view |> element("#catalog-edit-#{entry.id}") |> render_click()
+
+    view
+    |> form("#catalog-model-form", %{
+      "model" => %{"display_name" => "My display", "priority" => "2"}
+    })
+    |> render_submit()
+
+    saved = CodexCatalog.get(entry.id)
+    assert saved.metadata["codex_raw"] == raw
+
+    assert saved.metadata["catalog_overrides"] == %{
+             "display_name" => "My display",
+             "priority" => 2
+           }
+
+    updated = Map.merge(raw, %{"display_name" => "New from provider", "context_window" => 64_000})
+    stub_models([updated])
+    view |> element("#refresh-codex-provider-#{provider.id}") |> render_click()
+    render_async(view)
+    expected = Map.merge(updated, %{"display_name" => "My display", "priority" => 2})
+    assert {%{"models" => [^expected]}, []} = CodexCatalog.response()
+    assert CodexCatalog.get(entry.id).metadata["codex_raw"] == updated
+
+    qualified = "#{provider.name}/gpt-snapshot"
+    view |> element("#catalog-copy-#{entry.id}") |> render_click()
+    assert has_element?(view, "#model_slug[value='#{qualified}']")
+    view |> form("#catalog-model-form", %{"destination" => "sigma"}) |> render_submit()
+    view |> element("#catalog-toggle-#{entry.id}") |> render_click()
+    assert {%{"models" => []}, []} = CodexCatalog.response()
+
+    view |> element("#catalog-select-page") |> render_click()
+    view |> element("#catalog-copy-selected") |> render_click()
+    view |> form("#catalog-destination-form", %{"destination" => "synapsis"}) |> render_change()
+    assert has_element?(view, "#catalog-import-review", qualified)
+    view |> element("#catalog-apply") |> render_click()
+    view |> element("#catalog-delete-#{entry.id}") |> render_click()
+    assert CodexCatalog.get(entry.id) == nil
+
+    copy_fields =
+      expected
+      |> Map.put("slug", qualified)
+      |> Map.update!("supported_reasoning_levels", fn levels ->
+        Enum.map(levels, &Map.put(&1, "description", &1["effort"]))
+      end)
+
+    for client <- [:sigma, :synapsis] do
+      assert {%{"models" => [copy]}, []} = CodexCatalog.response(client)
+      assert copy["slug"] == qualified
+      assert Map.take(copy, Map.keys(expected)) == copy_fields
+    end
   end
 
   test "refreshes a provider snapshot in one request and retains disabled state", %{
@@ -72,14 +138,14 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
     assert html =~ "First"
     assert html =~ "100000"
 
-    assert has_element?(view, "#codex-catalog-table th:nth-child(2)", "Display name")
-    assert has_element?(view, "#codex-catalog-table td:nth-child(1)", "gpt-ui-a")
-    refute has_element?(view, "#codex-catalog-table td:nth-child(1)", "First")
-    assert has_element?(view, "#codex-catalog-table td:nth-child(2)", "First")
-    assert has_element?(view, "#codex-catalog-table th:nth-child(4)", "Source model")
-    assert has_element?(view, "#codex-catalog-table td:nth-child(4)", "#{provider.name}/gpt-ui-a")
-    refute has_element?(view, "#codex-catalog-table td:nth-child(7) button")
-    assert has_element?(view, "#codex-catalog-table td:nth-child(8) button[phx-click='toggle']")
+    assert has_element?(view, "#model-catalog-table th:nth-child(3)", "Display name")
+    assert has_element?(view, "#model-catalog-table td:nth-child(2)", "gpt-ui-a")
+    refute has_element?(view, "#model-catalog-table td:nth-child(2)", "First")
+    assert has_element?(view, "#model-catalog-table td:nth-child(3)", "First")
+    assert has_element?(view, "#model-catalog-table th:nth-child(8)", "Source model")
+    assert has_element?(view, "#model-catalog-table td:nth-child(8)", "#{provider.name}/gpt-ui-a")
+    refute has_element?(view, "#model-catalog-table td:nth-child(4) button")
+    assert has_element?(view, "#model-catalog-table td:nth-child(10) button[phx-click='toggle']")
 
     entry = Enum.find(CodexCatalog.list(), &(&1.public_model_id == "gpt-ui-a"))
     assert entry.metadata["codex_raw"] == model("gpt-ui-a", "First", 100_000)
@@ -275,7 +341,7 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
     view
     |> render()
     |> Floki.parse_document!()
-    |> Floki.find("#codex-catalog-preview-dialog #codex-catalog-preview")
+    |> Floki.find("#catalog-preview-dialog #catalog-preview-openai_responses")
     |> Floki.text()
   end
 

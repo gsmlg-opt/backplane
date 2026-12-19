@@ -9,6 +9,7 @@ defmodule Backplane.Admin.PageController do
     Plug.Conn.send_resp(conn, 404, dgettext("errors", "not found"))
   end
 
+  def legacy_codex_catalog(conn, _params), do: redirect(conn, to: ~p"/llama/model-catalog")
   def legacy_embedding(conn, _params), do: redirect(conn, to: ~p"/llama/embedding")
   def legacy_audio(conn, _params), do: redirect(conn, to: ~p"/llama/audio")
   def legacy_plugin_sources(conn, _params), do: redirect(conn, to: ~p"/plugins/upstreams")

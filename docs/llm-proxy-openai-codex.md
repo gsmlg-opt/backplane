@@ -169,17 +169,14 @@ rather than synthesizing these names.
 
 The global `/v1/models` endpoint remains OpenAI-compatible and is independent
 from direct Codex routing. Its top-level response contains `object: "list"` and
-`data`; each model may include normalized `data[].metadata`. The separate
-`/v1/codex/models` endpoint returns exact descriptors imported from a selected
-OpenAI Codex provider. Imports include every model in the provider's current
-`/models` response. The admin catalog offers one Refresh Models action per provider
-with saved models; it updates that provider's full snapshot while preserving each
-model's enabled state. Preview JSON opens the effective response in a dialog. Disabled entries
-and entries whose Responses route is unavailable are omitted. Saved entries
-whose model disappears upstream remain stored for review. The direct Codex
-endpoints remain provider-scoped; imported slugs also route through generic
-`POST /v1/responses`. See
-[LLM model metadata](llm-model-metadata.md) for the global listing contract.
+`data`; each model may include normalized `data[].metadata`. The [Model Catalog](llm-proxy-codex-catalog.md)
+publishes the Codex selection under both `/v1/model-catalog/codex` and
+`/v1/codex/models`. Importing a Codex provider preserves its complete
+descriptors and makes its enabled slugs routable through `POST /v1/responses`.
+Refresh Models updates the whole provider snapshot while preserving enabled
+states and local edits. Disabled or unavailable entries stay saved and are
+omitted from discovery. Operators can also add existing Responses routes
+through the form. Direct provider-scoped endpoints remain independent.
 
 ## Chat Completions
 

@@ -110,8 +110,8 @@ defmodule Backplane.Admin.Layouts do
             icon: "ui:sliders"
           },
           %{
-            label: dgettext("navigation", "Codex Catalog"),
-            path: "/llama/codex-catalog",
+            label: dgettext("navigation", "Model Catalog"),
+            path: "/llama/model-catalog",
             icon: "ui:agent"
           },
           %{

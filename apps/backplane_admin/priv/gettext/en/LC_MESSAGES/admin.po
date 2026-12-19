@@ -46,11 +46,6 @@ msgstr[1] ""
 msgid "%{count} backend variants"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:249
-#, elixir-autogen, elixir-format
-msgid "%{count} models will be published."
-msgstr ""
-
 #: lib/backplane/admin/live/mcp_inspector_live.ex:1507
 #: lib/backplane/admin/live/mcp_inspector_live.ex:1783
 #, elixir-autogen, elixir-format
@@ -66,7 +61,7 @@ msgid_plural "%{count} routes"
 msgstr[0] ""
 msgstr[1] ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:271
+#: lib/backplane/admin/live/model_catalog_live.ex:741
 #, elixir-autogen, elixir-format
 msgid "%{count} saved"
 msgstr ""
@@ -223,6 +218,11 @@ msgstr ""
 msgid "%{name}: API Services"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:785
+#, elixir-autogen, elixir-format
+msgid "%{new} new · %{skipped} already saved"
+msgstr ""
+
 #: lib/backplane/admin/live/dashboard_plan_usage_live.ex:142
 #: lib/backplane/admin/live/dashboard_plan_usage_live.ex:515
 #: lib/backplane/admin/live/dashboard_plan_usage_live.ex:544
@@ -258,7 +258,7 @@ msgstr ""
 msgid "%{remaining} remaining"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:238
+#: lib/backplane/admin/live/model_catalog_live.ex:687
 #, elixir-autogen, elixir-format
 msgid "%{saved} saved · %{published} published"
 msgstr ""
@@ -600,6 +600,11 @@ msgstr ""
 msgid "Add Upstream Source"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:879
+#, elixir-autogen, elixir-format
+msgid "Add a model, import Codex JSON or copy models from another catalog."
+msgstr ""
+
 #: lib/backplane/admin/live/dashboard_plan_usage_live.ex:86
 #, elixir-autogen, elixir-format
 msgid "Add a plan"
@@ -611,14 +616,17 @@ msgstr ""
 msgid "Add a provider with an OpenAI API surface and an API-key credential first."
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:280
-#, elixir-autogen, elixir-format
-msgid "Add and configure an OpenAI Codex provider in Llama Providers before importing models."
-msgstr ""
-
 #: lib/backplane/admin/live/skill_metadata_live.ex:383
 #, elixir-autogen, elixir-format
 msgid "Add category"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_form.ex:87
+#: lib/backplane/admin/live/model_catalog_live.ex:657
+#: lib/backplane/admin/live/model_catalog_live.ex:659
+#: lib/backplane/admin/live/model_catalog_live.ex:660
+#, elixir-autogen, elixir-format
+msgid "Add model"
 msgstr ""
 
 #: lib/backplane/admin/live/managed_service_settings_live.ex:643
@@ -642,6 +650,18 @@ msgstr ""
 #, elixir-autogen, elixir-format
 msgid "Add source"
 msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:807
+#, elixir-autogen, elixir-format
+msgid "Add to %{name}"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:342
+#, elixir-autogen, elixir-format
+msgid "Added one model to %{catalog}."
+msgid_plural "Added %{count} models to %{catalog}."
+msgstr[0] ""
+msgstr[1] ""
 
 #: lib/backplane/admin/live/settings_live.ex:1117
 #, elixir-autogen, elixir-format
@@ -699,7 +719,6 @@ msgstr ""
 msgid "Agent name"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:216
 #: lib/backplane/admin/live/settings_live.ex:1291
 #, elixir-autogen, elixir-format
 msgid "Alias"
@@ -828,6 +847,11 @@ msgstr ""
 #: lib/backplane/admin/live/audio_live.ex:557
 #, elixir-autogen, elixir-format
 msgid "Audio service"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_form.ex:122
+#, elixir-autogen, elixir-format
+msgid "Audio"
 msgstr ""
 
 #: lib/backplane/admin/live/logs_audit_live.ex:44
@@ -1198,6 +1222,11 @@ msgstr ""
 msgid "Checking readiness..."
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:804
+#, elixir-autogen, elixir-format
+msgid "Checking…"
+msgstr ""
+
 #: lib/backplane/admin/live/audio_live.ex:566
 #, elixir-autogen, elixir-format
 msgid "China (api.minimaxi.com)"
@@ -1208,9 +1237,19 @@ msgstr ""
 msgid "Choose File"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_form.ex:130
+#, elixir-autogen, elixir-format
+msgid "Choose a listed effort"
+msgstr ""
+
 #: lib/backplane/admin/live/provider_new_live.ex:408
 #, elixir-autogen, elixir-format
 msgid "Choose a provider preset, select a credential, then adjust its configured API surfaces."
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_form.ex:106
+#, elixir-autogen, elixir-format
+msgid "Choose an existing route to fill in its model settings."
 msgstr ""
 
 #: lib/backplane/admin/live/audio_live.ex:565
@@ -1226,6 +1265,11 @@ msgstr ""
 #: lib/backplane/admin/live/appearance_live.ex:20
 #, elixir-autogen, elixir-format
 msgid "Choose system theme preference: automatic, light, or dark."
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:863
+#, elixir-autogen, elixir-format
+msgid "Choose which models each client discovers. Changes to one catalog leave the others untouched."
 msgstr ""
 
 #: lib/backplane/admin/live/dashboard_plan_usage_live.ex:715
@@ -1273,6 +1317,11 @@ msgstr ""
 msgid "Clear skill selection"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:866
+#, elixir-autogen, elixir-format
+msgid "Client catalogs"
+msgstr ""
+
 #: lib/backplane/admin/live/dashboard_client_usage_live.ex:108
 #: lib/backplane/admin/live/dashboard_client_usage_live.ex:124
 #: lib/backplane/admin/live/dashboard_client_usage_live.ex:134
@@ -1318,6 +1367,11 @@ msgstr ""
 msgid "Client support table"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_form.ex:110
+#, elixir-autogen, elixir-format
+msgid "Clients send this exact model ID when making requests."
+msgstr ""
+
 #: lib/backplane/admin/live/skill_browse_live.ex:623
 #: lib/backplane/admin/live/skill_upload_live.ex:514
 #, elixir-autogen, elixir-format
@@ -1329,9 +1383,9 @@ msgstr ""
 msgid "Codex 0.163.0 sample skill and stdio MCP verified"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:236
+#: lib/backplane/admin/live/model_catalog_live.ex:772
 #, elixir-autogen, elixir-format
-msgid "Codex Model Catalog"
+msgid "Codex JSON file (up to 4 MB)"
 msgstr ""
 
 #: lib/backplane/admin/live/plugins_live.ex:525
@@ -1344,17 +1398,23 @@ msgstr ""
 msgid "Codex marketplace"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:113
+#: lib/backplane/admin/live/model_catalog_live.ex:402
 #, elixir-autogen, elixir-format
 msgid "Codex models imported: %{created} new, %{refreshed} refreshed, %{retained} retained"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:132
+#: lib/backplane/admin/live/model_catalog_live.ex:421
 #, elixir-autogen, elixir-format
 msgid "Codex models refreshed: %{created} new, %{updated} updated, %{retained} retained"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:262
+#: lib/backplane/admin/live/model_catalog_live.ex:765
+#, elixir-autogen, elixir-format
+msgid "Codex provider models use their full route IDs so these copies work independently."
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:725
+#: lib/backplane/admin/live/model_catalog_live.ex:727
 #, elixir-autogen, elixir-format
 msgid "Codex provider"
 msgstr ""
@@ -1480,6 +1540,11 @@ msgstr ""
 #: lib/backplane/admin/live/skill_upstream_live.ex:492
 #, elixir-autogen, elixir-format
 msgid "Configure GitHub repositories to sync skills from."
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:881
+#, elixir-autogen, elixir-format
+msgid "Configure LLM models"
 msgstr ""
 
 #: lib/backplane/admin/live/audio_live.ex:556
@@ -1668,14 +1733,66 @@ msgstr ""
 msgid "Content"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:296
+#: lib/backplane/admin/live/model_catalog_form.ex:117
+#, elixir-autogen, elixir-format
+msgid "Context window (tokens)"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:901
 #, elixir-autogen, elixir-format
 msgid "Context"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:837
+#, elixir-autogen, elixir-format
+msgid "Copy %{name}"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:703
+#, elixir-autogen, elixir-format
+msgid "Copy %{protocol} JSON"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:701
+#, elixir-autogen, elixir-format
+msgid "Copy JSON"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:678
+#, elixir-autogen, elixir-format
+msgid "Copy URL"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:680
+#, elixir-autogen, elixir-format
+msgid "Copy catalog URL"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_form.ex:86
+#: lib/backplane/admin/live/model_catalog_live.ex:834
+#, elixir-autogen, elixir-format
+msgid "Copy model"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:759
+#, elixir-autogen, elixir-format
+msgid "Copy selected models"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:637
+#: lib/backplane/admin/live/model_catalog_live.ex:639
+#, elixir-autogen, elixir-format
+msgid "Copy selected to another catalog"
 msgstr ""
 
 #: lib/backplane/admin/live/host_agents_live.ex:984
 #, elixir-autogen, elixir-format
 msgid "Copy this value for the host agent config."
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_form.ex:141
+#, elixir-autogen, elixir-format
+msgid "Copy to %{name}"
 msgstr ""
 
 #: lib/backplane/admin/live/memory_overview_live.ex:79
@@ -1912,6 +2029,11 @@ msgstr ""
 msgid "Default model (optional)"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_form.ex:129
+#, elixir-autogen, elixir-format
+msgid "Default reasoning effort"
+msgstr ""
+
 #: lib/backplane/admin/live/openai_proxy_live.ex:316
 #: lib/backplane/admin/live/openai_proxy_live.ex:316
 #, elixir-autogen, elixir-format
@@ -2086,6 +2208,7 @@ msgstr ""
 #: lib/backplane/admin/live/managed_tool_detail_live.ex:261
 #: lib/backplane/admin/live/skill_draft_live.ex:258
 #: lib/backplane/admin/live/skill_draft_live.ex:317
+#: lib/backplane/admin/live/model_catalog_form.ex:135
 #, elixir-autogen, elixir-format
 msgid "Description"
 msgstr ""
@@ -2121,6 +2244,12 @@ msgstr ""
 msgid "Desired: %{release} · %{state}"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_form.ex:94
+#: lib/backplane/admin/live/model_catalog_live.ex:768
+#, elixir-autogen, elixir-format
+msgid "Destination catalog"
+msgstr ""
+
 #: lib/backplane/admin/live/managed_service_settings_live.ex:559
 #, elixir-autogen, elixir-format
 msgid "Direct"
@@ -2151,8 +2280,8 @@ msgstr ""
 msgid "Directory refresh reads the model catalog only; it never starts a generation."
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:301
 #: lib/backplane/admin/live/providers_live.ex:200
+#: lib/backplane/admin/live/model_catalog_live.ex:830
 #, elixir-autogen, elixir-format
 msgid "Disable %{name}"
 msgstr ""
@@ -2217,6 +2346,12 @@ msgstr ""
 #: lib/backplane/admin/live/auth_oauth_live.ex:598
 #, elixir-autogen, elixir-format
 msgid "Display label"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_form.ex:115
+#: lib/backplane/admin/live/model_catalog_live.ex:894
+#, elixir-autogen, elixir-format
+msgid "Display name"
 msgstr ""
 
 #: lib/backplane/admin/live/memory_sessions_live.ex:61
@@ -2299,6 +2434,7 @@ msgstr ""
 #: lib/backplane/admin/live/monitor_plans_live.ex:355
 #: lib/backplane/admin/live/settings_live.ex:1456
 #: lib/backplane/admin/live/upstreams_live.ex:599
+#: lib/backplane/admin/live/model_catalog_live.ex:823
 #, elixir-autogen, elixir-format
 msgid "Edit %{name}"
 msgstr ""
@@ -2384,6 +2520,11 @@ msgstr ""
 msgid "Edit model %{model}"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_form.ex:85
+#, elixir-autogen, elixir-format
+msgid "Edit model"
+msgstr ""
+
 #: lib/backplane/admin/live/openai_proxy_live.ex:406
 #: lib/backplane/admin/live/openai_proxy_live.ex:406
 #, elixir-autogen, elixir-format
@@ -2398,11 +2539,6 @@ msgstr ""
 #: lib/backplane/admin/components/memory_components.ex:149
 #, elixir-autogen, elixir-format
 msgid "Effective"
-msgstr ""
-
-#: lib/backplane/admin/live/codex_catalog_live.ex:247
-#, elixir-autogen, elixir-format
-msgid "Effective Codex catalog preview"
 msgstr ""
 
 #: lib/backplane/admin/live/memory_config_live.ex:122
@@ -2440,8 +2576,8 @@ msgstr ""
 msgid "Embedding provider updated"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:301
 #: lib/backplane/admin/live/providers_live.ex:201
+#: lib/backplane/admin/live/model_catalog_live.ex:830
 #, elixir-autogen, elixir-format
 msgid "Enable %{name}"
 msgstr ""
@@ -2651,6 +2787,16 @@ msgstr ""
 msgid "Explicit preview sends text to the selected provider and may incur charges. Text is limited to 200 characters and output to 1 MB in this browser session. Previews expire after at most two minutes."
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:644
+#, elixir-autogen, elixir-format
+msgid "Export all saved models"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:644
+#, elixir-autogen, elixir-format
+msgid "Export selected models"
+msgstr ""
+
 #: lib/backplane/admin/live/skill_upstream_live.ex:496
 #, elixir-autogen, elixir-format
 msgid "Export"
@@ -2674,16 +2820,6 @@ msgstr ""
 #: lib/backplane/admin/live/settings_live.ex:1230
 #, elixir-autogen, elixir-format
 msgid "Expose provider models without a namespace"
-msgstr ""
-
-#: lib/backplane/admin/live/codex_catalog_live.ex:203
-#, elixir-autogen, elixir-format
-msgid "Exposed"
-msgstr ""
-
-#: lib/backplane/admin/live/codex_catalog_live.ex:298
-#, elixir-autogen, elixir-format
-msgid "Exposure"
 msgstr ""
 
 #: lib/backplane/admin/live/plugins_live.ex:431
@@ -2879,7 +3015,7 @@ msgstr ""
 msgid "Heartbeat"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:204
+#: lib/backplane/admin/live/model_catalog_live.ex:628
 #, elixir-autogen, elixir-format
 msgid "Hidden"
 msgstr ""
@@ -2977,12 +3113,19 @@ msgstr ""
 msgid "Iguana Necktie"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_form.ex:122
+#, elixir-autogen, elixir-format
+msgid "Image"
+msgstr ""
+
 #: lib/backplane/admin/live/settings_live.ex:1850
+#: lib/backplane/admin/live/model_catalog_live.ex:651
+#: lib/backplane/admin/live/model_catalog_live.ex:653
 #, elixir-autogen, elixir-format
 msgid "Import JSON"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:264
+#: lib/backplane/admin/live/model_catalog_live.ex:730
 #, elixir-autogen, elixir-format
 msgid "Import Models"
 msgstr ""
@@ -2997,9 +3140,9 @@ msgstr ""
 msgid "Import candidate"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:259
+#: lib/backplane/admin/live/model_catalog_live.ex:759
 #, elixir-autogen, elixir-format
-msgid "Import models"
+msgid "Import into %{name}"
 msgstr ""
 
 #: lib/backplane/admin/live/plugins_live.ex:404
@@ -3032,7 +3175,7 @@ msgstr ""
 msgid "Importing..."
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:264
+#: lib/backplane/admin/live/model_catalog_live.ex:730
 #, elixir-autogen, elixir-format
 msgid "Importing…"
 msgstr ""
@@ -3056,6 +3199,11 @@ msgstr ""
 #: lib/backplane/admin/live/mcp_inspector_live.ex:1398
 #, elixir-autogen, elixir-format
 msgid "Initialize"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_form.ex:119
+#, elixir-autogen, elixir-format
+msgid "Input types"
 msgstr ""
 
 #: lib/backplane/admin/live/dashboard_usage_live.ex:254
@@ -3353,11 +3501,6 @@ msgstr ""
 msgid "Legacy"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:200
-#, elixir-autogen, elixir-format
-msgid "Legacy entry"
-msgstr ""
-
 #: lib/backplane/admin/live/skill_draft_live.ex:280
 #, elixir-autogen, elixir-format
 msgid "License"
@@ -3416,7 +3559,7 @@ msgstr ""
 msgid "Loading client usage..."
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:250
+#: lib/backplane/admin/live/model_catalog_live.ex:697
 #, elixir-autogen, elixir-format
 msgid "Loading preview…"
 msgstr ""
@@ -3720,7 +3863,16 @@ msgstr ""
 msgid "Missing Refresh Token"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:288
+#: lib/backplane/admin/live/model_catalog_form.ex:97
+#, elixir-autogen, elixir-format
+msgid "Model ID (slug)"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:891
+#, elixir-autogen, elixir-format
+msgid "Model ID"
+msgstr ""
+
 #: lib/backplane/admin/live/dashboard_client_usage_live.ex:109
 #: lib/backplane/admin/live/dashboard_usage_live.ex:148
 #: lib/backplane/admin/live/embedding_live.ex:281
@@ -3957,6 +4109,11 @@ msgstr ""
 msgid "New destination directory"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:797
+#, elixir-autogen, elixir-format
+msgid "New models are enabled. Existing models keep their settings."
+msgstr ""
+
 #: lib/backplane/admin/live/skill_browse_live.ex:594
 #, elixir-autogen, elixir-format
 msgid "Next skills page"
@@ -4118,11 +4275,6 @@ msgstr ""
 msgid "No custom aliases configured"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:290
-#, elixir-autogen, elixir-format
-msgid "No display name"
-msgstr ""
-
 #: lib/backplane/admin/live/skill_draft_live.ex:310
 #, elixir-autogen, elixir-format
 msgid "No draft skills yet. Create one to get started."
@@ -4188,6 +4340,11 @@ msgstr ""
 #: lib/backplane/admin/live/provider_show_live.ex:1069
 #, elixir-autogen, elixir-format
 msgid "No models configured."
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:917
+#, elixir-autogen, elixir-format
+msgid "No models match the current search."
 msgstr ""
 
 #: lib/backplane/admin/live/logs_sinks_live.ex:88
@@ -4278,9 +4435,9 @@ msgstr ""
 msgid "No routes configured for this API. Click Add to select a provider and allowed models."
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:318
+#: lib/backplane/admin/live/model_catalog_live.ex:877
 #, elixir-autogen, elixir-format
-msgid "No saved Codex models. Select a Codex provider above and import its models."
+msgid "No saved %{name} models"
 msgstr ""
 
 #: lib/backplane/admin/live/memory_sessions_live.ex:49
@@ -4579,6 +4736,11 @@ msgstr ""
 #: lib/backplane/admin/live/logs_mcp_live.ex:171
 #, elixir-autogen, elixir-format
 msgid "Operation"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:780
+#, elixir-autogen, elixir-format
+msgid "Or paste a catalog"
 msgstr ""
 
 #: lib/backplane/admin/live/dashboard_live.ex:165
@@ -4895,7 +5057,7 @@ msgstr ""
 msgid "Preset: %{key}"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:244
+#: lib/backplane/admin/live/model_catalog_live.ex:692
 #, elixir-autogen, elixir-format
 msgid "Preview JSON"
 msgstr ""
@@ -4913,6 +5075,16 @@ msgstr ""
 #: lib/backplane/admin/live/dashboard_plan_usage_live.ex:271
 #, elixir-autogen, elixir-format
 msgid "Primary"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_form.ex:116
+#, elixir-autogen, elixir-format
+msgid "Priority (lowest first)"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:902
+#, elixir-autogen, elixir-format
+msgid "Priority"
 msgstr ""
 
 #: lib/backplane/admin/live/plugins_live.ex:369
@@ -4945,6 +5117,7 @@ msgstr ""
 #: lib/backplane/admin/live/logs_llm_live.ex:81
 #: lib/backplane/admin/live/logs_llm_live.ex:144
 #: lib/backplane/admin/live/logs_mcp_live.ex:85
+#: lib/backplane/admin/live/model_catalog_live.ex:903
 #, elixir-autogen, elixir-format
 msgid "Protocol"
 msgstr ""
@@ -4956,7 +5129,6 @@ msgstr ""
 
 #: lib/backplane/admin/live/api_usage_live.ex:173
 #: lib/backplane/admin/live/api_usage_live.ex:229
-#: lib/backplane/admin/live/codex_catalog_live.ex:292
 #: lib/backplane/admin/live/dashboard_usage_live.ex:124
 #: lib/backplane/admin/live/dashboard_usage_live.ex:147
 #: lib/backplane/admin/live/embedding_live.ex:287
@@ -5052,7 +5224,13 @@ msgstr ""
 msgid "Publish complete packages, synchronize fixed sources, and distribute selected releases."
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:695
+#, elixir-autogen, elixir-format
+msgid "Published %{name} catalog"
+msgstr ""
+
 #: lib/backplane/admin/live/plugins_live.ex:445
+#: lib/backplane/admin/live/model_catalog_live.ex:627
 #, elixir-autogen, elixir-format
 msgid "Published"
 msgstr ""
@@ -5159,7 +5337,12 @@ msgstr ""
 msgid "Reason"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:297
+#: lib/backplane/admin/live/model_catalog_form.ex:127
+#, elixir-autogen, elixir-format
+msgid "Reasoning efforts"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:910
 #, elixir-autogen, elixir-format
 msgid "Reasoning"
 msgstr ""
@@ -5239,6 +5422,11 @@ msgstr ""
 msgid "Records by kind and status"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:744
+#, elixir-autogen, elixir-format
+msgid "Refresh %{name} models"
+msgstr ""
+
 #: lib/backplane/admin/live/dashboard_api_usage_live.ex:212
 #, elixir-autogen, elixir-format
 msgid "Refresh"
@@ -5254,7 +5442,7 @@ msgstr ""
 msgid "Refresh Interval (ms)"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:274
+#: lib/backplane/admin/live/model_catalog_live.ex:742
 #, elixir-autogen, elixir-format
 msgid "Refresh Models"
 msgstr ""
@@ -5274,7 +5462,7 @@ msgstr ""
 msgid "Refreshing"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:274
+#: lib/backplane/admin/live/host_agents_live.ex:1118
 #, elixir-autogen, elixir-format
 msgid "Refreshing…"
 msgstr ""
@@ -5310,6 +5498,11 @@ msgstr ""
 msgid "Remaining"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:844
+#, elixir-autogen, elixir-format
+msgid "Remove %{name} from this catalog?"
+msgstr ""
+
 #: lib/backplane/admin/live/host_agents_live.ex:720
 #, elixir-autogen, elixir-format
 msgid "Remove"
@@ -5320,7 +5513,7 @@ msgstr ""
 msgid "Remove %{model} from %{name}"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:310
+#: lib/backplane/admin/live/model_catalog_live.ex:845
 #, elixir-autogen, elixir-format
 msgid "Remove %{name}"
 msgstr ""
@@ -5367,11 +5560,6 @@ msgid "Remove tag '%{tag}' from %{count} skill?"
 msgid_plural "Remove tag '%{tag}' from all %{count} skills?"
 msgstr[0] ""
 msgstr[1] ""
-
-#: lib/backplane/admin/live/codex_catalog_live.ex:310
-#, elixir-autogen, elixir-format
-msgid "Remove this Codex catalog entry?"
-msgstr ""
 
 #: lib/backplane/admin/live/plugins_live.ex:486
 #, elixir-autogen, elixir-format
@@ -5546,6 +5734,11 @@ msgstr ""
 msgid "Reveal %{name} token"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:804
+#, elixir-autogen, elixir-format
+msgid "Review import"
+msgstr ""
+
 #: lib/backplane/admin/live/host_agents_live.ex:581
 #, elixir-autogen, elixir-format
 msgid "Revoke"
@@ -5674,9 +5867,9 @@ msgstr ""
 msgid "Save source"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:285
+#: lib/backplane/admin/live/model_catalog_live.ex:239
 #, elixir-autogen, elixir-format
-msgid "Saved Codex models"
+msgid "Saved %{slug} in %{catalog}."
 msgstr ""
 
 #: lib/backplane/admin/live/settings_live.ex:1645
@@ -5729,6 +5922,11 @@ msgstr ""
 msgid "Search and review the global memory record store"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_form.ex:98
+#, elixir-autogen, elixir-format
+msgid "Search by model ID or alias"
+msgstr ""
+
 #: lib/backplane/admin/live/audio_live.ex:587
 #: lib/backplane/admin/live/audio_live.ex:608
 #, elixir-autogen, elixir-format
@@ -5750,6 +5948,11 @@ msgstr ""
 msgid "Secret"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:888
+#, elixir-autogen, elixir-format
+msgid "Select %{name}"
+msgstr ""
+
 #: lib/backplane/admin/live/skill_upstream_live.ex:822
 #, elixir-autogen, elixir-format
 msgid "Select All"
@@ -5760,7 +5963,7 @@ msgstr ""
 msgid "Select Custom for host APIs. Endpoint URLs come from the service; credentials are optional for unauthenticated local services."
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:262
+#: lib/backplane/admin/live/model_catalog_live.ex:728
 #, elixir-autogen, elixir-format
 msgid "Select a Codex provider"
 msgstr ""
@@ -5801,6 +6004,11 @@ msgstr ""
 msgid "Select a target"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:479
+#, elixir-autogen, elixir-format
+msgid "Select all models on this page"
+msgstr ""
+
 #: lib/backplane/admin/live/skill_browse_live.ex:474
 #, elixir-autogen, elixir-format
 msgid "Select all"
@@ -5836,6 +6044,11 @@ msgstr ""
 msgid "Select page"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:886
+#, elixir-autogen, elixir-format
+msgid "Select"
+msgstr ""
+
 #: lib/backplane/admin/live/plugins_live.ex:446
 #, elixir-autogen, elixir-format
 msgid "Selected for channel: %{name}"
@@ -5855,6 +6068,11 @@ msgstr ""
 #: lib/backplane/admin/live/dashboard_plan_usage_live.ex:856
 #, elixir-autogen, elixir-format
 msgid "Separate Gemini 4 Argon quota usage"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_form.ex:128
+#, elixir-autogen, elixir-format
+msgid "Separate levels with commas. Leave blank for none."
 msgstr ""
 
 #: lib/backplane/admin/live/mcp_inspector_live.ex:1452
@@ -6031,6 +6249,11 @@ msgstr ""
 msgid "Skills to Sync"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:794
+#, elixir-autogen, elixir-format
+msgid "Skip"
+msgstr ""
+
 #: lib/backplane/admin/live/skill_browse_live.ex:479
 #: lib/backplane/admin/live/skill_draft_live.ex:328
 #: lib/backplane/admin/live/skill_upload_live.ex:592
@@ -6042,6 +6265,11 @@ msgstr ""
 #: lib/backplane/admin/live/skill_upload_live.ex:525
 #, elixir-autogen, elixir-format
 msgid "Slug:"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:907
+#, elixir-autogen, elixir-format
+msgid "Source model"
 msgstr ""
 
 #: lib/backplane/admin/live/logs_audit_live.ex:56
@@ -6158,6 +6386,11 @@ msgstr ""
 #: lib/backplane/admin/live/dashboard_usage_live.ex:157
 #, elixir-autogen, elixir-format
 msgid "Status Codes"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:897
+#, elixir-autogen, elixir-format
+msgid "Status"
 msgstr ""
 
 #: lib/backplane/admin/live/upstreams_live.ex:640
@@ -6395,6 +6628,11 @@ msgstr ""
 msgid "Text (maximum 200 characters)"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_form.ex:122
+#, elixir-autogen, elixir-format
+msgid "Text"
+msgstr ""
+
 #: lib/backplane/admin/live/host_agents_live.ex:1047
 #, elixir-autogen, elixir-format
 msgid "The MCP report reached its reporting limit."
@@ -6403,6 +6641,11 @@ msgstr ""
 #: lib/backplane/admin/live/monitor_plans_live.ex:281
 #, elixir-autogen, elixir-format
 msgid "The credential used to query usage. Claude Code plans can use a Claude OAuth credential or a Script credential."
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_form.ex:108
+#, elixir-autogen, elixir-format
+msgid "The full route ID keeps this copy available if the Codex entry is disabled."
 msgstr ""
 
 #: lib/backplane/admin/live/openai_proxy_live.ex:411
@@ -6438,11 +6681,6 @@ msgstr ""
 msgid "This global switch controls automatic and manual API information fetching. Disabling cancels in-flight requests and preserves cached successful snapshots. Re-enabling refreshes active accounts."
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:322
-#, elixir-autogen, elixir-format
-msgid "This saved model is unavailable and is not published."
-msgstr ""
-
 #: lib/backplane/admin/live/skill_upstream_live.ex:893
 #, elixir-autogen, elixir-format
 msgid "This will remove the upstream source configuration. Previously synced skills will not be deleted."
@@ -6461,6 +6699,11 @@ msgstr ""
 #: lib/backplane/admin/live/upstreams_live.ex:743
 #, elixir-autogen, elixir-format
 msgid "Timeout (ms)"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:734
+#, elixir-autogen, elixir-format
+msgid "To import a provider snapshot, configure an OpenAI Codex provider."
 msgstr ""
 
 #: lib/backplane/admin/live/auth_oauth_live.ex:267
@@ -6671,7 +6914,6 @@ msgstr ""
 msgid "URL:"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:202
 #: lib/backplane/admin/live/dashboard_api_usage_live.ex:238
 #: lib/backplane/admin/live/dashboard_api_usage_live.ex:253
 #: lib/backplane/admin/live/dashboard_api_usage_live.ex:269
@@ -6688,6 +6930,7 @@ msgstr ""
 #: lib/backplane/admin/live/logs_llm_live.ex:308
 #: lib/backplane/admin/live/provider_show_live.ex:1382
 #: lib/backplane/admin/live/provider_show_live.ex:1382
+#: lib/backplane/admin/live/model_catalog_live.ex:629
 #, elixir-autogen, elixir-format
 msgid "Unavailable"
 msgstr ""
@@ -6712,8 +6955,6 @@ msgstr ""
 msgid "Unavailable — public API balance support pending."
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:211
-#: lib/backplane/admin/live/codex_catalog_live.ex:224
 #: lib/backplane/admin/live/dashboard_plan_usage_live.ex:924
 #: lib/backplane/admin/live/host_agents_live.ex:1080
 #: lib/backplane/admin/live/host_agents_live.ex:1177
@@ -6969,6 +7210,11 @@ msgstr ""
 #: lib/backplane/admin/live/dashboard_api_usage_live.ex:206
 #, elixir-autogen, elixir-format
 msgid "Usage unavailable. No successful snapshot yet."
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_form.ex:115
+#, elixir-autogen, elixir-format
+msgid "Use route name"
 msgstr ""
 
 #: lib/backplane/admin/live/api_usage_live.ex:185

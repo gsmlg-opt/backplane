@@ -54,18 +54,15 @@ Supplemental discovery is best-effort. A missing or failed metadata endpoint
 does not invalidate a successful model listing or erase last-known supplemental
 metadata. Existing generic and provider-scoped Codex discovery remain independent.
 
-## Codex catalog
+## Client model catalogs
 
-Codex descriptors are served separately by `GET /v1/codex/models`; they are not
-part of the OpenAI-compatible `/v1/models` response. In the admin catalog,
-select an enabled OpenAI Codex provider to import its complete upstream model
-list. Each entry retains the exact upstream descriptor, including unknown fields,
-and uses the upstream slug as its public ID. Refresh Models updates every saved
-model from that provider's current snapshot while preserving enabled states; the
-admin Preview JSON dialog shows the effective response. This endpoint publishes enabled
-entries only while their Codex Responses routes remain available. See
-[OpenAI Codex Responses proxy](llm-proxy-openai-codex.md) for its catalog and
-provider-scoped route details.
+[Model Catalog](llm-proxy-codex-catalog.md) publishes independent allowlists at
+`GET /v1/model-catalog/{codex,sigma,synapsis}`. All three use the Codex `models`
+array with a routable `slug`. The legacy `GET /v1/codex/models` path returns
+the same Codex listing. Manual entries use normalized route metadata and local
+edits. Direct [Codex provider imports](llm-proxy-openai-codex.md) retain their
+upstream descriptors, including unknown fields. Preview JSON shows exactly
+the published response for each supported protocol.
 
 ## Local serving presets
 

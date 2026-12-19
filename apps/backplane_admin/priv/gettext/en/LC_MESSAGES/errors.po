@@ -182,8 +182,7 @@ msgstr ""
 msgid "CLI auth import is not available for this provider"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:69
-#: lib/backplane/admin/live/codex_catalog_live.ex:87
+#: lib/backplane/admin/live/model_catalog_live.ex:177
 #, elixir-autogen, elixir-format
 msgid "Catalog entry not found"
 msgstr ""
@@ -208,9 +207,24 @@ msgstr ""
 msgid "Check the referenced vault credential."
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:625
+#, elixir-autogen, elixir-format
+msgid "Check the value of %{field}."
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:278
+#, elixir-autogen, elixir-format
+msgid "Choose a file or paste JSON, not both."
+msgstr ""
+
 #: lib/backplane/admin/live/managed_service_settings_live.ex:443
 #, elixir-autogen, elixir-format
 msgid "Choose a managed tool"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:602
+#, elixir-autogen, elixir-format
+msgid "Choose a model ID without spaces."
 msgstr ""
 
 #: lib/backplane/admin/live/managed_service_settings_live.ex:336
@@ -226,6 +240,12 @@ msgstr ""
 #: lib/backplane/admin/live/audio_live.ex:135
 #, elixir-autogen, elixir-format
 msgid "Choose a system voice before running speech preview"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:282
+#: lib/backplane/admin/live/model_catalog_live.ex:591
+#, elixir-autogen, elixir-format
+msgid "Choose a valid JSON file up to 4 MB."
 msgstr ""
 
 #: lib/backplane/admin/live/audio_live.ex:475
@@ -300,12 +320,12 @@ msgstr ""
 msgid "Could not change API account"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:75
+#: lib/backplane/admin/live/model_catalog_live.ex:577
 #, elixir-autogen, elixir-format
-msgid "Could not change model exposure"
+msgid "Could not change this model. Check the route and try again."
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:162
+#: lib/backplane/admin/live/model_catalog_live.ex:451
 #, elixir-autogen, elixir-format
 msgid "Could not import Codex models. Check the provider and try again."
 msgstr ""
@@ -320,14 +340,9 @@ msgstr ""
 msgid "Could not reach Figma client registration; try again or configure an approved Figma client"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:165
+#: lib/backplane/admin/live/model_catalog_live.ex:454
 #, elixir-autogen, elixir-format
 msgid "Could not refresh Codex models. The saved models were kept."
-msgstr ""
-
-#: lib/backplane/admin/live/codex_catalog_live.ex:88
-#, elixir-autogen, elixir-format
-msgid "Could not remove catalog entry"
 msgstr ""
 
 #: lib/backplane/admin/live/managed_service_settings_live.ex:326
@@ -407,6 +422,11 @@ msgstr ""
 msgid "Distribution failed; check destination, repository and credential configuration"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:614
+#, elixir-autogen, elixir-format
+msgid "Duplicate model ID in this import: %{slug}"
+msgstr ""
+
 #: lib/backplane/admin/live/embedding_live.ex:55
 #: lib/backplane/admin/live/embedding_live.ex:72
 #, elixir-autogen, elixir-format
@@ -416,6 +436,11 @@ msgstr ""
 #: lib/backplane/admin/live/upstreams_live.ex:187
 #, elixir-autogen, elixir-format
 msgid "Enable upstream before connecting"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:606
+#, elixir-autogen, elixir-format
+msgid "Enter a display name of up to 255 characters for Synapsis, or keep the route default."
 msgstr ""
 
 #: lib/backplane/admin/live/dashboard_plan_usage_live.ex:603
@@ -725,6 +750,11 @@ msgstr ""
 msgid "Invalid archive file"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:776
+#, elixir-autogen, elixir-format
+msgid "Invalid file or size."
+msgstr ""
+
 #: lib/backplane/admin/live/skill_upstream_live.ex:291
 #, elixir-autogen, elixir-format
 msgid "Invalid file. Expected a JSON array of sources."
@@ -761,7 +791,17 @@ msgstr ""
 msgid "Missing %{field}"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:146
+#: lib/backplane/admin/live/model_catalog_live.ex:620
+#, elixir-autogen, elixir-format
+msgid "Model %{index} contains a null character."
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:623
+#, elixir-autogen, elixir-format
+msgid "Model %{index} has an invalid %{field}."
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:435
 #, elixir-autogen, elixir-format
 msgid "Model %{slug} is already assigned to another provider"
 msgstr ""
@@ -810,6 +850,11 @@ msgstr ""
 #: lib/backplane/admin/live/settings_live.ex:905
 #, elixir-autogen, elixir-format
 msgid "New secret is required"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:617
+#, elixir-autogen, elixir-format
+msgid "No compatible route for %{slug} in this catalog."
 msgstr ""
 
 #: lib/backplane/admin/live/settings_live.ex:822
@@ -873,11 +918,6 @@ msgstr ""
 #: lib/backplane/admin/live/dashboard_plan_usage_live.ex:1073
 #, elixir-autogen, elixir-format
 msgid "OAuth token was rejected; reconnect is required"
-msgstr ""
-
-#: lib/backplane/admin/live/codex_catalog_live.ex:72
-#, elixir-autogen, elixir-format
-msgid "Only imported Codex models can be enabled"
 msgstr ""
 
 #: lib/backplane/admin/live/skill_upload_live.ex:648
@@ -993,6 +1033,11 @@ msgstr ""
 msgid "Preview unavailable"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:589
+#, elixir-autogen, elixir-format
+msgid "Provide Codex JSON with a non-empty models array."
+msgstr ""
+
 #: lib/backplane/admin/live/audio_live.ex:430
 #, elixir-autogen, elixir-format
 msgid "Provider audio failed MP3 validation (audio_invalid_response). Provider usage may have occurred."
@@ -1105,8 +1150,8 @@ msgstr ""
 msgid "Select a complete valid plugin archive"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:42
-#: lib/backplane/admin/live/codex_catalog_live.ex:55
+#: lib/backplane/admin/live/model_catalog_live.ex:371
+#: lib/backplane/admin/live/model_catalog_live.ex:385
 #, elixir-autogen, elixir-format
 msgid "Select a configured Codex provider"
 msgstr ""
@@ -1121,10 +1166,20 @@ msgstr ""
 msgid "Select a target model to add"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:597
+#, elixir-autogen, elixir-format
+msgid "Select an available model ID or alias for this catalog."
+msgstr ""
+
 #: lib/backplane/admin/live/provider_show_live.ex:660
 #: lib/backplane/admin/live/provider_show_live.ex:660
 #, elixir-autogen, elixir-format
 msgid "Select at least one API surface"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:611
+#, elixir-autogen, elixir-format
+msgid "Select at least one input type."
 msgstr ""
 
 #: lib/backplane/admin/live/audio_live.ex:279
@@ -1217,9 +1272,19 @@ msgstr ""
 msgid "The callback URL is missing state"
 msgstr ""
 
+#: lib/backplane/admin/live/model_catalog_live.ex:600
+#, elixir-autogen, elixir-format
+msgid "The default effort must be one of the listed reasoning efforts."
+msgstr ""
+
 #: lib/backplane/admin/live/managed_service_settings_live.ex:304
 #, elixir-autogen, elixir-format
 msgid "The default web search backend must be enabled"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:594
+#, elixir-autogen, elixir-format
+msgid "The destination catalog changed. Review the import again."
 msgstr ""
 
 #: lib/backplane/admin/live/audio_live.ex:479
@@ -1255,6 +1320,16 @@ msgstr ""
 #: lib/backplane/admin/live/memory_config_live.ex:265
 #, elixir-autogen, elixir-format
 msgid "The value is outside the typed setting bounds."
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:584
+#, elixir-autogen, elixir-format
+msgid "This catalog already contains that model ID."
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:585
+#, elixir-autogen, elixir-format
+msgid "This model has changed. Refresh before editing it again."
 msgstr ""
 
 #: lib/backplane/admin/live/memory_config_live.ex:82

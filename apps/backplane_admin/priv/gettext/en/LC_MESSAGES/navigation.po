@@ -91,11 +91,6 @@ msgstr ""
 msgid "Clients"
 msgstr ""
 
-#: lib/backplane/admin/components/layouts.ex:51
-#, elixir-autogen, elixir-format
-msgid "Codex Catalog"
-msgstr ""
-
 #: lib/backplane/admin/components/layouts.ex:75
 #: lib/backplane/admin/components/layouts.ex:140
 #, elixir-autogen, elixir-format
@@ -289,6 +284,12 @@ msgstr ""
 msgid "Model Aliases"
 msgstr ""
 
+#: lib/backplane/admin/components/layouts.ex:113
+#: lib/backplane/admin/live/model_catalog_live.ex:859
+#, elixir-autogen, elixir-format
+msgid "Model Catalog"
+msgstr ""
+
 #: lib/backplane/admin/components/layouts.ex:151
 #, elixir-autogen, elixir-format
 msgid "Monitor"
@@ -333,6 +334,7 @@ msgstr ""
 
 #: lib/backplane/admin/components/layouts.ex:49
 #: lib/backplane/admin/components/layouts.ex:109
+#: lib/backplane/admin/live/model_catalog_live.ex:735
 #, elixir-autogen, elixir-format
 msgid "Providers"
 msgstr ""

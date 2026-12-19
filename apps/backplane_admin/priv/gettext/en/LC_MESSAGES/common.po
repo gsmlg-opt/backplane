@@ -42,7 +42,6 @@ msgstr ""
 #: lib/backplane/admin/live/auth_oauth_live.ex:527
 #: lib/backplane/admin/live/auth_oauth_live.ex:567
 #: lib/backplane/admin/live/auth_rbac_live.ex:169
-#: lib/backplane/admin/live/codex_catalog_live.ex:308
 #: lib/backplane/admin/live/embedding_live.ex:303
 #: lib/backplane/admin/live/host_agents_live.ex:374
 #: lib/backplane/admin/live/host_agents_live.ex:559
@@ -59,6 +58,7 @@ msgstr ""
 #: lib/backplane/admin/live/skill_draft_live.ex:345
 #: lib/backplane/admin/live/skill_upload_live.ex:610
 #: lib/backplane/admin/live/upstreams_live.ex:443
+#: lib/backplane/admin/live/model_catalog_live.ex:913
 #, elixir-autogen, elixir-format
 msgid "Actions"
 msgstr ""
@@ -85,6 +85,7 @@ msgstr ""
 #: lib/backplane/admin/live/settings_live.ex:1177
 #: lib/backplane/admin/live/settings_live.ex:1244
 #: lib/backplane/admin/live/skill_metadata_live.ex:377
+#: lib/backplane/admin/live/model_catalog_live.ex:790
 #, elixir-autogen, elixir-format
 msgid "Add"
 msgstr ""
@@ -99,6 +100,11 @@ msgstr ""
 #: lib/backplane/admin/live/skill_browse_live.ex:454
 #, elixir-autogen, elixir-format
 msgid "Apply"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_live.ex:802
+#, elixir-autogen, elixir-format
+msgid "Back"
 msgstr ""
 
 #: lib/backplane/admin/live/agent_mcp_live.ex:802
@@ -136,6 +142,8 @@ msgstr ""
 #: lib/backplane/admin/live/skill_upstream_live.ex:720
 #: lib/backplane/admin/live/skill_upstream_live.ex:797
 #: lib/backplane/admin/live/upstreams_live.ex:777
+#: lib/backplane/admin/live/model_catalog_form.ex:139
+#: lib/backplane/admin/live/model_catalog_live.ex:801
 #, elixir-autogen, elixir-format
 msgid "Cancel"
 msgstr ""
@@ -145,7 +153,6 @@ msgstr ""
 msgid "Clear"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:253
 #: lib/backplane/admin/live/embedding_live.ex:384
 #: lib/backplane/admin/live/host_agents_live.ex:904
 #: lib/backplane/admin/live/host_agents_live.ex:952
@@ -154,6 +161,7 @@ msgstr ""
 #: lib/backplane/admin/live/skill_browse_live.ex:618
 #: lib/backplane/admin/live/skill_upload_live.ex:509
 #: lib/backplane/admin/live/skill_upload_live.ex:518
+#: lib/backplane/admin/live/model_catalog_live.ex:713
 #, elixir-autogen, elixir-format
 msgid "Close"
 msgstr ""
@@ -237,7 +245,6 @@ msgstr ""
 #: lib/backplane/admin/live/agent_mcp_live.ex:480
 #: lib/backplane/admin/live/auth_oauth_live.ex:449
 #: lib/backplane/admin/live/auth_rbac_live.ex:179
-#: lib/backplane/admin/live/codex_catalog_live.ex:300
 #: lib/backplane/admin/live/managed_live.ex:227
 #: lib/backplane/admin/live/openai_proxy_live.ex:350
 #: lib/backplane/admin/live/openai_proxy_live.ex:350
@@ -254,6 +261,7 @@ msgstr ""
 #: lib/backplane/admin/live/providers_live.ex:192
 #: lib/backplane/admin/live/providers_live.ex:207
 #: lib/backplane/admin/live/upstreams_live.ex:533
+#: lib/backplane/admin/live/model_catalog_live.ex:827
 #, elixir-autogen, elixir-format
 msgid "Disable"
 msgstr ""
@@ -324,12 +332,12 @@ msgstr ""
 #: lib/backplane/admin/live/skill_draft_live.ex:350
 #: lib/backplane/admin/live/skill_upstream_live.ex:589
 #: lib/backplane/admin/live/upstreams_live.ex:520
+#: lib/backplane/admin/live/model_catalog_live.ex:820
 #, elixir-autogen, elixir-format
 msgid "Edit"
 msgstr ""
 
 #: lib/backplane/admin/live/agent_mcp_live.ex:480
-#: lib/backplane/admin/live/codex_catalog_live.ex:300
 #: lib/backplane/admin/live/managed_live.ex:227
 #: lib/backplane/admin/live/openai_proxy_live.ex:351
 #: lib/backplane/admin/live/openai_proxy_live.ex:351
@@ -346,6 +354,7 @@ msgstr ""
 #: lib/backplane/admin/live/providers_live.ex:192
 #: lib/backplane/admin/live/providers_live.ex:207
 #: lib/backplane/admin/live/upstreams_live.ex:534
+#: lib/backplane/admin/live/model_catalog_live.ex:827
 #, elixir-autogen, elixir-format
 msgid "Enable"
 msgstr ""
@@ -524,7 +533,6 @@ msgstr ""
 msgid "Refresh"
 msgstr ""
 
-#: lib/backplane/admin/live/codex_catalog_live.ex:309
 #: lib/backplane/admin/live/provider_show_live.ex:1142
 #: lib/backplane/admin/live/provider_show_live.ex:1142
 #: lib/backplane/admin/live/provider_show_live.ex:1154
@@ -536,6 +544,8 @@ msgstr ""
 #: lib/backplane/admin/live/settings_live.ex:1200
 #: lib/backplane/admin/live/settings_live.ex:1263
 #: lib/backplane/admin/live/settings_live.ex:1333
+#: lib/backplane/admin/live/model_catalog_live.ex:777
+#: lib/backplane/admin/live/model_catalog_live.ex:841
 #, elixir-autogen, elixir-format
 msgid "Remove"
 msgstr ""
@@ -562,6 +572,7 @@ msgstr ""
 #: lib/backplane/admin/live/skill_metadata_live.ex:293
 #: lib/backplane/admin/live/skill_upstream_live.ex:795
 #: lib/backplane/admin/live/upstreams_live.ex:775
+#: lib/backplane/admin/live/model_catalog_form.ex:141
 #, elixir-autogen, elixir-format
 msgid "Save"
 msgstr ""
@@ -569,6 +580,12 @@ msgstr ""
 #: lib/backplane/admin/live/settings_live.ex:1651
 #, elixir-autogen, elixir-format
 msgid "Save Changes"
+msgstr ""
+
+#: lib/backplane/admin/live/model_catalog_form.ex:140
+#: lib/backplane/admin/live/model_catalog_live.ex:806
+#, elixir-autogen, elixir-format
+msgid "Saving…"
 msgstr ""
 
 #: lib/backplane/admin/live/memory_records_live.ex:107

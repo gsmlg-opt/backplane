@@ -103,6 +103,7 @@ Useful routes:
 - `DELETE /mcp`: legacy MCP session cleanup
 - `HEAD /mcp`: returns `204` without opening an SSE stream
 - `/v1/*`: LLM proxy routes
+- [Client model catalogs](docs/llm-proxy-codex-catalog.md) at `GET /v1/model-catalog/{codex,sigma,synapsis}` use the Codex `models` format. Manage each list under **Llama → Model Catalog**.
 - `/v1/messages`: Anthropic Messages-compatible route
 - `/v1/chat/completions`, `/v1/responses`, `/v1/embeddings`: OpenAI-compatible routes
 - `/v1/providers/:provider_name/*`: provider-scoped Codex Responses proxy supporting `GET models`, `POST responses`, and `POST responses/compact`
