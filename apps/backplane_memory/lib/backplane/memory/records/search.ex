@@ -92,6 +92,7 @@ defmodule Backplane.Memory.Records.Search do
   # Shared filter pipeline for both retrieval legs.
   defp filtered(filters) do
     Record
+    |> filter_host_collectors(filters)
     |> status_filter(filters["include_inactive"])
     |> filter_equal(:host_id, filters["host_id"])
     |> filter_equal(:agent_id, filters["agent_id"])
@@ -218,6 +219,18 @@ defmodule Backplane.Memory.Records.Search do
 
   def clamp(n, _default, _max),
     do: raise(ArgumentError, "invalid positive integer: #{inspect(n)}")
+
+  @doc false
+  def filter_host_collectors(query, filters) do
+    # Historical inventory stays available through explicit management filters.
+    if filters["include_inactive"] == true or
+         "host_collector" in List.wrap(filters["writer"]) or
+         not is_nil(filters["status"]) do
+      query
+    else
+      where(query, [r], r.writer != "host_collector")
+    end
+  end
 
   @doc false
   def filter_equal(q, _field, nil), do: q

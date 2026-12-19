@@ -1,186 +1,197 @@
 defmodule Backplane.Memory.HostSnapshots do
   @moduledoc """
-  Applies `host.snapshot.collected` events as deterministic `host_collector` facts.
+  Operator-only maintenance of facts produced by pre-upgrade collectors.
 
-  Each (host, collector, unit) has one state row recording the fact slots written by
-  the last applied snapshot. Applying a snapshot diffs against it inside one
-  transaction holding that row's lock: changed slots are rewritten, vanished slots
-  are forgotten only when the scan was complete (or the item itself is still present).
-  Vanished slots whose item lies at or below a directory the host reported as
-  `unscanned` are kept, even in a complete scan.
+  No ingest path calls this module. Preview a host one page at a time, review
+  the metadata, and pass an explicit selection to retire/1. Keep its receipt
+  for restore/1. Neither operation deletes events, vectors or snapshot state.
   """
 
   import Ecto.Query
 
   alias Backplane.Memory.Events.Event
-  alias Backplane.Memory.HostSnapshots.{Facts, State}
-  alias Backplane.Memory.{Record, Records}
+  alias Backplane.Memory.HostSnapshots.Facts
+  alias Backplane.Memory.Record
 
-  @spec apply(Event.t()) ::
-          {:ok, %{written: non_neg_integer(), forgotten: non_neg_integer()}}
-          | {:ok, :stale}
-          | {:error, term()}
-  def apply(%Event{} = event) do
-    with {:ok, snapshot} <- Facts.validate(event.payload),
-         {:ok, new} <- build_slots(event.host_id, snapshot) do
-      transaction(event, snapshot, new)
-    end
-  end
+  @page_size 100
+  @prefix "host snapshot retirement "
 
-  defp build_slots(host_id, %{collector: collector, items: items, host_label: label}) do
-    slots =
-      for item <- items,
-          key = Facts.item_key(collector, item),
-          fact <- Facts.facts(host_id, collector, item, label),
-          into: %{} do
-        {fact.slot, {key, fact}}
-      end
+  @doc false
+  def retired?(%Record{
+        writer: "host_collector",
+        status: "forgotten",
+        forgotten_reason: @prefix <> _
+      }),
+      do: true
 
-    {:ok, slots}
-  rescue
-    _ -> {:error, :invalid_item}
-  end
+  def retired?(_), do: false
 
-  defp transaction(event, snapshot, new) do
-    # A host clock ahead of the gateway must not make later snapshots look stale:
-    # order and record by the gateway-clamped time (Records clamps observed_at the same way).
-    event = %{event | occurred_at: earliest(event.occurred_at, DateTime.utc_now())}
-
-    result =
-      repo().transaction(fn ->
-        state = lock_state(event.host_id, snapshot)
-
-        if stale?(state, event) do
-          :stale
-        else
-          diff(event, snapshot, new, state)
-        end
-      end)
-
-    case result do
-      {:ok, :stale} -> {:ok, :stale}
-      {:ok, counts} -> {:ok, counts}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp earliest(a, b), do: if(DateTime.compare(a, b) == :gt, do: b, else: a)
-
-  defp lock_state(host_id, %{collector: collector, unit: unit}) do
-    now = DateTime.utc_now()
-
-    repo().insert_all(
-      State,
-      [
-        %{
-          host_id: host_id,
-          collector: collector,
-          unit: unit,
-          slots: %{},
-          inserted_at: now,
-          updated_at: now
-        }
-      ],
-      on_conflict: :nothing,
-      conflict_target: [:host_id, :collector, :unit]
-    )
-
-    State
-    |> where([s], s.host_id == ^host_id and s.collector == ^collector and s.unit == ^unit)
-    |> lock("FOR UPDATE")
-    |> repo().one!()
-  end
-
-  defp stale?(%State{collected_at: nil}, _event), do: false
-
-  defp stale?(%State{collected_at: at}, event),
-    do: DateTime.compare(at, event.occurred_at) != :lt
-
-  defp diff(event, snapshot, new, state) do
-    old = state.slots
-    written = Enum.count(new, fn {slot, {key, fact}} -> write(event, slot, key, fact, old) end)
-
-    present_items = MapSet.new(new, fn {_slot, {key, _fact}} -> key end)
-
-    removed = Map.drop(old, Map.keys(new))
-
-    {forget, keep} =
-      Enum.split_with(removed, fn {_slot, %{"item" => item}} ->
-        MapSet.member?(present_items, item) or
-          (snapshot.complete and not unscanned?(item, snapshot.unscanned))
-      end)
-
-    forgotten =
-      Enum.reduce(forget, 0, fn {slot, _}, acc -> acc + forget_slot(event, snapshot, slot) end)
-
-    slots =
-      new
-      |> Map.new(fn {slot, {key, fact}} ->
-        {slot, %{"item" => key, "hash" => hash(fact.content)}}
-      end)
-      |> Map.merge(Map.new(keep))
-
-    state
-    |> Ecto.Changeset.change(%{collected_at: event.occurred_at, event_id: event.id, slots: slots})
-    |> repo().update!()
-
-    %{written: written, forgotten: forgotten}
-  end
-
-  defp unscanned?(item, dirs) do
-    Enum.any?(dirs, &(item == &1 or String.starts_with?(item, &1 <> "/")))
-  end
-
-  defp write(event, slot, _key, fact, old) do
-    content_hash = hash(fact.content)
-
-    if get_in(old, [slot, "hash"]) == content_hash do
-      false
-    else
-      attrs = %{
-        "kind" => "fact",
-        "writer" => "host_collector",
-        "integration" => "host_collector",
-        "host_id" => event.host_id,
-        "agent_id" => event.agent_id,
-        "subjects" => fact.subjects,
-        "property" => fact.property,
-        "content" => fact.content,
-        "observed_at" => event.occurred_at,
-        "source_event_ids" => [event.id],
-        "request_key" => "host_collector:" <> event.id <> ":" <> hash(slot)
-      }
-
-      case Records.remember(attrs) do
-        {:ok, _} -> true
-        {:error, reason} -> repo().rollback(reason)
-      end
-    end
-  end
-
-  defp forget_slot(event, snapshot, slot) do
-    [property, keys] = String.split(slot, "|", parts: 2)
-
-    reason =
-      "no longer present in host collector snapshot (#{snapshot.collector}:#{snapshot.unit})"
-
+  @doc "Read-only counts by host, provenance, property and status, including inactive records."
+  def inventory(host_id) when is_binary(host_id) do
     Record
-    |> where(
-      [r],
-      r.kind == "fact" and r.writer == "host_collector" and r.status == "active" and
-        r.host_id == ^event.host_id and r.property == ^property
-    )
+    |> where([r], r.host_id == ^host_id and r.writer == "host_collector")
+    |> group_by([r], [r.host_id, r.writer, r.integration, r.kind, r.property, r.status])
+    |> select([r], %{
+      host_id: r.host_id,
+      writer: r.writer,
+      integration: r.integration,
+      kind: r.kind,
+      property: r.property,
+      status: r.status,
+      count: count(r.id)
+    })
     |> repo().all()
-    |> Enum.filter(&(Enum.join(&1.subject_keys, ",") == keys))
-    |> Enum.count(fn record ->
-      case Records.forget(record.id, reason) do
-        {:ok, _} -> true
-        {:error, why} -> repo().rollback({:forget_failed, record.id, why})
-      end
+  end
+
+  @doc "Read-only, ordered by id. Pass the last id as the next cursor."
+  def preview(host_id, after_id \\ nil) when is_binary(host_id) do
+    Record
+    |> where([r], r.host_id == ^host_id and r.writer == "host_collector" and r.status == "active")
+    |> then(fn q -> if after_id, do: where(q, [r], r.id > ^after_id), else: q end)
+    |> order_by([r], asc: r.id)
+    |> limit(@page_size)
+    |> repo().all()
+    |> review()
+  end
+
+  @doc "Retire only reviewed, unchanged facts. The receipt contains no record text."
+  def retire(rows) when is_list(rows) and length(rows) <= @page_size do
+    batch = Ecto.UUID.generate()
+    selected = Enum.filter(rows, &(&1.review == :eligible))
+
+    repo().transaction(fn ->
+      updated =
+        change(selected, "active", nil,
+          status: "forgotten",
+          forgotten_at: DateTime.utc_now(),
+          forgotten_reason: @prefix <> batch
+        )
+
+      %{batch: batch, rows: updated}
     end)
   end
 
-  defp hash(value), do: :crypto.hash(:sha256, value) |> Base.encode16(case: :lower)
+  @doc "Restore only unchanged members of this batch, skipping subsequent user actions."
+  def restore(%{batch: batch, rows: rows}) when is_binary(batch) and length(rows) <= @page_size do
+    repo().transaction(fn ->
+      change(rows, "forgotten", @prefix <> batch,
+        status: "active",
+        forgotten_at: nil,
+        forgotten_reason: nil
+      )
+    end)
+  end
+
+  # Lock in a stable order, then recheck provenance, conflicts and the preview version.
+  defp change(rows, status, reason, attrs) do
+    versions = Map.new(rows, &{&1.id, &1.updated_at})
+    ids = Map.keys(versions)
+
+    eligible =
+      Record
+      |> where([r], r.id in ^ids and r.writer == "host_collector" and r.status == ^status)
+      |> then(fn q ->
+        if reason, do: where(q, [r], r.forgotten_reason == ^reason), else: q
+      end)
+      |> order_by([r], asc: r.id)
+      |> lock("FOR UPDATE")
+      |> repo().all()
+      |> Enum.filter(&(&1.updated_at == versions[&1.id]))
+      |> review()
+      |> eligible_ids()
+
+    {_, changed} =
+      Record
+      |> where([r], r.id in ^eligible)
+      |> select([r], %{id: r.id, updated_at: r.updated_at})
+      |> repo().update_all(set: Keyword.put(attrs, :updated_at, DateTime.utc_now()))
+
+    Enum.map(
+      changed,
+      &Map.merge(&1, %{previous_status: status, previous_updated_at: versions[&1.id]})
+    )
+  end
+
+  defp eligible_ids(rows), do: for(%{review: :eligible, id: id} <- rows, do: id)
+
+  defp review(rows) do
+    ids = for %{source_event_ids: [id]} <- rows, do: id
+
+    sources =
+      Event
+      |> where(
+        [e],
+        e.id in ^ids and e.event_type == "host.snapshot.collected" and
+          e.integration == "host_collector"
+      )
+      |> select([e], {e.id, e.host_id, e.payload})
+      |> repo().all()
+      |> Map.new(fn {id, host, payload} -> {id, {host, payload}} end)
+
+    conflicts = conflicts(rows)
+
+    Enum.map(rows, fn row ->
+      related = Map.get(conflicts, row.id, [])
+
+      result =
+        cond do
+          related != [] -> :conflict
+          not verified?(row, sources) -> :unverified
+          true -> :eligible
+        end
+
+      row
+      |> Map.take([:id, :host_id, :property, :updated_at])
+      |> Map.merge(%{review: result, related: related})
+    end)
+  end
+
+  # Match a reconstructed legacy fact. Missing or malformed evidence needs manual review.
+  defp verified?(
+         %Record{
+           kind: "fact",
+           integration: "host_collector",
+           host_id: host,
+           source_event_ids: [id]
+         } = row,
+         sources
+       )
+       when is_binary(host) do
+    with {^host, payload} <- sources[id],
+         {:ok, snapshot} <- Facts.validate(payload) do
+      Enum.any?(snapshot.items, fn item ->
+        Facts.facts(host, snapshot.collector, item, snapshot.host_label)
+        |> Enum.any?(fn fact ->
+          fact.property == row.property and fact.subject_keys == row.subject_keys and
+            fact.content == row.content
+        end)
+      end)
+    else
+      _ -> false
+    end
+  rescue
+    _ -> false
+  end
+
+  defp verified?(_, _), do: false
+
+  # Include links to displaced records so operators can inspect their history.
+  defp conflicts(rows) do
+    ids = Enum.map(rows, & &1.id)
+
+    from(r in Record,
+      join: other in Record,
+      on:
+        other.superseded_by == r.id or
+          (other.kind == "fact" and other.writer != "host_collector" and
+             other.subject_keys == r.subject_keys and other.property == r.property),
+      where: r.id in ^ids,
+      order_by: other.id,
+      select: {r.id, %{id: other.id, writer: other.writer, superseded_by: other.superseded_by}}
+    )
+    |> repo().all()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
 
   defp repo, do: Application.fetch_env!(:backplane_memory, :repo)
 end

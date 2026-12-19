@@ -25,7 +25,7 @@ integration and session are recorded as **provenance**, never as access control.
 - `status`: active, superseded (points at the replacement) or forgotten
   (reason and time kept; never physically deleted)
 - provenance: host, agent, integration, session, source event ids, writer
-  (`agent`, `memory_agent`, `user`, `host_collector`)
+  (`agent`, `memory_agent`, `user`, plus `host_collector` on legacy rows only)
 - records written via a host agent carry `client = <host id>`, because the
   host is the authenticated principal
 - full-text search column; embeddings optional
@@ -84,8 +84,9 @@ Each host agent keeps a local store (host schema V9, `Memory.Local`) so
   `request_key`, so a pulled copy lands on its pending local row; provenance
   (host, agent, client, source event ids) is kept on local rows.
 - **Offline reads**: `search` / `get` / `recent` read the local store and return
-  `"offline": true, "source": "local"`. `search` excludes non-active records
-  unless `include_inactive`; `recent` always returns only active worklogs; `get`
+  `"offline": true, "source": "local"`. By default, `search` excludes inactive
+  records and legacy host snapshots before applying the result limit.
+  `include_inactive` allows both. `recent` returns active worklogs and `get`
   returns the record in any status, as the gateway does.
 - **Health**: the host reports `outbox_pending`, `outbox_failed`,
   `local_records`, `last_sync_at`, `last_error` and `last_failed_error` (the
@@ -147,53 +148,61 @@ models restores each model's own preference.
 Search compares vectors only when the registered model identity, route name
 and actual vector length match the query. The migration keeps old 2560-value
 vectors but leaves their origin unknown. The embedding worker replaces these
-and other incompatible vectors in batches of up to 50 active records. It runs
-on new writes and every five minutes. Full-text recall remains available
+and other incompatible vectors in batches of up to 50 active records. It
+excludes legacy host snapshots at selection and writeback. It runs on new writes and every five minutes. Full-text recall remains available
 during backfill. Rolling back to the fixed-size schema requires every stored
 vector to have 2560 values.
 
 ## Host collectors
 
-Host agents scan local state (git checkouts, Docker containers, systemd
-services, launchd jobs, host facts) and upload only changes as
-`host.snapshot.collected` events (`integration`/`client_id` `host_collector`, no
-session). The payload is `{collector, unit, complete, items, host_label}` plus,
-for `git`, `unscanned`: `unit` is the scan root for `git` and `"local"`
-otherwise; `complete` is true only when the whole unit was scanned; `host_label`
-is the agent's `machine_name` (or its hostname) and names the host in fact
-content, while fact subjects always use the host id; `unscanned` lists
-directories below the root that could not be read. A repository whose git
-commands fail unexpectedly is dropped and the root marked incomplete. Strings
-are sanitized to valid UTF-8; commit subjects and branches are truncated to 200
-characters, and a snapshot that would exceed the capture `batch_bytes` limit
-keeps only its leading items and is marked incomplete. Host info reports IPv4
-addresses of physical interfaces and non-ephemeral listening ports; it is not
-reported at all when the listening scan fails. The agent remembers each unit's
-fingerprint in `collector_state.json` next to the capture spool (keyed by host
-id); deleting that file forces one full re-report, which the gateway diff turns
-into a no-op for unchanged items. The gateway validates the event like any other, then
-`Backplane.Memory.Workers.HostSnapshotWorker` (queue `:memory`, unique per
-event) applies it asynchronously; the job is enqueued in the same transaction
-as the insert, so an accepted event always has its job.
+Host inventory is opt-in. The host agent requires both `capture.enabled` and
+`capture.collectors.enabled` to schedule scans. The collector flag defaults to
+false, including when upgrading an existing config with no explicit value.
+Explicit opt-ins still work. Session capture and diagnostics keep their own
+settings.
 
-`Backplane.Memory.HostSnapshots.apply/1` is deterministic (no LLM). One state
-row per (host, collector, unit) records the fact slots of the last applied
-snapshot (slot = `property|subject keys`). Applying diffs against it in one
-transaction: new or changed slots are written as `host_collector` facts
-(`writer`/`integration` `host_collector`, `host_id` = reporting host),
-unchanged slots are left alone, and vanished slots are forgotten.
+An opted-in agent reports changes to Git checkouts, Docker containers, systemd
+services, launchd jobs and host information as `host.snapshot.collected` events
+with `integration` and `client_id` set to `host_collector` and no session. The
+payload contains `collector`, `unit`, `complete`, `items`, `host_label` and, for
+Git, `unscanned`. The unit is the Git scan root or `local`. Partial scans and
+oversize batches set `complete` to false. The agent keeps per-host fingerprints
+in `collector_state.json` next to the capture spool.
 
-- Only facts whose writer is `host_collector` are ever invalidated; `agent` and
-  `user` facts are never touched.
-- Disappearance counts only when the unit's scan was `complete`. A disabled
-  collector, a removed or unreadable root, or a partial failure never
-  invalidates anything. Items at or below an `unscanned` directory are kept
-  even in a complete scan.
-- Ordering uses `occurred_at`. A snapshot older than the applied one (offline
-  spool, retries) is ignored as stale. Host clocks ahead of the gateway are
-  clamped to the gateway time so later snapshots are not mistaken for stale.
-- Invalid payloads are cancelled with a warning (no retry, no records); other
-  failures, including a failed forget (which rolls the whole apply back), retry.
+Both gateway append paths keep the usual validation, deduplication, event
+notifications and upload acknowledgements. Snapshots stay in the event store.
+They never create, replace or forget records and do not enqueue embedding or
+distillation. `HostSnapshotWorker` remains available to acknowledge queued jobs
+and retries from older gateways without applying their payloads.
+
+### Existing collector records
+
+Upgrading leaves old rows, vectors and snapshot state intact. Default lists,
+the admin grid and both search legs exclude the legacy writer before counting
+or limiting candidates. Legacy facts do not compete with durable facts during
+same-slot supersession. Explicit writer or status filters and `include_inactive`
+support review. Record lookup, history and the per-host pull retain these rows.
+
+Upgrade all gateways and let old workers finish before reviewing any backlog.
+Upgrade agents to filter their local cache immediately. Older offline agents can
+still show cached snapshots until upgraded or until they pull a retirement.
+There is no automatic cleanup. The following maintenance functions live in
+`Backplane.Memory.HostSnapshots` and are only for intentional operator use.
+
+1. `inventory(host_id)` counts records by provenance, property, kind and status.
+   `preview(host_id)` returns up to 100 active entries without their contents.
+   Pass the last id as the second argument for the next page. Inspect
+   `:unverified` and `:conflict` entries manually, including links to previous
+   records. No displaced user or agent fact is automatically reactivated.
+2. After separate approval, pass only the selected preview rows to
+   `retire(rows)`. It locks and rechecks the version, source event, reconstructed
+   fact and conflicts. Only unchanged eligible facts are marked forgotten.
+   Keep the receipt from `{:ok, receipt}` with the batch id and row versions.
+3. `restore(receipt)` checks the batch marker and versions again. Rows changed
+   since retirement, explicitly forgotten or now in conflict are skipped.
+   Both operations advance `updated_at` for normal cursor-based sync. Restored
+   legacy rows remain outside default recall. Check each host's last sync
+   before considering its mirror up to date.
 
 ## Plugins
 

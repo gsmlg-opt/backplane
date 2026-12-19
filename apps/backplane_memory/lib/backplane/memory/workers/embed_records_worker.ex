@@ -1,6 +1,6 @@
 defmodule Backplane.Memory.Workers.EmbedRecordsWorker do
   @moduledoc """
-  Embeds active records missing a compatible vector, 50 at a time.
+  Embeds active non-collector records missing a compatible vector, 50 at a time.
 
   Does nothing when no embedding model is configured. Errors never fail the job: they
   log a warning and leave records available for full-text recall and retry.
@@ -34,7 +34,9 @@ defmodule Backplane.Memory.Workers.EmbedRecordsWorker do
     compatible = Record.compatible_embedding(profile.key, profile.dimensions)
 
     Record
-    |> where(^dynamic([r], r.status == "active" and not (^compatible)))
+    |> where(
+      ^dynamic([r], r.status == "active" and r.writer != "host_collector" and not (^compatible))
+    )
     |> order_by([r], asc: r.inserted_at, asc: r.id)
     |> limit(@batch)
     |> select([r], %{
@@ -70,10 +72,11 @@ defmodule Backplane.Memory.Workers.EmbedRecordsWorker do
     end
   end
 
-  # A newer batch may have replaced the vector while this batch was in flight.
+  # Recheck eligibility and vector provenance after the request: a record may have
+  # been retired, or a newer batch may have replaced its vector, while in flight.
   defp store(row, key, vector) do
     Record
-    |> where([r], r.id == ^row.id and r.status == "active")
+    |> where([r], r.id == ^row.id and r.status == "active" and r.writer != "host_collector")
     |> where([r], fragment("? IS NOT DISTINCT FROM ?", r.embedding_key, ^row.key))
     |> where([r], fragment("vector_dims(?) IS NOT DISTINCT FROM ?", r.embedding, ^row.size))
     |> repo().update_all(set: [embedding: Pgvector.new(vector), embedding_key: key])

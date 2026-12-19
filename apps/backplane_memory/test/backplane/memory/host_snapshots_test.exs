@@ -2,286 +2,236 @@ defmodule Backplane.Memory.HostSnapshotsTest do
   use Backplane.Memory.DataCase, async: false
 
   alias Backplane.Memory.Events.Store
+  alias Backplane.Memory.HostSnapshots.Facts
+  alias Backplane.Memory.Workers.HostSnapshotWorker
   alias Backplane.Memory.{HostSnapshots, Record, Records}
 
-  defp host, do: "host-#{System.unique_integer([:positive])}"
+  defp legacy!(host, overrides \\ %{}) do
+    item = %{"label" => "com.example.legacy"}
 
-  defp repo_item(path, branch \\ "main", id \\ nil) do
-    %{
-      "path" => path,
-      "repository_id" => id || "github.com/o/" <> Path.basename(path),
-      "branch" => branch,
-      "head" => nil
+    payload = %{
+      "collector" => "launchd",
+      "unit" => "local",
+      "complete" => true,
+      "items" => [item]
     }
-  end
 
-  defp snapshot!(host, items, opts \\ []) do
-    occurred_at = Keyword.get(opts, :at, ~U[2026-11-09 10:00:00.000000Z])
-
-    payload =
-      Keyword.get(opts, :payload, %{
-        "collector" => "git",
-        "unit" => "/work",
-        "complete" => Keyword.get(opts, :complete, true),
-        "items" => items
-      })
-
-    # Manual mode keeps the worker from applying the event; these tests call apply/1 directly.
     {:ok, event} =
-      Styx.Testing.with_testing_mode(:manual, fn ->
-        Store.append(%{
-          stream_id: "host_collector:#{host}:#{System.unique_integer([:positive])}",
-          event_type: "host.snapshot.collected",
-          host_id: host,
-          agent_id: "host-collector",
-          integration: "host_collector",
-          payload: payload,
-          occurred_at: occurred_at
-        })
-      end)
-
-    event
-  end
-
-  defp collector_facts(host, status \\ nil) do
-    Record
-    |> where([r], r.host_id == ^host and r.writer == "host_collector")
-    |> then(fn q -> if status, do: where(q, [r], r.status == ^status), else: q end)
-    |> repo().all()
-  end
-
-  test "first snapshot writes host_collector facts with provenance" do
-    h = host()
-    event = snapshot!(h, [repo_item("/work/a"), repo_item("/work/b")])
-
-    assert {:ok, %{written: 2, forgotten: 0}} = HostSnapshots.apply(event)
-
-    facts = collector_facts(h)
-    assert length(facts) == 2
-
-    for f <- facts do
-      assert f.kind == "fact"
-      assert f.writer == "host_collector"
-      assert f.integration == "host_collector"
-      assert f.source_event_ids == [event.id]
-      assert f.observed_at == event.occurred_at
-    end
-  end
-
-  test "identical content with a newer timestamp writes nothing" do
-    h = host()
-    items = [repo_item("/work/a")]
-    assert {:ok, %{written: 1}} = HostSnapshots.apply(snapshot!(h, items))
-
-    later = snapshot!(h, items, at: ~U[2026-11-09 11:00:00.000000Z])
-    assert {:ok, %{written: 0, forgotten: 0}} = HostSnapshots.apply(later)
-    assert length(collector_facts(h)) == 1
-  end
-
-  test "a branch change rewrites only the checkout fact and supersedes the old one" do
-    h = host()
-    head = %{"commit" => "abcdef123456", "subject" => "init", "committed_at" => "2026-11-01"}
-    item = %{repo_item("/work/a") | "head" => head}
-    assert {:ok, %{written: 2}} = HostSnapshots.apply(snapshot!(h, [item]))
-
-    changed = %{item | "branch" => "dev"}
-
-    assert {:ok, %{written: 1, forgotten: 0}} =
-             HostSnapshots.apply(snapshot!(h, [changed], at: ~U[2026-11-09 11:00:00.000000Z]))
-
-    assert [%{property: "git_checkout"}] = collector_facts(h, "superseded")
-    assert length(collector_facts(h, "active")) == 2
-  end
-
-  test "complete snapshot missing a repo forgets its facts with the reason" do
-    h = host()
-
-    assert {:ok, %{written: 2}} =
-             HostSnapshots.apply(snapshot!(h, [repo_item("/work/a"), repo_item("/work/b")]))
-
-    assert {:ok, %{written: 0, forgotten: 1}} =
-             HostSnapshots.apply(
-               snapshot!(h, [repo_item("/work/a")], at: ~U[2026-11-09 11:00:00.000000Z])
-             )
-
-    assert [forgotten] = collector_facts(h, "forgotten")
-    assert {:ok, %{record: record}} = Records.get(forgotten.id)
-    assert record.forgotten_reason == "no longer present in host collector snapshot (git:/work)"
-  end
-
-  test "incomplete snapshot keeps absent slots until a later complete one" do
-    h = host()
-
-    assert {:ok, %{written: 2}} =
-             HostSnapshots.apply(snapshot!(h, [repo_item("/work/a"), repo_item("/work/b")]))
-
-    partial =
-      snapshot!(h, [repo_item("/work/a")], complete: false, at: ~U[2026-11-09 11:00:00.000000Z])
-
-    assert {:ok, %{written: 0, forgotten: 0}} = HostSnapshots.apply(partial)
-    assert collector_facts(h, "forgotten") == []
-
-    complete = snapshot!(h, [repo_item("/work/a")], at: ~U[2026-11-09 12:00:00.000000Z])
-    assert {:ok, %{written: 0, forgotten: 1}} = HostSnapshots.apply(complete)
-  end
-
-  defp git_payload(items, extra) do
-    Map.merge(
-      %{"collector" => "git", "unit" => "/work", "complete" => true, "items" => items},
-      extra
-    )
-  end
-
-  test "a complete snapshot keeps slots below unscanned directories" do
-    h = host()
-    items = [repo_item("/work/a"), repo_item("/work/priv/b"), repo_item("/work/private/c")]
-    assert {:ok, %{written: 3}} = HostSnapshots.apply(snapshot!(h, items))
-
-    unscanned =
-      snapshot!(h, [],
-        at: ~U[2026-11-09 11:00:00.000000Z],
-        payload: git_payload([repo_item("/work/a")], %{"unscanned" => ["/work/priv"]})
-      )
-
-    # /work/priv/b is below an unscanned dir; /work/private/c only shares a string prefix.
-    assert {:ok, %{written: 0, forgotten: 1}} = HostSnapshots.apply(unscanned)
-    assert [%{subject_keys: forgotten_keys}] = collector_facts(h, "forgotten")
-    assert "path:/work/private/c" in forgotten_keys
-
-    # The kept slot is still tracked, so a later fully scanned snapshot forgets it.
-    rescanned = snapshot!(h, [repo_item("/work/a")], at: ~U[2026-11-09 12:00:00.000000Z])
-    assert {:ok, %{written: 0, forgotten: 1}} = HostSnapshots.apply(rescanned)
-    assert length(collector_facts(h, "forgotten")) == 2
-  end
-
-  test "an unscanned directory equal to an item path keeps that item" do
-    h = host()
-    assert {:ok, %{written: 1}} = HostSnapshots.apply(snapshot!(h, [repo_item("/work/x")]))
-
-    event =
-      snapshot!(h, [],
-        at: ~U[2026-11-09 11:00:00.000000Z],
-        payload: git_payload([], %{"unscanned" => ["/work/x"]})
-      )
-
-    assert {:ok, %{written: 0, forgotten: 0}} = HostSnapshots.apply(event)
-  end
-
-  test "fact content names the host by its label; subjects keep the host id" do
-    h = host()
-
-    event =
-      snapshot!(h, [], payload: git_payload([repo_item("/work/a")], %{"host_label" => "db02"}))
-
-    assert {:ok, %{written: 1}} = HostSnapshots.apply(event)
-    assert [fact] = collector_facts(h)
-    assert fact.content == "Git checkout of github.com/o/a at db02:/work/a (branch main)."
-    assert "host:#{h}" in fact.subject_keys
-  end
-
-  test "incomplete snapshot still forgets a stale slot of an item that is present" do
-    h = host()
-    head = %{"commit" => "abcdef123456", "subject" => "init", "committed_at" => "2026-11-01"}
-
-    assert {:ok, %{written: 2}} =
-             HostSnapshots.apply(snapshot!(h, [%{repo_item("/work/a") | "head" => head}]))
-
-    partial =
-      snapshot!(h, [repo_item("/work/a")], complete: false, at: ~U[2026-11-09 11:00:00.000000Z])
-
-    assert {:ok, %{written: 0, forgotten: 1}} = HostSnapshots.apply(partial)
-  end
-
-  test "an agent fact with the same slot is never forgotten" do
-    h = host()
-    assert {:ok, %{written: 1}} = HostSnapshots.apply(snapshot!(h, [repo_item("/work/a")]))
-    [collected] = collector_facts(h)
-
-    {:ok, agent_fact} =
-      %Record{}
-      |> Record.changeset(%{
-        "kind" => "fact",
-        "writer" => "agent",
-        "host_id" => h,
-        "subjects" => collected.subjects,
-        "subject_keys" => collected.subject_keys,
-        "property" => collected.property,
-        "content" => "agent says so",
-        "status" => "active",
-        "observed_at" => DateTime.utc_now()
+      Store.append(%{
+        stream_id: "host_collector:#{host}",
+        event_type: "host.snapshot.collected",
+        host_id: host,
+        agent_id: "host-collector",
+        integration: "host_collector",
+        payload: payload,
+        occurred_at: DateTime.add(DateTime.utc_now(), -60)
       })
-      |> repo().insert()
 
-    assert {:ok, %{forgotten: 1}} =
-             HostSnapshots.apply(snapshot!(h, [], at: ~U[2026-11-09 11:00:00.000000Z]))
+    [fact] = Facts.facts(host, "launchd", item)
 
-    assert repo().get(Record, agent_fact.id).status == "active"
+    %Record{
+      kind: "fact",
+      writer: "host_collector",
+      host_id: host,
+      integration: "host_collector",
+      agent_id: "host-collector",
+      source_event_ids: [event.id],
+      property: fact.property,
+      subjects: fact.subjects,
+      subject_keys: fact.subject_keys,
+      content: fact.content,
+      observed_at: event.occurred_at,
+      request_key: "host_collector:#{event.id}:test"
+    }
+    |> struct!(overrides)
+    |> repo().insert!()
   end
 
-  test "a user-forgotten collector fact is not rewritten while its content is unchanged" do
-    h = host()
-    items = [repo_item("/work/a")]
-    assert {:ok, %{written: 1}} = HostSnapshots.apply(snapshot!(h, items))
-    [fact] = collector_facts(h)
-    {:ok, _} = Records.forget(fact.id, "user said no")
+  test "the legacy writer is audit-only, including replacement and request key replays" do
+    legacy = legacy!(Ecto.UUID.generate())
+    {:ok, user} = Records.remember(%{"writer" => "user", "content" => "keep me"})
 
-    assert {:ok, %{written: 0, forgotten: 0}} =
-             HostSnapshots.apply(snapshot!(h, items, at: ~U[2026-11-09 11:00:00.000000Z]))
-
-    assert collector_facts(h, "active") == []
-  end
-
-  test "an older snapshot after a newer one is stale and changes nothing" do
-    h = host()
-    newer = snapshot!(h, [repo_item("/work/a")], at: ~U[2026-11-09 12:00:00.000000Z])
-    assert {:ok, %{written: 1}} = HostSnapshots.apply(newer)
-
-    older = snapshot!(h, [repo_item("/work/b")], at: ~U[2026-11-09 11:00:00.000000Z])
-    assert {:ok, :stale} = HostSnapshots.apply(older)
-    assert {:ok, :stale} = HostSnapshots.apply(newer)
-
-    assert [only] = collector_facts(h)
-    assert only.status == "active"
-  end
-
-  test "a snapshot from a clock-ahead host does not make later snapshots stale" do
-    h = host()
-    ahead = DateTime.add(DateTime.utc_now(), 3600, :second)
-
-    assert {:ok, %{written: 1}} =
-             HostSnapshots.apply(snapshot!(h, [repo_item("/work/a")], at: ahead))
-
-    Process.sleep(5)
-    correct = snapshot!(h, [], at: DateTime.utc_now())
-    assert {:ok, %{written: 0, forgotten: 1}} = HostSnapshots.apply(correct)
-  end
-
-  test "invalid payloads return an error and write nothing" do
-    h = host()
-
-    for payload <- [
-          %{"collector" => "nope", "unit" => "x", "complete" => true, "items" => []},
-          %{
-            "collector" => "git",
-            "unit" => "/w",
-            "complete" => true,
-            "items" => [%{"path" => 1}]
-          },
-          %{
-            "collector" => "git",
-            "unit" => "/w",
-            "complete" => true,
-            "items" => [
-              %{"path" => "/w/a", "repository_id" => nil, "branch" => nil, "head" => %{"x" => 1}}
-            ]
-          }
-        ] do
-      assert {:error, _} = HostSnapshots.apply(snapshot!(h, [], payload: payload))
+    for key <- [nil, legacy.request_key] do
+      attrs = %{"writer" => "host_collector", "content" => "snapshot", "request_key" => key}
+      assert {:error, cs} = Records.remember(attrs)
+      assert %{writer: _} = errors_on(cs)
+      assert {:error, _} = Records.replace(user.id, attrs)
     end
 
-    assert collector_facts(h) == []
+    assert {:error, _} =
+             Records.replace(user.id, %{
+               "writer" => "agent",
+               "content" => "new",
+               "request_key" => legacy.request_key
+             })
 
-    assert repo().all(Backplane.Memory.HostSnapshots.State) |> Enum.filter(&(&1.host_id == h)) ==
-             []
+    assert repo().get!(Record, user.id).status == "active"
+    assert [^user] = Records.list()
+    assert [^legacy] = Records.list(%{"writer" => "host_collector"})
+    assert {:ok, %{record: ^legacy}} = Records.get(legacy.id)
+    assert repo().aggregate(Record, :count) == 2
+  end
+
+  test "a legacy snapshot cannot supersede a late durable fact in the same slot" do
+    legacy = legacy!(Ecto.UUID.generate())
+
+    for writer <- ["agent", "memory_agent", "user"] do
+      assert {:ok, record} =
+               Records.remember(%{
+                 "writer" => writer,
+                 "host_id" => legacy.host_id,
+                 "kind" => "fact",
+                 "subjects" => legacy.subjects,
+                 "property" => legacy.property,
+                 "content" => "confirmed manually",
+                 "observed_at" => DateTime.add(legacy.observed_at, -60)
+               })
+
+      assert record.status == "active"
+    end
+
+    assert [%{review: :conflict}] = HostSnapshots.preview(legacy.host_id)
+    assert repo().get!(Record, legacy.id) == legacy
+  end
+
+  test "preview is bounded to one host, verifies evidence and leaves old data untouched" do
+    host = Ecto.UUID.generate()
+    legacy = legacy!(host)
+    other = legacy!(Ecto.UUID.generate())
+    missing = legacy!(host, %{source_event_ids: []})
+    edited = legacy!(host, %{content: "manually changed"})
+    mismatched = legacy!(host, %{source_event_ids: other.source_event_ids})
+    forgotten = legacy!(host, %{status: "forgotten", forgotten_reason: "manual"})
+    superseded = legacy!(host, %{status: "superseded"})
+
+    counts = HostSnapshots.inventory(host)
+    assert Enum.all?(counts, &(&1.host_id == host and &1.writer == "host_collector"))
+
+    assert Map.new(counts, &{&1.status, &1.count}) == %{
+             "active" => 4,
+             "forgotten" => 1,
+             "superseded" => 1
+           }
+
+    preview = HostSnapshots.preview(host)
+    assert preview == HostSnapshots.preview(host)
+    assert length(preview) == 4
+    assert Enum.all?(preview, &(not Map.has_key?(&1, :content)))
+    assert HostSnapshots.preview(host, hd(preview).id) == tl(preview)
+    by_id = Map.new(preview, &{&1.id, &1.review})
+    assert by_id[legacy.id] == :eligible
+
+    for r <- [missing, edited, mismatched], do: assert(by_id[r.id] == :unverified)
+    assert repo().get!(Record, legacy.id) == legacy
+    assert {:ok, %{rows: [%{id: id}]}} = HostSnapshots.retire(preview)
+    assert id == legacy.id
+
+    for r <- [other, missing, edited, mismatched, forgotten, superseded] do
+      assert repo().get!(Record, r.id) == r
+    end
+  end
+
+  test "explicit retirement and restoration propagate via pull and are safe to repeat" do
+    host = Ecto.UUID.generate()
+    legacy = legacy!(host)
+    cursor = Map.take(legacy, [:updated_at, :id])
+    preview = HostSnapshots.preview(host)
+    assert {:ok, receipt} = HostSnapshots.retire(preview)
+    assert {:ok, %{rows: []}} = HostSnapshots.retire(preview)
+    assert [%{status: "forgotten"} = gone] = Records.changed_since(host, cursor, 50)
+    assert gone.forgotten_reason =~ receipt.batch
+
+    assert {:ok, []} = HostSnapshots.restore(%{receipt | batch: Ecto.UUID.generate()})
+    assert {:ok, [_]} = HostSnapshots.restore(receipt)
+    assert {:ok, []} = HostSnapshots.restore(receipt)
+
+    assert [%{status: "active", forgotten_at: nil, forgotten_reason: nil}] =
+             Records.changed_since(host, Map.take(gone, [:updated_at, :id]), 50)
+
+    assert Records.list(%{"host_id" => host}) == []
+  end
+
+  test "a displaced record is visible for review and never reactivated" do
+    host = Ecto.UUID.generate()
+    legacy = legacy!(host)
+    {:ok, note} = Records.remember(%{"writer" => "user", "content" => "check this"})
+    old = note |> change(status: "superseded", superseded_by: legacy.id) |> repo().update!()
+
+    assert [%{review: :conflict, related: [%{id: id, writer: "user"}]}] =
+             rows = HostSnapshots.preview(host)
+
+    assert id == old.id
+    assert {:ok, %{rows: []}} = HostSnapshots.retire(rows)
+    assert {:ok, %{record: ^legacy, history: [^old]}} = Records.get(legacy.id)
+  end
+
+  test "a new same-slot record blocks retirement or restoration after review" do
+    for stage <- [:retire, :restore] do
+      host = Ecto.UUID.generate()
+      legacy = legacy!(host)
+      preview = HostSnapshots.preview(host)
+      receipt = if stage == :restore, do: elem(HostSnapshots.retire(preview), 1)
+
+      assert {:ok, user} =
+               Records.remember(%{
+                 "writer" => "user",
+                 "host_id" => host,
+                 "kind" => "fact",
+                 "subjects" => legacy.subjects,
+                 "property" => legacy.property,
+                 "content" => "manually confirmed"
+               })
+
+      if stage == :restore do
+        assert {:ok, []} = HostSnapshots.restore(receipt)
+        assert repo().get!(Record, legacy.id).status == "forgotten"
+      else
+        assert {:ok, %{rows: []}} = HostSnapshots.retire(preview)
+        assert repo().get!(Record, legacy.id) == legacy
+      end
+
+      assert repo().get!(Record, user.id) == user
+    end
+  end
+
+  test "tied batch timestamps support reconnect and cursor resume without losing a row" do
+    host = Ecto.UUID.generate()
+    ids = for _ <- 1..5, do: legacy!(host).id
+    [last | _] = Enum.reverse(Records.changed_since(host, nil, 50))
+    cursor = Map.take(last, [:updated_at, :id])
+    assert {:ok, receipt} = HostSnapshots.retire(HostSnapshots.preview(host))
+    assert length(receipt.rows) == 5
+    assert [_] = Enum.uniq_by(receipt.rows, & &1.updated_at)
+
+    assert [_, second] = first_page = Records.changed_since(host, cursor, 2)
+
+    assert [_, fourth] =
+             second_page = Records.changed_since(host, Map.take(second, [:updated_at, :id]), 2)
+
+    assert [last] =
+             third_page = Records.changed_since(host, Map.take(fourth, [:updated_at, :id]), 2)
+
+    assert [] = Records.changed_since(host, Map.take(last, [:updated_at, :id]), 2)
+    rows = first_page ++ second_page ++ third_page
+    assert Enum.all?(rows, &(&1.status == "forgotten"))
+    assert Enum.map(rows, & &1.id) == Enum.sort(ids)
+  end
+
+  test "recheck preview versions and never undo a subsequent explicit forget" do
+    host = Ecto.UUID.generate()
+    legacy = legacy!(host)
+    preview = HostSnapshots.preview(host)
+    {:ok, changed} = legacy |> change(title: "edited") |> repo().update()
+    assert {:ok, %{rows: []}} = HostSnapshots.retire(preview)
+    assert repo().get!(Record, legacy.id) == changed
+
+    assert {:ok, receipt} = HostSnapshots.retire(HostSnapshots.preview(host))
+    assert {:ok, _} = Records.forget(legacy.id, "explicit operator decision")
+    assert {:ok, []} = HostSnapshots.restore(receipt)
+    assert repo().get!(Record, legacy.id).forgotten_reason == "explicit operator decision"
+
+    [id] = legacy.source_event_ids
+    assert :ok = HostSnapshotWorker.perform(%Styx.Job{args: %{"event_id" => id}})
+    assert repo().get!(Record, legacy.id).status == "forgotten"
   end
 end

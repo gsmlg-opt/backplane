@@ -13,7 +13,9 @@ defmodule Backplane.HostAgent.Memory.LocalTest do
     {:ok, store: store}
   end
 
-  test "V7 database migrates to the latest schema leaving only the new tables", %{tmp_dir: tmp_dir} do
+  test "V7 database migrates to the latest schema leaving only the new tables", %{
+    tmp_dir: tmp_dir
+  } do
     store = start_store!(Path.join(tmp_dir, "legacy"))
 
     for {mod, v} <- Enum.with_index([V1, V2, V3, V4, V5, V6, V7], 1) do
@@ -220,6 +222,86 @@ defmodule Backplane.HostAgent.Memory.LocalTest do
     assert [] = Local.search(store, "", %{"subject" => "repo:b"})
   end
 
+  test "search filters collector snapshots before limiting and keeps cached data", %{
+    store: store
+  } do
+    for writer <- ~w(agent memory_agent user) do
+      assert {:ok, _} =
+               Local.upsert_remote(
+                 store,
+                 remote(
+                   %{
+                     "id" => "r-#{writer}",
+                     "content" => "deployment instructions",
+                     "provenance" => %{"writer" => writer}
+                   },
+                   nil
+                 )
+               )
+    end
+
+    assert {:ok, snapshot} =
+             Local.upsert_remote(
+               store,
+               remote(
+                 %{
+                   "id" => "r-snapshot",
+                   "content" => "deployment inventory",
+                   "observed_at" => "2026-02-01T00:00:00Z",
+                   "provenance" => %{"writer" => "host_collector"}
+                 },
+                 nil
+               )
+             )
+
+    assert Local.search(store, "deployment", %{}) |> Enum.map(& &1["id"]) |> Enum.sort() ==
+             ~w(r-agent r-memory_agent r-user)
+
+    assert [%{"id" => id}] = Local.search(store, "deployment", %{"limit" => 1})
+    refute id == snapshot["id"]
+    assert {:ok, ^snapshot} = Local.get(store, snapshot["id"])
+    assert snapshot["status"] == "active"
+    assert snapshot["sync"] == "synced"
+    assert count(store, "local_records") == 4
+    assert Local.pending_outbox(store, 10) == []
+  end
+
+  test "explicit audit search includes collector snapshots and keeps other filters", %{
+    store: store
+  } do
+    for status <- ~w(active forgotten) do
+      assert {:ok, _} =
+               Local.upsert_remote(
+                 store,
+                 remote(
+                   %{
+                     "id" => "r-snapshot-#{status}",
+                     "kind" => "fact",
+                     "content" => "deployment inventory",
+                     "status" => status,
+                     "subjects" => [%{"type" => "host", "key" => "nas"}],
+                     "provenance" => %{"writer" => "host_collector"}
+                   },
+                   nil
+                 )
+               )
+    end
+
+    for include_inactive <- [nil, false, "true"] do
+      assert Local.search(store, "deployment", %{"include_inactive" => include_inactive}) == []
+    end
+
+    audit = %{"include_inactive" => true, "kind" => "fact", "subject" => "host:nas"}
+
+    assert Local.search(store, "deployment", audit) |> Enum.map(& &1["id"]) |> Enum.sort() ==
+             ~w(r-snapshot-active r-snapshot-forgotten)
+
+    assert [_] = Local.search(store, "deployment", Map.put(audit, "limit", 1))
+    assert [] = Local.search(store, "deployment", Map.put(audit, "kind", "procedure"))
+    assert [] = Local.search(store, "deployment", Map.put(audit, "subject", "host:other"))
+    assert [] = Local.search(store, "unrelated", audit)
+  end
+
   test "invalid subjects return an error", %{store: store} do
     assert {:error, :invalid_subjects} =
              Local.queue_remember(store, %{"content" => "x", "subjects" => ["bad"]}, "k")
@@ -332,7 +414,9 @@ defmodule Backplane.HostAgent.Memory.LocalTest do
     {:ok, pulled} = Local.upsert_remote(store, remote(%{"id" => "r-race"}, "host-agent:race"))
     assert pulled["local_id"] == pending["local_id"]
 
-    assert :ok = Local.complete(store, entry["seq"], remote(%{"id" => "r-race"}, "host-agent:race"))
+    assert :ok =
+             Local.complete(store, entry["seq"], remote(%{"id" => "r-race"}, "host-agent:race"))
+
     assert count(store, "local_records") == 1
     assert {:ok, %{"id" => "r-race", "sync" => "synced"}} = Local.get(store, pending["local_id"])
   end
@@ -381,7 +465,12 @@ defmodule Backplane.HostAgent.Memory.LocalTest do
       "forgotten_reason" => nil,
       "observed_at" => "2026-01-01T00:00:00Z",
       "updated_at" => "2026-01-01T00:00:00Z",
-      "provenance" => %{"writer" => "agent", "agent" => nil, "integration" => nil, "session" => nil}
+      "provenance" => %{
+        "writer" => "agent",
+        "agent" => nil,
+        "integration" => nil,
+        "session" => nil
+      }
     }
 
     base |> Map.merge(attrs) |> Map.put("request_key", request_key)
@@ -397,7 +486,8 @@ defmodule Backplane.HostAgent.Memory.LocalTest do
     name = :"host_agent_memory_local_#{System.unique_integer([:positive])}"
 
     start_supervised!(
-      {Store, database: Path.join(dir, "#{name}.db"), name: name, pool_size: 1, busy_timeout_ms: 5_000},
+      {Store,
+       database: Path.join(dir, "#{name}.db"), name: name, pool_size: 1, busy_timeout_ms: 5_000},
       id: name
     )
 

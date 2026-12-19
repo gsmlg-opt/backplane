@@ -7,7 +7,7 @@ defmodule Backplane.Memory.Records do
 
   import Ecto.Query
 
-  alias Backplane.Memory.Record
+  alias Backplane.Memory.{HostSnapshots, Record}
   alias Backplane.Memory.Records.Search
 
   @default_recent_limit 20
@@ -16,6 +16,11 @@ defmodule Backplane.Memory.Records do
   @future_tolerance_seconds 300
 
   @spec remember(map()) :: {:ok, Record.t()} | {:error, Ecto.Changeset.t()}
+  # Check provenance before idempotency lookup, including replace/2 replays.
+  def remember(%{"writer" => "host_collector"} = attrs) do
+    {:error, Record.changeset(%Record{}, prepare(attrs))}
+  end
+
   def remember(attrs) when is_map(attrs) do
     attrs = prepare(attrs)
 
@@ -61,6 +66,9 @@ defmodule Backplane.Memory.Records do
   # A request_key hit returns the old row itself; it must stay active.
   defp supersede_old(%Record{id: id} = old, %Record{id: id}), do: {:ok, old}
 
+  defp supersede_old(_old, %Record{writer: "host_collector"}),
+    do: {:error, :replacement_not_active}
+
   defp supersede_old(_old, %Record{status: status}) when status != "active",
     do: {:error, :replacement_not_active}
 
@@ -88,15 +96,18 @@ defmodule Backplane.Memory.Records do
   def forget(id, reason) do
     with {:ok, uuid} <- Ecto.UUID.cast(id),
          %Record{} = record <- repo().get(Record, uuid) do
-      if record.status != "active" do
+      # A later explicit forget invalidates a maintenance receipt, even if
+      # retirement has already taken the record out of active recall.
+      if record.status != "active" and not HostSnapshots.retired?(record) do
         {:ok, record}
       else
         record
         |> Ecto.Changeset.change(%{
-          status: "forgotten",
           forgotten_reason: reason,
           forgotten_at: DateTime.utc_now()
         })
+        # Also persist this intent if a concurrent restore has just committed.
+        |> Ecto.Changeset.force_change(:status, "forgotten")
         |> repo().update()
       end
     else
@@ -136,19 +147,23 @@ defmodule Backplane.Memory.Records do
 
   @doc """
   Lists records newest-first without a text query. Accepts the same string-key
-  filters as `search/2` (`host_id`, `agent_id`, `kind`, `include_inactive`, `limit`).
+  filters as `search/2` (`host_id`, `agent_id`, `kind`, `writer`, `status`,
+  `include_inactive`, `since`, `until`, `limit`).
   """
   @spec list(map()) :: [Record.t()]
   def list(filters \\ %{}) do
     limit = Search.clamp(filters["limit"], @default_recent_limit, @max_recent_limit)
 
     Record
+    |> Search.filter_host_collectors(filters)
     |> then(fn q ->
       if filters["include_inactive"] == true, do: q, else: where(q, [r], r.status == "active")
     end)
     |> Search.filter_equal(:host_id, filters["host_id"])
     |> Search.filter_equal(:agent_id, filters["agent_id"])
     |> Search.filter_equal(:kind, filters["kind"])
+    |> Search.filter_equal(:writer, filters["writer"])
+    |> Search.filter_equal(:status, filters["status"])
     |> Search.filter_time(:since, filters["since"])
     |> Search.filter_time(:until, filters["until"])
     |> order_by([r], desc: r.observed_at, desc: r.inserted_at)
@@ -311,8 +326,9 @@ defmodule Backplane.Memory.Records do
       where(
         Record,
         [r],
-        r.kind == "fact" and r.status == "active" and r.property == ^property and
-          r.subject_keys == ^record.subject_keys and r.id != ^record.id
+        r.kind == "fact" and r.status == "active" and r.writer != "host_collector" and
+          r.property == ^property and r.subject_keys == ^record.subject_keys and
+          r.id != ^record.id
       )
 
     newer =

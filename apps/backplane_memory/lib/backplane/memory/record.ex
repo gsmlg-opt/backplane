@@ -13,7 +13,7 @@ defmodule Backplane.Memory.Record do
 
   @kinds ~w(fact procedure worklog note)
   @statuses ~w(active superseded forgotten)
-  @writers ~w(agent memory_agent user host_collector)
+  @writers ~w(agent memory_agent user)
 
   @primary_key {:id, :binary_id, autogenerate: true}
   @foreign_key_type :binary_id
@@ -52,7 +52,8 @@ defmodule Backplane.Memory.Record do
 
   def kinds, do: @kinds
   def statuses, do: @statuses
-  def writers, do: @writers
+  # Preserve the legacy writer in admin filters, never in new changesets.
+  def writers, do: @writers ++ ["host_collector"]
 
   @doc "Match a known model identity and the actual pgvector length. NULL keys are legacy data."
   def compatible_embedding(key, dimensions) do

@@ -63,6 +63,10 @@ defmodule Backplane.HostAgent.Config do
         "http_bind" => "127.0.0.1",
         "http_port" => @default_http_port
       },
+      "capture" => %{
+        "enabled" => true,
+        "collectors" => %{"enabled" => false}
+      },
       "targets" => [
         %{
           "name" => "agents",
@@ -135,8 +139,9 @@ defmodule Backplane.HostAgent.Config do
       retry_max_ms: 300000
       compaction_batch_size: 100
       # Host collectors snapshot git repositories, docker containers, services
-      # and host info, and report only changes. Enabled with capture.
+      # and host info. Enable these snapshots explicitly, independently of capture.
       collectors:
+        enabled: false
         interval_ms: 900000
         initial_delay_ms: 60000
         git:
@@ -424,16 +429,16 @@ defmodule Backplane.HostAgent.Config do
       retry_base_ms: retry_base_ms,
       retry_max_ms: retry_max_ms,
       compaction_batch_size: parse_positive_int(raw["compaction_batch_size"], 100),
-      collectors: parse_collectors(raw["collectors"], enabled, db_path)
+      collectors: parse_collectors(raw["collectors"], db_path)
     }
   end
 
-  defp parse_collectors(raw, capture_enabled, db_path) do
+  defp parse_collectors(raw, db_path) do
     raw = if is_map(raw), do: raw, else: %{}
     git = if is_map(raw["git"]), do: raw["git"], else: %{}
 
     %{
-      enabled: parse_bool(raw["enabled"], capture_enabled),
+      enabled: parse_bool(raw["enabled"], false),
       interval_ms: parse_positive_int(raw["interval_ms"], 900_000),
       initial_delay_ms: parse_positive_int(raw["initial_delay_ms"], 60_000),
       state_path: Path.join(Path.dirname(db_path), "collector_state.json"),
