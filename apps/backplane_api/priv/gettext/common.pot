@@ -116,6 +116,11 @@ msgstr ""
 msgid "Backplane is the stable entry point for model traffic and MCP sessions. Docs now own the endpoint catalog, client setup, and authentication details."
 msgstr ""
 
+#: lib/backplane/api/controllers/page_controller.ex:191
+#, elixir-autogen, elixir-format
+msgid "Backplane supports the Gemini Developer API and a separate OAuth subscription surface through google-antigravity."
+msgstr ""
+
 #: lib/backplane/api/controllers/page_html/home.html.heex:158
 #, elixir-autogen, elixir-format
 msgid "Browse all guides"
@@ -189,6 +194,11 @@ msgstr ""
 #: lib/backplane/api/controllers/page_html/home.html.heex:293
 #, elixir-autogen, elixir-format
 msgid "Configure coding agents and API clients to use Backplane."
+msgstr ""
+
+#: lib/backplane/api/controllers/page_controller.ex:221
+#, elixir-autogen, elixir-format
+msgid "Configure the Gemini Developer API"
 msgstr ""
 
 #: lib/backplane/api/controllers/page_html/home.html.heex:218
@@ -328,11 +338,6 @@ msgstr ""
 #: lib/backplane/api/controllers/page_html/home.html.heex:204
 #, elixir-autogen, elixir-format
 msgid "For Google clients"
-msgstr ""
-
-#: lib/backplane/api/controllers/page_controller.ex:212
-#, elixir-autogen, elixir-format
-msgid "For agy, select the separate google-antigravity preset and its Google OAuth credential. Keep its model aliases and project configuration separate from the Gemini API-key provider."
 msgstr ""
 
 #: lib/backplane/api/controllers/page_html/home.html.heex:186
@@ -727,11 +732,6 @@ msgstr ""
 msgid "Sunshine"
 msgstr ""
 
-#: lib/backplane/api/controllers/page_controller.ex:206
-#, elixir-autogen, elixir-format
-msgid "The google-antigravity provider is a separate OAuth subscription surface for the existing agy workflow. It uses its own native Cloud Code protocol and credential; do not reuse a Gemini API key or treat Antigravity as the public Gemini Developer API."
-msgstr ""
-
 #: lib/backplane/api/controllers/page_controller.ex:196
 #, elixir-autogen, elixir-format
 msgid "The google-gemini-developer provider uses the official Gemini GenerateContent API at /v1beta. Configure an API-key credential in the admin provider settings; Backplane injects it upstream and never forwards caller credentials. Clients may authenticate with Authorization: Bearer, x-api-key, or the Google SDK's x-goog-api-key compatibility header using the same Backplane client token."
@@ -758,6 +758,11 @@ msgstr ""
 #: lib/backplane/api/controllers/page_html/home.html.heex:34
 #, elixir-autogen, elixir-format
 msgid "Theme"
+msgstr ""
+
+#: lib/backplane/api/controllers/page_controller.ex:210
+#, elixir-autogen, elixir-format
+msgid "To use Antigravity subscription models, enter your Backplane client token without the Bearer prefix."
 msgstr ""
 
 #: lib/backplane/api/controllers/page_html/home.html.heex:111
@@ -798,11 +803,6 @@ msgstr ""
 #: lib/backplane/api/controllers/page_controller.ex:281
 #, elixir-autogen, elixir-format
 msgid "Use the configured Backplane origin for ChatGPT, Claude Code, and Codex without embedding real credentials."
-msgstr ""
-
-#: lib/backplane/api/controllers/page_controller.ex:191
-#, elixir-autogen, elixir-format
-msgid "Use the native Gemini Developer API through Backplane, or keep the existing Google Antigravity (agy) subscription route explicit and separate."
 msgstr ""
 
 #: lib/backplane/api/controllers/page_controller.ex:349

@@ -188,7 +188,10 @@ defmodule Backplane.Api.PageController do
         label: dgettext("common", "Google GenAI"),
         heading: dgettext("common", "Google GenAI and agy"),
         summary:
-          dgettext("common", "Use the native Gemini Developer API through Backplane, or keep the existing Google Antigravity (agy) subscription route explicit and separate."),
+          dgettext(
+            "common",
+            "Backplane supports the Gemini Developer API and a separate OAuth subscription surface through google-antigravity."
+          ),
         entries: [
           %{
             title: dgettext("common", "Gemini Developer API"),
@@ -201,15 +204,30 @@ defmodule Backplane.Api.PageController do
               dgettext("common", "The native Google surface supports model listing, model details, generateContent, streamGenerateContent with alt=sse, and countTokens. Use the Google-shaped request and response bodies; this route does not silently translate to OpenAI.")
           },
           %{
+            id: "agy-cli",
             title: dgettext("common", "Google Antigravity (agy)"),
             body:
-              dgettext("common", "The google-antigravity provider is a separate OAuth subscription surface for the existing agy workflow. It uses its own native Cloud Code protocol and credential; do not reuse a Gemini API key or treat Antigravity as the public Gemini Developer API.")
+              dgettext(
+                "common",
+                "To use Antigravity subscription models, enter your Backplane client token without the Bearer prefix."
+              ),
+            code: """
+            export AGY_LLM_GATEWAY_URL="#{base_url}"
+            export AGY_LLM_GATEWAY_API_KEY="<BACKPLANE_CLIENT_TOKEN>"
+            agy
+            """
           }
         ],
+        steps_title: dgettext("common", "Configure the Gemini Developer API"),
         steps: [
-          dgettext("common", "In the admin LLM provider page, create Google Gemini Developer API with the google-gemini-developer preset, bind an API-key credential, and confirm the base URL ends in /v1beta."),
-          dgettext("common", "Grant the client llm::models and/or llm::invoke, then use the Google resource path under /v1beta with the Backplane bearer token."),
-          dgettext("common", "For agy, select the separate google-antigravity preset and its Google OAuth credential. Keep its model aliases and project configuration separate from the Gemini API-key provider.")
+          dgettext(
+            "common",
+            "In the admin LLM provider page, create Google Gemini Developer API with the google-gemini-developer preset, bind an API-key credential, and confirm the base URL ends in /v1beta."
+          ),
+          dgettext(
+            "common",
+            "Grant the client llm::models and/or llm::invoke, then use the Google resource path under /v1beta with the Backplane bearer token."
+          )
         ],
         examples: [
           %{

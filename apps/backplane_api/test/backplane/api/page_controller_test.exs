@@ -9,6 +9,7 @@ defmodule Backplane.Api.PageControllerTest do
   @canonical_guides [
     {"/docs/mcp", "MCP hub"},
     {"/docs/llm", "LLM proxy"},
+    {"/docs/google", "Google GenAI and agy"},
     {"/docs/agents", "Agent setup"},
     {"/docs/authentication", "Authentication"}
   ]
@@ -308,6 +309,30 @@ defmodule Backplane.Api.PageControllerTest do
 
     refute html =~ "/v1/v1beta"
     refute html =~ "google-ai-studio"
+  end
+
+  test "agy uses the public gateway origin and a Backplane token for subscription models", %{
+    conn: conn
+  } do
+    page = conn |> get("/docs/google") |> html_response(200) |> Floki.parse_document!()
+    assert [guide] = Floki.find(page, "#agy-cli")
+    text = Floki.text(guide)
+
+    assert text =~ "Google Antigravity (agy)"
+    assert text =~ "subscription"
+    assert text =~ "Backplane client token"
+    refute text =~ "Gemini Developer API"
+    refute text =~ "agy-demo"
+
+    assert [snippet] = Floki.find(guide, "pre code")
+
+    assert String.split(Floki.text(snippet), "\n", trim: true) == [
+             ~s(export AGY_LLM_GATEWAY_URL="#{@base_url}"),
+             ~s(export AGY_LLM_GATEWAY_API_KEY="<BACKPLANE_CLIENT_TOKEN>"),
+             "agy"
+           ]
+
+    assert [snippet] == Enum.filter(Floki.find(page, "pre code"), &(Floki.text(&1) =~ "AGY_"))
   end
 
   test "agents guide has distinct ChatGPT Claude Code and Codex configurations", %{conn: conn} do
