@@ -136,4 +136,146 @@ defmodule Backplane.HostAgent.AgentPluginsTest do
     assert {:error, :unsafe_install_directory} =
              AgentPlugins.install_archive(descriptor, bytes, root: base)
   end
+
+  defp assignment(descriptor, id \\ "assignment-1") do
+    %{
+      "id" => id,
+      "assignment_id" => id,
+      "target" => "client:test",
+      "plugin_id" => descriptor.plugin_id,
+      "desired_release_id" => descriptor.release_id,
+      "generation" => 1,
+      "enabled" => true
+    }
+  end
+
+  defp managed_client(descriptor, bytes, desired, revocations \\ []) do
+    parent = self()
+
+    Backplane.PluginProtocol.Client.new(
+      base_url: "https://registry.test",
+      transport: fn request ->
+        path = URI.parse(request.url).path
+        send(parent, {:request, path})
+
+        body =
+          case path do
+            "/plugin-protocol/v1/installations" ->
+              assert {"x-backplane-capabilities", "managed-installations-v1"} in request.headers
+              %{"data" => desired, "revocations" => revocations}
+
+            "/plugin-protocol/v1/resolve" ->
+              Formata.JSON.encode!(descriptor)
+
+            "/plugin-protocol/v1/artifacts/" <> _ ->
+              bytes
+
+            _ ->
+              Formata.JSON.decode!(request.body)
+          end
+
+        {:ok, %{status: 200, body: body}}
+      end
+    )
+  end
+
+  test "verified local content is reused, failed preparation preserves data and disables never download",
+       %{tmp_dir: dir} do
+    {one, bytes} = archive("one")
+    {two, _} = archive("two")
+    item = assignment(one)
+    client = managed_client(one, bytes, [item])
+
+    assert {:ok, [{_, {:ok, %{"status" => "installed", "generation" => 1}}}]} =
+             AgentPlugins.reconcile(client, root: dir)
+
+    assert_receive {:request, "/plugin-protocol/v1/artifacts/" <> _}
+
+    {:ok, installed} = AgentPlugins.status(one.plugin_id, root: dir)
+    File.write!(Path.join(installed.data_dir, "user"), "keep")
+    assert {:ok, _} = AgentPlugins.reconcile(client, root: dir)
+    refute_received {:request, "/plugin-protocol/v1/artifacts/" <> _}
+
+    upgrade = %{item | "desired_release_id" => two.release_id, "generation" => 2}
+    broken = managed_client(two, "bad", [upgrade])
+
+    assert {:ok, [{_, {:ok, %{"status" => "failed"}}}]} =
+             AgentPlugins.reconcile(broken, root: dir)
+
+    assert_receive {:request, "/plugin-protocol/v1/artifacts/" <> _}
+    assert {:ok, ^installed} = AgentPlugins.status(one.plugin_id, root: dir)
+    for _ <- 1..3, do: assert_received({:request, "/plugin-protocol/v1/resolve"})
+
+    disable = managed_client(nil, nil, [%{upgrade | "enabled" => false, "generation" => 3}])
+
+    assert {:ok, [{_, {:ok, %{"status" => "disabled", "actual_release_id" => "release-one"}}}]} =
+             AgentPlugins.reconcile(disable, root: dir)
+
+    assert {:ok, [{_, {:ok, %{"status" => "absent", "actual_release_id" => nil}}}]} =
+             AgentPlugins.reconcile(disable, root: Path.join(dir, "empty"))
+
+    refute_received {:request, "/plugin-protocol/v1/resolve"}
+    refute_received {:request, "/plugin-protocol/v1/artifacts/" <> _}
+    assert {:ok, %{enabled: false}} = AgentPlugins.status(one.plugin_id, root: dir)
+    assert File.read!(Path.join(installed.data_dir, "user")) == "keep"
+  end
+
+  test "revocation must match the current local assignment and authenticated target", %{
+    tmp_dir: dir
+  } do
+    {one, bytes} = archive("one")
+    current = assignment(one, "new")
+    client = managed_client(one, bytes, [current])
+
+    assert {:error, :invalid_assignment} =
+             AgentPlugins.reconcile(client, root: dir, target: "client:other")
+
+    assert {:ok, _} = AgentPlugins.reconcile(client, root: dir, target: "client:test")
+    old = %{assignment(one) | "generation" => 3}
+    stale = managed_client(nil, nil, [], [old])
+
+    assert {:ok, [{_, {:error, :unrelated_installation}}]} =
+             AgentPlugins.reconcile(stale, root: dir)
+
+    assert {:ok, %{enabled: true}} = AgentPlugins.status(one.plugin_id, root: dir)
+    refute_received {:request, "/plugin-protocol/v1/revocations/" <> _}
+  end
+
+  test "supervised polling requires configuration and retries after disconnection", %{
+    tmp_dir: dir
+  } do
+    token_env = "BACKPLANE_TEST_MANAGED_PLUGIN_TOKEN"
+    System.put_env(token_env, "test-only")
+    on_exit(fn -> System.delete_env(token_env) end)
+    parent = self()
+    {one, _} = archive("one")
+    item = %{assignment(one) | "enabled" => false}
+
+    transport = fn request ->
+      send(parent, {:poll, request})
+
+      cond do
+        is_nil(Process.put(:online, true)) -> {:error, :offline}
+        request.method == :get -> {:ok, %{status: 200, body: %{"data" => [item]}}}
+        true -> {:ok, %{status: 200, body: request.body}}
+      end
+    end
+
+    pid =
+      start_supervised!(
+        {Backplane.HostAgent.PluginPoller,
+         base_url: "https://registry.test",
+         root: dir,
+         client_id: "test",
+         token_env: token_env,
+         transport: transport}
+      )
+
+    assert_receive {:poll, %{method: :get, headers: headers}}
+    assert {"authorization", "Bearer test-only"} in headers
+    send(pid, :poll)
+    assert_receive {:poll, %{method: :get}}
+    assert_receive {:poll, %{method: :post, body: body}}, 2_000
+    assert Formata.JSON.decode!(body)["status"] == "absent"
+  end
 end

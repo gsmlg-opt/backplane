@@ -7,6 +7,9 @@ defmodule Backplane.HostAgent.Installer do
 
   @slug_format ~r/\A[a-z0-9][a-z0-9-]*\z/
   @bundle_chunk_size 49_152
+  @bundle_byte_limit 128 * 1024 * 1024
+  @bundle_chunk_limit 8192
+  @bundle_timeout :timer.minutes(3)
   @download_idle_timeout 15_000
   @owner_file ".backplane-host-agent"
 
@@ -15,7 +18,10 @@ defmodule Backplane.HostAgent.Installer do
 
     with :ok <- validate_slug(slug),
          {:ok, paths} <- work_paths(config, slug) do
-      result =
+      owner = self()
+      cleanup = spawn(fn -> watch_install(owner, paths.work_root) end)
+
+      try do
         with {:ok, [_ | _] = target_plan} <-
                resolve_install_targets(skill, field(config, :targets, []), true),
              :ok <- ensure_replaceable(target_plan, slug, field(config, :host_id)),
@@ -33,9 +39,21 @@ defmodule Backplane.HostAgent.Installer do
           {:error, reason} -> {:error, reason}
           {:error, reason, _file} -> {:error, reason}
         end
+      after
+        remove_if_exists(paths.work_root)
+        send(cleanup, :done)
+      end
+    end
+  end
 
-      remove_if_exists(paths.work_root)
-      result
+  # An untrappable exit skips the installer’s after block. Remove only this
+  # attempt's randomly named work directory, never another installer's files.
+  defp watch_install(owner, path) do
+    ref = Process.monitor(owner)
+
+    receive do
+      :done -> :ok
+      {:DOWN, ^ref, :process, ^owner, _} -> remove_if_exists(path)
     end
   end
 
@@ -339,12 +357,40 @@ defmodule Backplane.HostAgent.Installer do
     protocol = field(config, :skill_bundle_protocol, "skill_bundle.v1")
     size = field(config, :bundle_chunk_size, @bundle_chunk_size)
 
+    timeout = budget(config, :bundle_timeout_ms, @bundle_timeout)
+    limit = budget(config, :bundle_byte_limit, @bundle_byte_limit)
+
+    task =
+      Task.async(fn ->
+        download_bundle(skill, bundle, config, archive_path, protocol, size, limit)
+      end)
+
+    case Task.yield(task, timeout) do
+      {:ok, result} ->
+        result
+
+      nil ->
+        Task.shutdown(task, :brutal_kill)
+        {:error, :bundle_timeout}
+    end
+  end
+
+  defp budget(config, key, max) do
+    case field(config, key) do
+      n when is_integer(n) and n > 0 -> min(n, max)
+      _ -> max
+    end
+  end
+
+  defp download_bundle(skill, bundle, config, archive_path, protocol, size, limit) do
     with :ok <- validate_bundle_request(protocol, size),
          {:ok, first} <- request_bundle_chunk(skill, bundle, config, 0, size),
-         {:ok, count} <- chunk_count(first) do
+         {:ok, count} <- chunk_count(first),
+         :ok <- within_budget(count, @bundle_chunk_limit) do
       transfer = %{
         protocol: protocol,
         count: count,
+        limit: limit,
         size: size,
         checksum: field(skill, :checksum)
       }
@@ -363,20 +409,30 @@ defmodule Backplane.HostAgent.Installer do
   end
 
   defp write_chunks(file, first, transfer, download) do
-    Enum.reduce_while(0..(transfer.count - 1), :ok, fn index, :ok ->
+    Enum.reduce_while(0..(transfer.count - 1), 0, fn index, written ->
       next = if index == 0, do: {:ok, first}, else: download.(index)
 
       with {:ok, chunk} <- next,
            {:ok, data} <- decode_chunk(chunk, index, transfer),
+           total = written + byte_size(data),
+           :ok <- within_budget(total, transfer.limit),
            :ok <- IO.binwrite(file, data) do
-        {:cont, :ok}
+        {:cont, total}
       else
         {:error, _reason} = error -> {:halt, error}
       end
     end)
+    |> case do
+      n when is_integer(n) -> :ok
+      error -> error
+    end
   end
 
-  defp validate_bundle_request("skill_bundle.v1", _size), do: :ok
+  defp within_budget(value, limit) when value <= limit, do: :ok
+  defp within_budget(_, _), do: {:error, :bundle_too_large}
+
+  defp validate_bundle_request("skill_bundle.v1", size) when is_integer(size) and size > 0,
+    do: :ok
 
   defp validate_bundle_request("skill_bundle.v2", size) when size in 1..@bundle_chunk_size,
     do: :ok
@@ -457,8 +513,14 @@ defmodule Backplane.HostAgent.Installer do
     end
   end
 
-  defp decode_chunk(chunk, expected_index, %{protocol: "skill_bundle.v1"}) do
+  defp decode_chunk(chunk, expected_index, %{
+         protocol: "skill_bundle.v1",
+         count: count,
+         checksum: checksum
+       }) do
     with ^expected_index <- field(chunk, :chunk_index),
+         ^count <- field(chunk, :chunk_count),
+         ^checksum <- field(chunk, :checksum, checksum),
          "base64" <- field(chunk, :encoding),
          data when is_binary(data) <- field(chunk, :data),
          {:ok, decoded} <- Base.decode64(data) do

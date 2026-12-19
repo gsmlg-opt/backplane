@@ -1,10 +1,10 @@
 defmodule Backplane.Plugins.Scheduler do
-  @moduledoc "Schedules due source snapshots; at most one scheduled synchronization runs per source."
+  @moduledoc "Scans a bounded page of due plugin sources every 30 seconds."
   use GenServer
-  alias Backplane.Plugins
-  alias Backplane.Plugins.Source
+  alias Backplane.Plugins.Sync
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
   @impl true
   def init(_opts) do
     schedule()
@@ -13,31 +13,27 @@ defmodule Backplane.Plugins.Scheduler do
 
   @impl true
   def handle_info(:tick, running) do
-    now = DateTime.utc_now()
-
-    running =
-      Enum.reduce(Plugins.list_sources(), running, fn source, tasks ->
-        interval = max(source.interval_seconds, Source.min_interval_seconds())
-
-        due =
-          source.enabled and
-            (is_nil(source.last_attempt_at) or
-               DateTime.diff(now, source.last_attempt_at) >= interval)
-
-        if due and source.id not in Map.values(tasks) do
-          {_pid, ref} = spawn_monitor(fn -> Plugins.sync_source(source.id) end)
-          Map.put(tasks, ref, source.id)
-        else
-          tasks
+    tasks =
+      Sync.Run.due_ids(4)
+      |> Enum.reject(&(&1 in Map.values(running)))
+      |> Enum.reduce(running, fn id, tasks ->
+        case Sync.start(id, trigger: :scheduled) do
+          {:ok, task} -> Map.put(tasks, task.ref, id)
+          {:error, :sync_busy} -> tasks
         end
       end)
 
     schedule()
-    {:noreply, running}
+    {:noreply, tasks}
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, running),
-    do: {:noreply, Map.delete(running, ref)}
+  def handle_info({ref, _result}, tasks) when is_reference(ref) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, Map.delete(tasks, ref)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, tasks),
+    do: {:noreply, Map.delete(tasks, ref)}
 
   defp schedule, do: Process.send_after(self(), :tick, 30_000)
 end

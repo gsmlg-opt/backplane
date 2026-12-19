@@ -28,6 +28,7 @@ in {
   packages = with pkgs-stable;
     [
       git
+      python3
       figlet
       lolcat
       watchman

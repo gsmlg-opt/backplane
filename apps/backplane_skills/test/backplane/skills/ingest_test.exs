@@ -126,7 +126,7 @@ defmodule Backplane.Skills.IngestTest do
       assert first.id == second.id
       assert first.content_hash != second.content_hash
       assert first.archive_ref != second.archive_ref
-      refute Blob.exists?(first.archive_ref, root: blob_root(tmp_dir))
+      assert Blob.exists?(first.archive_ref, root: blob_root(tmp_dir))
       assert Blob.exists?(second.archive_ref, root: blob_root(tmp_dir))
       assert second.name == "Replace Skill Updated"
       assert second.version == "2.0.0"
@@ -227,7 +227,9 @@ defmodule Backplane.Skills.IngestTest do
         source_kind: "archive"
       )
 
-      assert {:error, %Ecto.ConstraintError{}} = Ingest.ingest(archive, blob: [root: blob_root])
+      assert {:error, {:slug_conflict, "shared-ref"}} =
+               Ingest.ingest(archive, blob: [root: blob_root])
+
       assert Blob.exists?(archive_ref, root: blob_root)
     end
 

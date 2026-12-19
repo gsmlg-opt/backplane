@@ -5,11 +5,6 @@ defmodule Backplane.Skills.RegistryTest do
   alias Backplane.Skills.{Registry, Skill}
 
   setup do
-    # Clear ETS
-    if :ets.whereis(:backplane_skills) != :undefined do
-      :ets.delete_all_objects(:backplane_skills)
-    end
-
     # Insert test data into PG
     insert_skill("reg/s1", "Elixir Patterns", "elixir patterns", ["elixir", "otp"],
       source_kind: "database"
@@ -36,6 +31,35 @@ defmodule Backplane.Skills.RegistryTest do
     Registry.refresh()
 
     :ok
+  end
+
+  test "only the owner can publish and a late snapshot cannot overwrite new rows" do
+    [{:current, index, version}] = :ets.lookup(:backplane_skills, :current)
+    assert_raise ArgumentError, fn -> :ets.delete_all_objects(index) end
+    assert_raise ArgumentError, fn -> :ets.delete_all_objects(:backplane_skills) end
+    assert :ok = Registry.refresh()
+    assert :stale = GenServer.call(Registry, {:publish, version, nil, []})
+    assert {:ok, %{content: body}} = Registry.fetch("reg/s1")
+    assert is_binary(body)
+    assert [%{id: "reg/s1"}] = Registry.search("patterns", tags: ["elixir", "otp"])
+    assert [] == Registry.search("patterns", tags: ["elixir", "react"])
+  end
+
+  test "an explicit refresh inside a rolled-back transaction is private to its caller" do
+    id = "reg/phantom"
+
+    assert {:error, :cancel} =
+             Repo.transact(fn ->
+               insert_skill(id, "Phantom", "uncommitted", ["phantom"], source_kind: "database")
+               assert :ok = Registry.refresh()
+               assert {:ok, %{id: ^id}} = Registry.fetch(id)
+               assert [%{id: ^id}] = Registry.search("phantom")
+               reader = Task.async(fn -> Registry.fetch(id) end)
+               assert {:error, :not_found} = Task.await(reader)
+               Repo.rollback(:cancel)
+             end)
+
+    assert {:error, :not_found} = Registry.fetch(id)
   end
 
   describe "list/1" do

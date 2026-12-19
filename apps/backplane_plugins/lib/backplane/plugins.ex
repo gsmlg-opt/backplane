@@ -127,7 +127,25 @@ defmodule Backplane.Plugins do
     end)
   end
 
-  def delete_source(%Source{} = source), do: Repo.delete(source, allow_stale: true)
+  def delete_source(%Source{id: id} = source, opts \\ []) do
+    Repo.transact(fn ->
+      case Repo.one(from s in Source, where: s.id == ^id, lock: "FOR UPDATE") do
+        nil ->
+          {:ok, source}
+
+        current ->
+          if Backplane.Plugins.Presets.builtin?(current) do
+            {:error, :builtin_source}
+          else
+            if Keyword.get(opts, :revoke, false),
+              do: :ok = Backplane.Plugins.Installations.revoke_source(id)
+
+            Repo.delete(current)
+          end
+      end
+    end)
+  end
+
   def sync_source(id, opts \\ []), do: Backplane.Plugins.Sync.run(id, opts)
 
   def import_archive(bytes, attrs \\ %{}) when is_binary(bytes) do
@@ -158,6 +176,7 @@ defmodule Backplane.Plugins do
            source_id: value(attrs, :source_id)
          },
          create_only: value(attrs, :create_only, false),
+         build: Backplane.Plugins.Builds.prepare(files),
          release: %{
            manifest: manifest,
            raw_manifest: Map.fetch!(files, "plugin.json"),
@@ -174,47 +193,59 @@ defmodule Backplane.Plugins do
   end
 
   @doc false
-  def import_prepared(%{plugin: attrs, release: release_attrs, create_only: create_only}) do
-    Repo.transact(fn ->
-      source_id = import_source_id(attrs.identity, attrs.source_id)
-      lock_import_source(source_id)
-      lock("plugin:" <> attrs.identity)
+  def import_prepared(prepared), do: release_transaction(fn -> import_prepared!(prepared) end)
 
-      existing = Repo.get_by(Plugin, identity: attrs.identity)
+  @doc false
+  def import_prepared!(
+        %{plugin: attrs, release: release_attrs, create_only: create_only} = prepared
+      ) do
+    source_id = import_source_id(attrs.identity, attrs.source_id)
+    lock_import_source(source_id)
+    lock("plugin:" <> attrs.identity)
 
-      if existing && existing.source_id != source_id, do: Repo.rollback(:source_mismatch)
-      if existing && create_only, do: Repo.rollback(:plugin_exists)
+    existing = Repo.get_by(Plugin, identity: attrs.identity)
 
-      plugin =
-        existing ||
-          unwrap(Repo.insert(Plugin.changeset(%Plugin{}, %{attrs | source_id: source_id})))
+    if existing && existing.source_id != source_id, do: abort_release(:source_mismatch)
+    if existing && create_only, do: abort_release(:plugin_exists)
 
-      query =
-        from r in Release,
-          where: r.plugin_id == ^plugin.id and r.artifact_digest == ^release_attrs.artifact_digest
+    plugin =
+      existing ||
+        unwrap(Repo.insert(Plugin.changeset(%Plugin{}, %{attrs | source_id: source_id})))
 
-      query =
-        if is_nil(release_attrs.source_commit),
-          do: where(query, [r], is_nil(r.source_commit)),
-          else: where(query, [r], r.source_commit == ^release_attrs.source_commit)
+    query =
+      from r in Release,
+        where: r.plugin_id == ^plugin.id and r.artifact_digest == ^release_attrs.artifact_digest
 
-      release =
-        Repo.one(query) ||
-          unwrap(
-            Repo.insert(
-              Release.changeset(%Release{}, Map.put(release_attrs, :plugin_id, plugin.id))
-            )
+    query =
+      if is_nil(release_attrs.source_commit),
+        do: where(query, [r], is_nil(r.source_commit)),
+        else: where(query, [r], r.source_commit == ^release_attrs.source_commit)
+
+    previous = Repo.one(query)
+
+    release =
+      previous ||
+        unwrap(
+          Repo.insert(
+            Release.changeset(%Release{}, Map.put(release_attrs, :plugin_id, plugin.id))
           )
+        )
 
-      {:ok, release}
-    end)
+    Backplane.Plugins.Builds.record!(
+      release,
+      prepared.build,
+      release_attrs.provenance,
+      is_nil(previous)
+    )
+
+    release
   end
 
   defp import_source_id(identity, supplied_id) do
     identity_id = identity_source_id(identity)
 
     if identity_id && supplied_id && identity_id != supplied_id,
-      do: Repo.rollback(:source_mismatch)
+      do: abort_release(:source_mismatch)
 
     supplied_id || identity_id ||
       Repo.one(from p in Plugin, where: p.identity == ^identity, select: p.source_id)
@@ -232,37 +263,65 @@ defmodule Backplane.Plugins do
   defp lock_import_source(nil), do: :ok
 
   defp lock_import_source(id) do
-    case Repo.one(from s in Source, where: s.id == ^id, lock: "FOR SHARE", select: s.enabled) do
-      true -> :ok
-      false -> Repo.rollback(:source_disabled)
-      nil -> Repo.rollback(:not_found)
+    source =
+      Repo.one(
+        from s in Source,
+          where: s.id == ^id,
+          lock: "FOR SHARE",
+          select: {s.enabled, s.sync_paused}
+      )
+
+    case source do
+      {true, false} -> :ok
+      {false, _} -> abort_release(:source_disabled)
+      {true, true} -> abort_release(:source_paused)
+      nil -> abort_release(:not_found)
     end
   end
 
   @doc "Compose from exact immutable skill revisions, including every file in each bundle."
   def compose(manifest, selections, files \\ %{}, attrs \\ %{}) do
-    initial_modes = value(attrs, :file_modes, %{})
+    with {:ok, prepared} <- prepare_composition(manifest, selections, files, attrs),
+         do: import_prepared(prepared)
+  end
 
-    Enum.reduce_while(selections, {:ok, files, initial_modes}, fn selection, {:ok, acc, modes} ->
-      case skill_files(selection) do
-        {:ok, skill_files, skill_modes} ->
-          if Enum.any?(Map.keys(skill_files), &Map.has_key?(acc, &1)),
-            do: {:halt, {:error, :component_collision}},
-            else: {:cont, {:ok, Map.merge(acc, skill_files), Map.merge(modes, skill_modes)}}
+  @doc false
+  def prepare_composition(manifest, selections, files, attrs) do
+    initial = {:ok, files, value(attrs, :file_modes, %{}), Map.get(attrs, :retained_inputs, [])}
 
-        error ->
-          {:halt, error}
-      end
-    end)
-    |> case do
-      {:ok, composed, modes} ->
-        import_files(
-          put_manifest(composed, manifest),
-          Map.put(attrs, :file_modes, modes)
-        )
+    with {:ok, files, modes, inputs} <- Enum.reduce_while(selections, initial, &add_skill/2),
+         build = Backplane.Plugins.Builds.prepare(files, inputs, Map.get(attrs, :base)),
+         attrs = attrs |> Map.put(:file_modes, modes) |> record_pins(build.inputs),
+         {:ok, prepared} <- prepare_import(put_manifest(files, manifest), attrs) do
+      {:ok, %{prepared | build: build}}
+    end
+  end
+
+  defp add_skill(selection, {:ok, files, modes, inputs}) do
+    case skill_files(selection) do
+      {:ok, added, added_modes, input} ->
+        if Enum.any?(Map.keys(files), &String.starts_with?(&1, input.path <> "/")) do
+          {:halt, {:error, :component_collision}}
+        else
+          {:cont, {:ok, Map.merge(files, added), Map.merge(modes, added_modes), [input | inputs]}}
+        end
 
       error ->
-        error
+        {:halt, error}
+    end
+  end
+
+  defp record_pins(attrs, inputs) do
+    provenance = value(attrs, :provenance, %{})
+    composition = Map.get(provenance, "composition", %{})
+
+    case Backplane.Plugins.Builds.pins(inputs) do
+      [] ->
+        attrs
+
+      pins ->
+        composition = Map.put(composition, "skills", pins)
+        Map.put(attrs, :provenance, Map.put(provenance, "composition", composition))
     end
   end
 
@@ -396,31 +455,33 @@ defmodule Backplane.Plugins do
 
   defp public_api_base_url(_), do: {:error, :invalid_api_base_url}
 
-  def publish_release(release_id, channel \\ "stable") do
-    Repo.transact(fn ->
-      release = get_release(release_id) || Repo.rollback(:not_found)
-      lock("plugin:" <> release.plugin_id)
+  def publish_release(release_id, channel \\ "stable"),
+    do: release_transaction(fn -> publish_release!(release_id, channel) end)
 
-      release =
-        if release.published_at,
-          do: release,
-          else:
-            unwrap(Repo.update(Ecto.Changeset.change(release, published_at: DateTime.utc_now())))
+  @doc false
+  def publish_release!(release_id, channel \\ "stable") do
+    release = get_release(release_id) || abort_release(:not_found)
+    lock("plugin:" <> release.plugin_id)
 
-      current = Repo.get_by(Channel, plugin_id: release.plugin_id, name: channel) || %Channel{}
+    release =
+      if release.published_at,
+        do: release,
+        else:
+          unwrap(Repo.update(Ecto.Changeset.change(release, published_at: DateTime.utc_now())))
 
-      unwrap(
-        Repo.insert_or_update(
-          Channel.changeset(current, %{
-            plugin_id: release.plugin_id,
-            release_id: release.id,
-            name: channel
-          })
-        )
+    current = Repo.get_by(Channel, plugin_id: release.plugin_id, name: channel) || %Channel{}
+
+    unwrap(
+      Repo.insert_or_update(
+        Channel.changeset(current, %{
+          plugin_id: release.plugin_id,
+          release_id: release.id,
+          name: channel
+        })
       )
+    )
 
-      {:ok, release}
-    end)
+    release
   end
 
   def catalog(opts \\ []) do
@@ -435,7 +496,18 @@ defmodule Backplane.Plugins do
           on: r.id == c.release_id,
           where: p.enabled and c.name == ^channel,
           order_by: p.identity,
-          select: {p, r}
+          select:
+            {p,
+             struct(r, [
+               :id,
+               :manifest,
+               :upstream_version,
+               :artifact_digest,
+               :source_commit,
+               :source_path,
+               :diagnostics,
+               :published_at
+             ])}
       )
 
     %{data: Enum.map(rows, fn {p, r} -> descriptor(p, r) end), next_cursor: nil}
@@ -479,103 +551,12 @@ defmodule Backplane.Plugins do
       else: {:error, :integrity_mismatch}
   end
 
-  def list_installations(opts \\ []) do
-    query = from i in Installation, order_by: [asc: i.target, asc: i.plugin_id]
+  defdelegate list_installations(opts \\ []), to: Backplane.Plugins.Installations, as: :list
 
-    query =
-      if target = Keyword.get(opts, :target),
-        do: where(query, [i], i.target == ^target),
-        else: query
+  defdelegate set_desired(target, plugin_id, release_id, attrs \\ %{}),
+    to: Backplane.Plugins.Installations
 
-    Repo.all(query)
-  end
-
-  def set_desired(target, plugin_id, release_id, attrs \\ %{}) do
-    with {:ok, _} <- resolve(plugin_id, release_id) do
-      Repo.transact(fn ->
-        lock("installation:" <> target <> ":" <> plugin_id)
-
-        installation =
-          Repo.get_by(Installation, target: target, plugin_id: plugin_id) || %Installation{}
-
-        attrs = %{
-          target: target,
-          plugin_id: plugin_id,
-          desired_release_id: release_id,
-          enabled: value(attrs, :enabled, true)
-        }
-
-        {:ok, unwrap(Repo.insert_or_update(Installation.changeset(installation, attrs)))}
-      end)
-    end
-  end
-
-  def report_installation(id, attrs) do
-    case get(Installation, id) do
-      nil ->
-        {:error, :not_found}
-
-      installation ->
-        actual = value(attrs, :actual_release_id, installation.actual_release_id)
-
-        with :ok <- check_actual(installation.plugin_id, actual) do
-          installation
-          |> Installation.changeset(%{
-            actual_release_id: actual,
-            status: value(attrs, :status, "installed"),
-            actual_enabled:
-              value(attrs, :actual_enabled, value(attrs, :enabled, installation.actual_enabled)),
-            components: safe_components(value(attrs, :components, installation.components)),
-            diagnostics: safe_diagnostics(value(attrs, :diagnostics, installation.diagnostics)),
-            reported_at: DateTime.utc_now()
-          })
-          |> Repo.update()
-        end
-    end
-  end
-
-  defp safe_components(components) when is_map(components) do
-    Map.new(components, fn {name, report} ->
-      status = if is_map(report), do: value(report, :status), else: report
-
-      status =
-        if is_binary(status) or is_atom(status),
-          do: to_string(status || "unavailable"),
-          else: "unavailable"
-
-      status =
-        if status in ~w(ready available unavailable pending installed enabled disabled failed authentication_required),
-          do: status,
-          else: "unavailable"
-
-      {to_string(name), %{"status" => status}}
-    end)
-  end
-
-  defp safe_components(_), do: %{}
-
-  defp safe_diagnostics(diagnostics) when is_list(diagnostics) do
-    Enum.map(diagnostics, fn _ ->
-      %{"code" => "consumer_report", "message" => "Consumer reported a component issue"}
-    end)
-  end
-
-  defp safe_diagnostics(_), do: []
-
-  defp check_actual(_plugin_id, nil), do: :ok
-
-  defp check_actual(plugin_id, release_id) do
-    with {:ok, id} <- Ecto.UUID.cast(release_id),
-         true <-
-           Repo.exists?(
-             from r in Release,
-               where: r.id == ^id and r.plugin_id == ^plugin_id and not is_nil(r.published_at)
-           ) do
-      :ok
-    else
-      _ -> {:error, :not_found}
-    end
-  end
+  defdelegate report_installation(id, attrs), to: Backplane.Plugins.Installations, as: :report
 
   defp selected_release(plugin_id, nil, opts) do
     channel = Keyword.get(opts, :channel, "stable")
@@ -609,7 +590,8 @@ defmodule Backplane.Plugins do
     }
   end
 
-  defp skill_files(selection) do
+  @doc false
+  def skill_files(selection) when is_map(selection) do
     id = value(selection, :skill_id)
     revision = value(selection, :revision)
     name = value(selection, :name)
@@ -644,7 +626,8 @@ defmodule Backplane.Plugins do
             {:ok,
              Map.new(bundle.files, fn {path, bytes} ->
                {"skills/" <> name <> "/" <> path, bytes}
-             end), modes}
+             end), modes,
+             Backplane.Plugins.Builds.pinned(name, id, revision, bundle.manifest.artifact_digest)}
           end
         after
           File.rm_rf!(dir)
@@ -654,6 +637,8 @@ defmodule Backplane.Plugins do
       {:error, :exact_skill_revision_required}
     end
   end
+
+  def skill_files(_), do: {:error, :exact_skill_revision_required}
 
   defp get(schema, id) do
     case Ecto.UUID.cast(id) do
@@ -670,6 +655,19 @@ defmodule Backplane.Plugins do
   defp lock(value),
     do: Ecto.Adapters.SQL.query!(Repo, "SELECT pg_advisory_xact_lock(hashtext($1))", [value])
 
+  # Sync isolates each release with a SQL savepoint. Repo.rollback/1 inside a
+  # nested transaction would also abort the outer batch on a validation error.
+  defp release_transaction(fun) do
+    Repo.transact(fn ->
+      try do
+        {:ok, fun.()}
+      catch
+        {:plugin_error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
+  defp abort_release(reason), do: throw({:plugin_error, reason})
   defp unwrap({:ok, value}), do: value
-  defp unwrap({:error, reason}), do: Repo.rollback(reason)
+  defp unwrap({:error, reason}), do: abort_release(reason)
 end

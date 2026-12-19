@@ -60,6 +60,8 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     assert has_element?(view, "#catalog-select-#{last}[checked]")
     assert dom_count(view, "#plugin-catalog tbody input[checked]") == 1
     view |> element("#catalog-disable") |> render_click()
+    assert has_element?(view, "#availability-impact")
+    view |> element("#confirm-impact") |> render_click()
     assert has_element?(view, "#catalog-enable[disabled]")
     assert has_element?(view, "#catalog-disable[disabled]")
 
@@ -72,6 +74,8 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     view |> element(header) |> render_click()
     assert has_element?(view, "#catalog-pagination-selected", "20 selected")
     view |> element("#catalog-enable") |> render_click()
+    assert has_element?(view, "#availability-impact")
+    view |> element("#confirm-impact") |> render_click()
     assert has_element?(view, "#catalog-enable[disabled]")
     assert Enum.map(Enum.reject(Plugins.list_plugins(), & &1.enabled), & &1.id) == [last]
   end
@@ -109,6 +113,8 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     assert has_element?(view, "#catalog-pagination-selected span", "1 outside this page")
     view |> element(header) |> render_click()
     view |> element("#catalog-disable") |> render_click()
+    assert has_element?(view, "#availability-impact")
+    view |> element("#confirm-impact") |> render_click()
 
     assert MapSet.new(Enum.reject(Plugins.list_plugins(), & &1.enabled), & &1.id) ==
              MapSet.new([first, last])
@@ -201,6 +207,25 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
     view |> render() |> Floki.parse_document!() |> Floki.find(selector) |> length()
   end
 
+  defmodule FixtureGit do
+    alias Backplane.Plugins.Git
+
+    def snapshot_with_metadata(url, ref, opts),
+      do: Git.snapshot_with_metadata(local!(url), ref, Keyword.put(opts, :allow_local, true))
+
+    def snapshots_with_metadata(url, ref, paths, opts),
+      do:
+        Git.snapshots_with_metadata(
+          local!(url),
+          ref,
+          paths,
+          Keyword.put(opts, :allow_local, true)
+        )
+
+    defp local!(url),
+      do: :backplane_plugins |> Application.fetch_env!(__MODULE__) |> Map.fetch!(url)
+  end
+
   describe "whole-marketplace synchronization" do
     @describetag :tmp_dir
     setup %{tmp_dir: directory} do
@@ -236,24 +261,26 @@ defmodule Backplane.Admin.PluginCatalogLiveTest do
         "Plugin fixtures"
       ])
 
-      # Exercise the same Git fetch used by LiveView while confining transport to the fixture.
-      config = Path.join(directory, "gitconfig")
+      # Real Git fetches, restricted to the two known fixture URLs. The Git
+      # runner deliberately ignores ambient URL rewrites and credential helpers.
+      previous = Application.fetch_env(:backplane_plugins, :sync_adapter)
 
-      for url <- [preset.url, custom_url] do
-        git!(repo, ["config", "--file", config, "--add", "url.file://#{repo}.insteadOf", url])
-      end
+      Application.put_env(:backplane_plugins, FixtureGit, %{
+        preset.url => repo,
+        custom_url => repo
+      })
 
-      env = %{"GIT_ALLOW_PROTOCOL" => "file", "GIT_CONFIG_GLOBAL" => config}
-      previous = Map.new(env, fn {key, _value} -> {key, System.get_env(key)} end)
+      Application.put_env(:backplane_plugins, :sync_adapter, FixtureGit)
 
       on_exit(fn ->
-        Enum.each(previous, fn
-          {key, nil} -> System.delete_env(key)
-          {key, value} -> System.put_env(key, value)
-        end)
+        Application.delete_env(:backplane_plugins, FixtureGit)
+
+        case previous do
+          :error -> Application.delete_env(:backplane_plugins, :sync_adapter)
+          {:ok, adapter} -> Application.put_env(:backplane_plugins, :sync_adapter, adapter)
+        end
       end)
 
-      System.put_env(env)
       {:ok, repo: repo, preset: preset, custom_url: custom_url}
     end
 

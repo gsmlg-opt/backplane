@@ -7,12 +7,13 @@ defmodule Backplane.Skills.SkillSources do
   alias Ecto.Changeset
 
   alias Backplane.Repo
-  alias Backplane.Skills.{Registry, Revision, Skill, SkillSource}
+  alias Backplane.Skills.{Registry, Revision, Skill, SkillSource, WriteLock}
 
   @inherited_tags_key "github_inherited_tags"
   @document_category_key "github_document_category"
   @sync_token_key "active_sync_token"
-  @source_location_fields ~w(source_type url branch path_prefix)a
+  @source_location_fields ~w(source_type url branch path_prefix outbound_proxy_id enabled)a
+  @sync_lease_seconds 3600
 
   @type sync_result :: %{
           synced: non_neg_integer(),
@@ -41,7 +42,7 @@ defmodule Backplane.Skills.SkillSources do
   @spec create(map()) :: {:ok, SkillSource.t()} | {:error, Ecto.Changeset.t()}
   def create(attrs) do
     %SkillSource{}
-    |> SkillSource.changeset(attrs)
+    |> SkillSource.changeset(source_attrs(attrs))
     |> Repo.insert()
   end
 
@@ -56,7 +57,9 @@ defmodule Backplane.Skills.SkillSources do
 
           current ->
             changeset =
-              current |> SkillSource.changeset(attrs) |> invalidate_sync_if_location_changed()
+              current
+              |> SkillSource.changeset(source_attrs(attrs))
+              |> invalidate_sync_if_location_changed()
 
             with {:ok, updated} <- Repo.update(changeset) do
               changed? =
@@ -74,12 +77,15 @@ defmodule Backplane.Skills.SkillSources do
     end
   end
 
+  # Lease ownership is written only by the sync lifecycle, never source forms.
+  defp source_attrs(attrs), do: Map.drop(attrs, [:sync_metadata, "sync_metadata"])
+
   defp invalidate_sync_if_location_changed(changeset) do
     if Enum.any?(@source_location_fields, &Changeset.changed?(changeset, &1)) do
       Changeset.put_change(
         changeset,
         :sync_metadata,
-        Map.delete(changeset.data.sync_metadata, @sync_token_key)
+        close_run(changeset.data.sync_metadata, "superseded")
       )
     else
       changeset
@@ -96,7 +102,7 @@ defmodule Backplane.Skills.SkillSources do
           )
         )
 
-    members =
+    query =
       from(s in Skill,
         left_join: r in Revision,
         on: r.skill_id == s.id and r.revision == s.current_revision,
@@ -106,10 +112,16 @@ defmodule Backplane.Skills.SkillSources do
             (^unique_url? and s.source_uri == ^source.url and
                is_nil(fragment("?->>'github_source_id'", s.meta))),
         order_by: s.id,
-        lock: fragment("FOR UPDATE OF ?", s),
         select: {s, r.manifest}
       )
-      |> Repo.all()
+
+    query
+    |> exclude(:select)
+    |> select([s], map(s, [:id, :slug]))
+    |> Repo.all()
+    |> WriteLock.skills()
+
+    members = Repo.all(from [s] in query, lock: fragment("FOR UPDATE OF ?", s))
 
     Enum.reduce(members, false, fn {skill, manifest}, changed? ->
       meta = skill.meta || %{}
@@ -175,7 +187,7 @@ defmodule Backplane.Skills.SkillSources do
     result =
       Repo.transact(fn ->
         with {:ok, deleted} <- Repo.delete(source, stale_error_field: :id) do
-          Repo.delete_all(owned_skills(source.id))
+          delete_members(owned_skills(source.id))
           {:ok, deleted}
         end
       end)
@@ -184,6 +196,17 @@ defmodule Backplane.Skills.SkillSources do
       Registry.refresh()
       result
     end
+  end
+
+  @doc "Count only positively owned records that a source deletion would remove."
+  def managed_counts do
+    query =
+      from s in Skill,
+        where: s.source_kind == "github",
+        group_by: fragment("?->>'github_source_id'", s.meta),
+        select: {fragment("?->>'github_source_id'", s.meta), count(s.id)}
+
+    Map.new(Repo.all(query))
   end
 
   @doc "Count total sources."
@@ -205,26 +228,46 @@ defmodule Backplane.Skills.SkillSources do
     {:error, {:unsupported_source_type, type}}
   end
 
-  defp sync_skills(source, skill_entries, token) do
+  defp sync_skills(source, entries, token) do
+    skill_entries =
+      Enum.map(entries, fn entry ->
+        Map.put(entry, :slug, slug_for(entry, source))
+      end)
+
     counts = Enum.frequencies_by(skill_entries, & &1.slug)
 
     results =
-      Enum.map(skill_entries, fn entry ->
-        result =
-          cond do
-            entry[:error] ->
-              {:error, entry.error}
+      Enum.reduce_while(skill_entries, [], fn entry, acc ->
+        case sync_entry(source, entry, token, counts[entry.slug] == 1) do
+          {:error, reason} = error
+          when reason in [:sync_superseded, :source_paused, :source_not_found] ->
+            {:halt, error}
 
-            not is_list(entry[:files]) or not is_binary(entry[:source_rev]) ->
-              {:error, :missing_source_snapshot}
-
-            true ->
-              upsert_synced_skill(source, entry, token, counts[entry.slug] == 1)
-          end
-
-        {entry.source_path, result}
+          result ->
+            {:cont, [{entry.source_path, result} | acc]}
+        end
       end)
 
+    case results do
+      {:error, _} = error -> error
+      rows -> finish_entries(source, token, skill_entries, Enum.reverse(rows))
+    end
+  end
+
+  defp sync_entry(source, entry, token, unique_slug?) do
+    cond do
+      entry[:error] ->
+        {:error, entry.error}
+
+      not is_list(entry[:files]) or not is_binary(entry[:source_rev]) ->
+        {:error, :missing_source_snapshot}
+
+      true ->
+        upsert_synced_skill(source, entry, token, unique_slug?)
+    end
+  end
+
+  defp finish_entries(source, token, skill_entries, results) do
     published =
       for {_slug, {:ok, skill}} <- results, do: %{id: skill.id, revision: skill.current_revision}
 
@@ -233,15 +276,13 @@ defmodule Backplane.Skills.SkillSources do
 
     attrs = %{
       last_sync_status: if(errors == [], do: "success", else: "partial"),
-      last_sync_error: if(errors == [], do: nil, else: inspect(Enum.take(errors, 3))),
+      last_sync_error:
+        if(errors == [], do: nil, else: "#{length(errors)} skill(s) could not be published"),
       sync_metadata: %{"last_synced_count" => synced, "last_error_count" => length(errors)}
     }
 
     # The complete tree proves membership even when individual bundles fail.
-    completed = finish_sync(source.id, token, attrs, skill_entries)
-    Registry.refresh()
-
-    with {:ok, _source} <- completed do
+    with {:ok, _source} <- finish_sync(source.id, token, attrs, skill_entries) do
       {:ok, %{synced: synced, errors: errors, published: published}}
     end
   end
@@ -255,21 +296,26 @@ defmodule Backplane.Skills.SkillSources do
     # A newer sync or a change to the source location invalidates this snapshot.
     token = Ecto.UUID.generate()
 
-    with {:ok, {current, metadata_changed?}} <- begin_sync(source.id, token) do
-      case preview_sync(current) do
-        {:ok, entries} ->
-          sync_skills(current, entries, token)
+    with {:ok, current} <- begin_sync(source.id, token) do
+      try do
+        case preview_sync(current) do
+          {:ok, entries} ->
+            sync_skills(current, entries, token)
 
-        {:error, reason} ->
-          attrs = %{
-            last_sync_status: "failed",
-            last_sync_error: inspect(reason),
-            sync_metadata: %{}
-          }
+          {:error, reason} ->
+            attrs = %{
+              last_sync_status: "failed",
+              last_sync_error:
+                if(is_atom(reason), do: Atom.to_string(reason), else: "upstream read failed"),
+              sync_metadata: %{}
+            }
 
-          saved = finish_sync(current.id, token, attrs, nil)
-          if metadata_changed?, do: Registry.refresh()
-          with {:ok, _} <- saved, do: {:error, reason}
+            saved = finish_sync(current.id, token, attrs, nil)
+            with {:ok, _} <- saved, do: {:error, reason}
+        end
+      after
+        # Individual publications can commit even when a later entry or cleanup fails.
+        Registry.refresh()
       end
     end
   end
@@ -280,14 +326,26 @@ defmodule Backplane.Skills.SkillSources do
         nil ->
           {:error, :source_not_found}
 
+        %{enabled: false} ->
+          {:error, :source_paused}
+
         source ->
-          changeset =
-            Changeset.change(source,
-              sync_metadata: Map.put(source.sync_metadata, @sync_token_key, token)
-            )
+          now = db_time()
+
+          metadata =
+            source.sync_metadata
+            |> close_run("superseded")
+            |> Map.merge(%{
+              @sync_token_key => token,
+              "started_at" => now,
+              "lease_until" => now + @sync_lease_seconds
+            })
+
+          changeset = Changeset.change(source, sync_metadata: metadata)
 
           with {:ok, started} <- Repo.update(changeset) do
-            {:ok, {started, update_member_metadata(source, source)}}
+            update_member_metadata(source, source)
+            {:ok, started}
           end
       end
     end)
@@ -295,38 +353,83 @@ defmodule Backplane.Skills.SkillSources do
 
   defp finish_sync(id, token, attrs, snapshot) do
     Repo.transact(fn ->
-      with {:ok, source} <- check_sync_token(lock_source(id), token) do
-        attrs = %{
-          attrs
-          | sync_metadata:
-              source.sync_metadata
-              |> Map.delete(@sync_token_key)
-              |> Map.merge(attrs.sync_metadata)
-        }
+      with {:ok, _} <- lock_sync(id, token) do
+        if is_list(snapshot), do: remove_missing(id, snapshot)
 
-        with {:ok, updated} <-
-               source
-               |> Changeset.change(Map.put(attrs, :last_synced_at, DateTime.utc_now()))
-               |> Repo.update() do
-          if is_list(snapshot), do: remove_missing(id, snapshot)
-          {:ok, updated}
+        # Pruning can wait on identity locks. Roll it back if ownership
+        # expired before recording the final status and releasing the lease.
+        with {:ok, source} <- lock_sync(id, token) do
+          metadata =
+            source.sync_metadata
+            |> Map.merge(attrs.sync_metadata)
+            |> close_run(attrs.last_sync_status)
+
+          source
+          |> Changeset.change(
+            Map.merge(attrs, %{last_synced_at: DateTime.utc_now(), sync_metadata: metadata})
+          )
+          |> Repo.update()
         end
       end
     end)
   end
 
+  defp db_time do
+    %{rows: [[seconds]]} =
+      Repo.query!("SELECT floor(extract(epoch from clock_timestamp()))::bigint", [])
+
+    seconds
+  end
+
+  defp close_run(%{@sync_token_key => _} = meta, status) do
+    now = db_time()
+
+    row = %{
+      "status" => status,
+      "started_at" => meta["started_at"],
+      "finished_at" => now,
+      "errors" => if(status == "partial", do: meta["last_error_count"], else: nil)
+    }
+
+    history = Enum.take([row | meta["history"] || []], 10)
+
+    meta =
+      meta
+      |> Map.drop([@sync_token_key, "lease_until", "started_at"])
+      |> Map.put("history", history)
+
+    if status == "success", do: Map.put(meta, "last_success_at", now), else: meta
+  end
+
+  defp close_run(meta, _), do: meta
+
   defp lock_source(id),
     do: Repo.one(from(s in SkillSource, where: s.id == ^id, lock: "FOR UPDATE"))
 
   @doc false
-  def check_sync_token(nil, _token), do: {:error, :source_not_found}
-  def check_sync_token(source, nil), do: {:ok, source}
+  def lock_sync(id, token) do
+    true = Repo.in_transaction?()
 
-  def check_sync_token(source, token) do
-    if source.sync_metadata[@sync_token_key] == token,
+    case Ecto.UUID.cast(id) do
+      {:ok, uuid} -> check_sync_token(lock_source(uuid), token)
+      :error -> {:error, :source_not_found}
+    end
+  end
+
+  @doc false
+  def check_sync_token(nil, _token), do: {:error, :source_not_found}
+  def check_sync_token(%{enabled: false}, _), do: {:error, :source_paused}
+
+  def check_sync_token(%{enabled: true, sync_metadata: metadata} = source, token)
+      when is_binary(token) and token != "" do
+    until = metadata["lease_until"]
+
+    if metadata[@sync_token_key] == token and is_integer(until) and until > db_time(),
       do: {:ok, source},
       else: {:error, :sync_superseded}
   end
+
+  def check_sync_token(_source, _token), do: {:error, :sync_superseded}
 
   defp owned_skills(id) do
     from(s in Skill,
@@ -344,7 +447,14 @@ defmodule Backplane.Skills.SkillSources do
 
     owned_skills(id)
     |> where(^missing)
-    |> Repo.delete_all()
+    |> delete_members()
+  end
+
+  defp delete_members(query) do
+    records = Repo.all(from s in query, select: map(s, [:id, :slug]))
+    WriteLock.skills(records)
+    ids = Enum.map(records, & &1.id)
+    Repo.delete_all(from s in query, where: s.id in ^ids)
   end
 
   @doc "List all entries at a single source commit without writing skills or sync state."
@@ -355,7 +465,7 @@ defmodule Backplane.Skills.SkillSources do
       :crypto.hash(:sha256, entry[:content] || "")
       |> Base.encode16(case: :lower)
 
-    slug = entry[:slug] || derive_slug(entry[:name])
+    slug = entry.slug
     id = "github/#{slug}"
 
     attrs = %{
@@ -386,16 +496,16 @@ defmodule Backplane.Skills.SkillSources do
     end)
   end
 
-  defp derive_slug(name) when is_binary(name) do
-    name
-    |> String.downcase()
-    |> String.replace(~r/[^a-z0-9]+/, "-")
-    |> String.trim("-")
-    |> case do
-      "" -> "skill-#{:rand.uniform(99999)}"
-      slug -> slug
+  defp slug_for(entry, source) do
+    slug = (entry[:slug] || "") |> String.trim()
+
+    if slug == "" do
+      digest =
+        :crypto.hash(:sha256, [source.id, "/", entry.source_path]) |> Base.encode16(case: :lower)
+
+      "skill-" <> binary_part(digest, 0, 16)
+    else
+      slug
     end
   end
-
-  defp derive_slug(_), do: "skill-#{:rand.uniform(99999)}"
 end

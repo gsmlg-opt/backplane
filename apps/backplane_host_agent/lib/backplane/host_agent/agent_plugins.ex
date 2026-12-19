@@ -96,35 +96,161 @@ defmodule Backplane.HostAgent.AgentPlugins do
     )
   end
 
-  @doc "Prepares desired releases, then reports each result without enabling MCP."
+  @doc "Applies managed assignments and pending disables without starting MCP."
   def reconcile(client, opts \\ []) do
-    with {:ok, %{"data" => desired}} <- Client.request(client, :get, "/installations") do
-      results =
-        Enum.map(desired, fn item ->
-          result =
-            with {:ok, _installed} <-
-                   install(
-                     client,
-                     item["plugin_id"],
-                     Keyword.put(opts, :release_id, item["desired_release_id"])
-                   ),
-                 do: set_enabled(item["plugin_id"], item["enabled"] == true, opts)
+    # Serialize the fetch with application so an older list cannot race a new assignment.
+    root = plugin_dir("managed", opts)
 
-          case result do
-            {:ok, installed} ->
-              {item["id"], report(client, item["id"], installed)}
+    :global.trans({{__MODULE__, :poll, root}, self()}, fn ->
+      with {:ok, %{"data" => desired} = response} when is_list(desired) <-
+             Client.managed_installations(client) do
+        retired = Map.get(response, "revocations", [])
 
-            {:error, _} ->
-              {item["id"],
-               Client.request(client, :post, "/installations/" <> item["id"] <> "/report", %{
-                 status: "failed",
-                 components: %{"installation" => %{"status" => "failed"}}
-               })}
-          end
-        end)
+        changes =
+          Enum.map(retired, &{"revocations", &1}) ++
+            Enum.map(desired, &{"installations", &1})
 
-      {:ok, results}
+        if Enum.all?(changes, &valid_assignment?(&1, opts)) do
+          {:ok, Enum.map(changes, &apply_assignment(&1, client, opts))}
+        else
+          {:error, :invalid_assignment}
+        end
+      end
+    end)
+  end
+
+  defp valid_assignment?({kind, item}, opts) do
+    expected = Keyword.get(opts, :target)
+
+    versioned =
+      item["id"] == item["assignment_id"] and
+        is_integer(item["generation"]) and item["generation"] > 0
+
+    valid_id?(item["id"]) and valid_id?(item["plugin_id"]) and valid_id?(item["target"]) and
+      (is_nil(expected) or expected == item["target"]) and
+      (versioned or
+         (is_nil(expected) and kind == "installations" and not Map.has_key?(item, "generation"))) and
+      (kind == "revocations" or
+         (is_boolean(item["enabled"]) and valid_id?(item["desired_release_id"])))
+  end
+
+  defp apply_assignment({kind, item}, client, opts) do
+    plugin = item["plugin_id"]
+    base = plugin_dir(plugin, opts)
+    receipt = Map.take(item, ~w(assignment_id generation plugin_id target))
+    binding = Map.put(receipt, "registry", client.base_url)
+
+    result =
+      :global.trans({{__MODULE__, base}, self()}, fn ->
+        current = status(plugin, opts)
+
+        cond do
+          stale?(current, binding) -> {:error, :stale_assignment}
+          kind == "revocations" or not item["enabled"] -> disable(current, base, binding, kind)
+          true -> enable(current, base, binding, item["desired_release_id"], client)
+        end
+      end)
+
+    path = "/" <> kind <> "/" <> URI.encode_www_form(item["id"]) <> "/report"
+    {item["id"], submit(result, kind, receipt, client, path)}
+  end
+
+  defp stale?({:ok, %{assignment: %{} = previous}}, binding) do
+    previous["registry"] != binding["registry"] or previous["target"] != binding["target"] or
+      (previous["assignment_id"] == binding["assignment_id"] and
+         previous["generation"] > binding["generation"])
+  end
+
+  defp stale?(_, _), do: false
+
+  defp disable({:error, :enoent}, _, _, _), do: {:ok, :absent}
+
+  defp disable({:ok, %{assignment: %{} = marker} = installed}, base, binding, kind) do
+    # The retired incarnation is disabled first. Only a current instruction may
+    # adopt already-disabled content for the same authenticated target.
+    if marker["assignment_id"] == binding["assignment_id"] or
+         (kind == "installations" and installed.enabled == false) do
+      save_state(base, installed, false, binding)
+    else
+      {:error, :unrelated_installation}
     end
+  end
+
+  defp disable({:ok, _}, _, _, _), do: {:error, :unrelated_installation}
+  defp disable(error, _, _, _), do: error
+
+  defp enable(current, base, binding, release, client) do
+    plugin = binding["plugin_id"]
+
+    with {:ok,
+          %{"plugin_id" => ^plugin, "release_id" => ^release, "artifact_digest" => digest} =
+            descriptor} <-
+           Client.resolve(client, plugin_id: plugin, release_id: release) do
+      if complete?(current, base, release, digest) do
+        {:ok, installed} = current
+        save_state(base, installed, true, binding)
+      else
+        with {:ok, downloaded} <- Client.download(client, digest) do
+          do_install(base, descriptor, downloaded.artifact, %{
+            "enabled" => true,
+            "assignment" => binding
+          })
+        end
+      end
+    else
+      _ -> {:error, :release_unavailable}
+    end
+  end
+
+  defp complete?({:ok, %{release_id: id, artifact_digest: digest} = current}, base, id, digest) do
+    with true <- current.root == Path.join([base, "releases", digest, "plugin"]),
+         :ok <- safe_directory(current.root, false),
+         {:ok, snapshot} <- Archive.read_directory_with_metadata(current.root),
+         {:ok, bytes} <- Archive.pack(snapshot.files, modes: snapshot.modes) do
+      Archive.digest(bytes) == current.content_digest
+    else
+      _ -> false
+    end
+  end
+
+  defp complete?(_, _, _, _), do: false
+
+  defp save_state(base, current, enabled, binding) do
+    if current.enabled == enabled and current.assignment == binding do
+      {:ok, current}
+    else
+      record = Map.merge(stringify(current), %{"enabled" => enabled, "assignment" => binding})
+
+      with :ok <- atomic_json(Path.join(base, "installation.json"), record),
+           do: {:ok, installation(record)}
+    end
+  end
+
+  defp submit({:error, _} = error, "revocations", _, _, _), do: error
+
+  defp submit(result, _, receipt, client, path) do
+    data =
+      case result do
+        {:ok, :absent} ->
+          %{status: "absent", actual_release_id: nil, actual_enabled: false, components: %{}}
+
+        {:ok, installed} ->
+          %{
+            status: if(installed.enabled, do: "installed", else: "disabled"),
+            actual_release_id: installed.release_id,
+            actual_enabled: installed.enabled,
+            components: %{}
+          }
+
+        {:error, _} ->
+          %{
+            status: "failed",
+            components: %{"installation" => %{"status" => "failed"}},
+            diagnostics: [%{code: "installation_failed"}]
+          }
+      end
+
+    Client.request(client, :post, path, Map.merge(receipt, Map.put_new(data, :diagnostics, [])))
   end
 
   @doc "Generates a native Codex local marketplace from selected installed versions."
@@ -192,7 +318,7 @@ defmodule Backplane.HostAgent.AgentPlugins do
     end
   end
 
-  defp do_install(base, descriptor, bytes) do
+  defp do_install(base, descriptor, bytes, state \\ %{}) do
     digest = field(descriptor, :artifact_digest)
 
     with true <- Archive.digest(bytes) == digest,
@@ -225,7 +351,7 @@ defmodule Backplane.HostAgent.AgentPlugins do
         [Map.drop(entry, ["history"]) | Map.get(previous, "history", [])]
         |> Enum.uniq_by(& &1["release_id"])
 
-      record = Map.put(entry, "history", history)
+      record = entry |> Map.put("history", history) |> Map.merge(state)
 
       with :ok <- atomic_json(Path.join(base, "installation.json"), record) do
         {:ok, installation(record)}
@@ -342,6 +468,7 @@ defmodule Backplane.HostAgent.AgentPlugins do
       root: map["root"],
       data_dir: map["data_dir"],
       enabled: map["enabled"],
+      assignment: map["assignment"],
       history: Map.get(map, "history", [])
     }
   end

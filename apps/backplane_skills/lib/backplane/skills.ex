@@ -16,8 +16,8 @@ defmodule Backplane.Skills do
   alias Backplane.Skills.Revision
   alias Backplane.Skills.Skill
   alias Backplane.Skills.Search
+  alias Backplane.Skills.WriteLock
 
-  require Logger
   require Publication
 
   @doc "List enabled skills."
@@ -113,19 +113,16 @@ defmodule Backplane.Skills do
     deleted
   end
 
-  defp delete_record(skill, opts) do
+  defp delete_record(skill, _opts) do
     metadata = %{action: "delete", skill_id: skill.id, slug: skill.slug}
 
     :telemetry.span([:backplane, :skills, :access], metadata, fn ->
       result =
-        case Repo.delete(skill, stale_error_field: :id) do
-          {:ok, deleted} ->
-            cleanup_archive_blob(deleted, Keyword.get(opts, :blob, []))
-            {:ok, deleted}
-
-          {:error, changeset} ->
-            {:error, changeset}
-        end
+        Repo.transact(fn ->
+          with {:ok, current} <- WriteLock.current(skill) do
+            Repo.delete(current, stale_error_field: :id)
+          end
+        end)
 
       status =
         case result do
@@ -168,9 +165,15 @@ defmodule Backplane.Skills do
   end
 
   defp update_record(%Skill{source_kind: "database"} = skill, attrs),
-    do: Backplane.Skills.Sources.Database.update(skill.id, attrs)
+    do: Backplane.Skills.Sources.Database.update_current(skill, attrs)
 
-  defp update_record(skill, attrs), do: skill |> Skill.update_changeset(attrs) |> Repo.update()
+  defp update_record(skill, attrs) do
+    Repo.transact(fn ->
+      with {:ok, current} <- WriteLock.current(skill) do
+        current |> Skill.update_changeset(attrs) |> Repo.update()
+      end
+    end)
+  end
 
   @doc "Ingest an archive-backed skill."
   @spec ingest_archive(term(), map() | keyword()) :: {:ok, Skill.t()} | {:error, term()}
@@ -416,7 +419,7 @@ defmodule Backplane.Skills do
     selected = for {id, true} <- changes, do: id
 
     from(s in Skill, where: s.id in ^changed, update: [set: [always_return: s.id in ^selected]])
-    |> Repo.update_all([])
+    |> locked_update([])
 
     {:ok, :saved}
   end
@@ -478,7 +481,7 @@ defmodule Backplane.Skills do
   def bulk_update_tags(skill_ids, tags) when is_list(skill_ids) and is_list(tags) do
     from(s in Skill, where: s.id in ^skill_ids)
     |> locally_managed()
-    |> Repo.update_all(
+    |> locked_update(
       set: [
         tags: tags,
         publication_status: "pending",
@@ -493,7 +496,7 @@ defmodule Backplane.Skills do
   def bulk_update_category(skill_ids, category) when is_list(skill_ids) do
     from(s in Skill, where: s.id in ^skill_ids)
     |> locally_managed()
-    |> Repo.update_all(set: [category: category, updated_at: DateTime.utc_now()])
+    |> locked_update(set: [category: category, updated_at: DateTime.utc_now()])
   end
 
   @doc "Rename a tag across all skills that have it."
@@ -511,9 +514,7 @@ defmodule Backplane.Skills do
         |> Enum.map(fn t -> if t == old_tag, do: new_tag, else: t end)
         |> Enum.uniq()
 
-      skill
-      |> Skill.update_changeset(%{tags: new_tags})
-      |> Repo.update()
+      update_record(skill, %{tags: new_tags})
     end)
 
     :ok
@@ -531,9 +532,7 @@ defmodule Backplane.Skills do
     Enum.each(skills, fn skill ->
       new_tags = Enum.reject(skill.tags, &(&1 == tag))
 
-      skill
-      |> Skill.update_changeset(%{tags: new_tags})
-      |> Repo.update()
+      update_record(skill, %{tags: new_tags})
     end)
 
     :ok
@@ -544,7 +543,7 @@ defmodule Backplane.Skills do
   def rename_category(old_category, new_category) do
     from(s in Skill, where: s.category == ^old_category)
     |> locally_managed()
-    |> Repo.update_all(set: [category: new_category, updated_at: DateTime.utc_now()])
+    |> locked_update(set: [category: new_category, updated_at: DateTime.utc_now()])
   end
 
   @doc "Delete a category (set to nil) across all skills."
@@ -552,7 +551,7 @@ defmodule Backplane.Skills do
   def delete_category(category) do
     from(s in Skill, where: s.category == ^category)
     |> locally_managed()
-    |> Repo.update_all(set: [category: nil, updated_at: DateTime.utc_now()])
+    |> locked_update(set: [category: nil, updated_at: DateTime.utc_now()])
   end
 
   @doc "List recent skills by updated_at."
@@ -650,20 +649,28 @@ defmodule Backplane.Skills do
     end
   end
 
-  defp cleanup_archive_blob(%Skill{archive_ref: archive_ref}, blob_opts)
-       when is_binary(archive_ref) do
-    unless Publication.referenced_blob?(archive_ref) do
-      case Blob.delete(archive_ref, blob_opts) do
-        :ok ->
-          :ok
+  defp locked_update(query, changes) do
+    {:ok, result} =
+      Repo.transact(fn ->
+        rows =
+          query
+          |> exclude(:update)
+          |> select([s], map(s, [:id, :slug, :source_kind, :meta]))
+          |> Repo.all()
 
-        {:error, reason} ->
-          Logger.warning(
-            "Failed to cleanup unreferenced skill archive blob #{archive_ref}: #{inspect(reason)}"
-          )
-      end
-    end
+        rows
+        |> Enum.filter(&(&1.source_kind == "github"))
+        |> Enum.map(& &1.meta["github_source_id"])
+        |> Enum.reject(&is_nil/1)
+        |> Enum.uniq()
+        |> Enum.sort()
+        |> Enum.each(&WriteLock.source/1)
+
+        WriteLock.skills(rows)
+        ids = Enum.map(rows, & &1.id)
+        {:ok, query |> where([s], s.id in ^ids) |> Repo.update_all(changes)}
+      end)
+
+    result
   end
-
-  defp cleanup_archive_blob(_skill, _blob_opts), do: :ok
 end

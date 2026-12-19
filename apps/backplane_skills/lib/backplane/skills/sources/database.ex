@@ -7,7 +7,7 @@ defmodule Backplane.Skills.Sources.Database do
 
   import Ecto.Query
   alias Backplane.Repo
-  alias Backplane.Skills.{Publication, Skill}
+  alias Backplane.Skills.{Blob, Publication, Skill, WriteLock}
 
   @impl true
   @spec list() :: {:ok, [Backplane.Skills.Source.skill_entry()]}
@@ -74,45 +74,65 @@ defmodule Backplane.Skills.Sources.Database do
       |> Map.put_new("slug", derive_slug(name, id))
       |> Map.put_new("source_kind", "database")
 
-    save_and_publish(Skill.changeset(%Skill{}, params), :insert)
+    params =
+      if params["source_kind"] == "database", do: Map.delete(params, "archive_ref"), else: params
+
+    changeset =
+      Skill.changeset(%Skill{}, params)
+      |> Ecto.Changeset.validate_exclusion(:source_kind, ["github"])
+
+    WriteLock.skills([%{id: id, slug: Ecto.Changeset.get_field(changeset, :slug)}])
+
+    case Ecto.Changeset.get_field(changeset, :archive_ref) do
+      ref when is_binary(ref) and changeset.valid? ->
+        with :ok <- Blob.reuse(ref), do: save_and_publish(changeset, :insert)
+
+      _ ->
+        save_and_publish(changeset, :insert)
+    end
   end
 
   @doc "Update a skill by ID."
   @spec update(String.t(), map()) :: {:ok, Skill.t()} | {:error, term()}
-  def update(skill_id, attrs) do
+  def update(skill_id, attrs) when is_binary(skill_id) do
+    case Repo.get(Skill, skill_id) do
+      nil -> {:error, :not_found}
+      skill -> update_current(skill, attrs)
+    end
+  end
+
+  @doc false
+  def update_current(%Skill{source_kind: "github"}, _attrs),
+    do: {:error, :upstream_skill_read_only}
+
+  def update_current(%Skill{} = expected, attrs) do
     Repo.transact(fn ->
-      case Repo.one(from(s in Skill, where: s.id == ^skill_id, lock: "FOR UPDATE")) do
-        nil ->
-          {:error, :not_found}
+      with {:ok, skill} <- WriteLock.current(expected) do
+        attrs = Map.new(attrs, fn {key, value} -> {to_string(key), value} end)
 
-        %Skill{source_kind: "github"} ->
-          {:error, :upstream_skill_read_only}
+        attrs =
+          if is_binary(attrs["content"]),
+            do:
+              Map.put(
+                attrs,
+                "content_hash",
+                Base.encode16(:crypto.hash(:sha256, attrs["content"]), case: :lower)
+              ),
+            else: attrs
 
-        skill ->
-          attrs = Map.new(attrs, fn {key, value} -> {to_string(key), value} end)
-
-          attrs =
-            if is_binary(attrs["content"]),
-              do:
-                Map.put(
-                  attrs,
-                  "content_hash",
-                  Base.encode16(:crypto.hash(:sha256, attrs["content"]), case: :lower)
-                ),
-              else: attrs
-
-          save_and_publish(Skill.update_changeset(skill, attrs), :update)
+        save_and_publish(Skill.update_changeset(skill, attrs), :update)
       end
     end)
   end
 
   defp save_and_publish(changeset, action) do
-    with {:ok, skill} <- apply(Repo, action, [changeset]) do
-      if skill.source_kind == "database" and skill.publication_status != "ready" do
-        Publication.publish_database(skill)
-      else
-        {:ok, skill}
-      end
+    skill = Ecto.Changeset.apply_changes(changeset)
+
+    if changeset.valid? and skill.source_kind == "database" and
+         skill.publication_status != "ready" do
+      Publication.publish_database(changeset, action)
+    else
+      apply(Repo, action, [changeset])
     end
   end
 

@@ -6,7 +6,15 @@ defmodule Backplane.Skills.Publication do
   alias Backplane.Repo
   alias Backplane.Settings.Setting
   alias Backplane.SkillProtocol.{Bundle, BundleManifest, Error, SkillRef, Wire}
-  alias Backplane.Skills.{Blob, LoadingTags, Revision, Skill, SkillSource, SkillSources}
+
+  alias Backplane.Skills.{
+    Blob,
+    LoadingTags,
+    Revision,
+    Skill,
+    SkillSources,
+    WriteLock
+  }
 
   @source_id "backplane"
 
@@ -32,8 +40,25 @@ defmodule Backplane.Skills.Publication do
     )
   end
 
-  @spec commit(Skill.t(), Bundle.t(), String.t()) :: {:ok, Skill.t()} | {:error, term()}
-  def commit(%Skill{} = skill, %Bundle{} = bundle, blob_ref) when is_binary(blob_ref) do
+  @doc "Commit a revision of already stored bytes, rechecking its owner and hash."
+  def commit(%Skill{} = skill, %Bundle{} = bundle, blob_ref, opts \\ []) do
+    Repo.transact(fn ->
+      with {:ok, current} <- local_owner(skill),
+           :ok <- Blob.reuse(blob_ref, opts) do
+        commit_locked(current, bundle, blob_ref)
+      end
+    end)
+  end
+
+  defp local_owner(%Skill{source_kind: "github"}), do: {:error, :upstream_skill_read_only}
+  defp local_owner(skill), do: WriteLock.current(skill)
+
+  defp commit_locked(skill, bundle, blob_ref) do
+    "sha256:" <> digest = bundle.manifest.artifact_digest
+
+    if blob_ref != "sha256/#{digest}.tar.gz" or skill.archive_ref != blob_ref,
+      do: Repo.rollback(:integrity_mismatch)
+
     manifest = manifest_map(bundle.manifest, skill.id)
     revision = revision_for(bundle.manifest.artifact_digest)
     now = DateTime.utc_now()
@@ -52,6 +77,11 @@ defmodule Backplane.Skills.Publication do
            conflict_target: [:skill_id, :revision]
          ) do
       {:ok, _revision} ->
+        stored = Repo.get_by!(Revision, skill_id: skill.id, revision: revision)
+
+        if stored.blob_ref != blob_ref or stored.artifact_digest != attrs.artifact_digest,
+          do: Repo.rollback(:integrity_mismatch)
+
         skill
         |> Skill.publication_changeset(%{
           current_revision: revision,
@@ -65,8 +95,13 @@ defmodule Backplane.Skills.Publication do
     end
   end
 
-  @spec mark_invalid(Skill.t(), term()) :: {:ok, Skill.t()} | {:error, Ecto.Changeset.t()}
   def mark_invalid(%Skill{} = skill, reason) do
+    Repo.transact(fn ->
+      with {:ok, current} <- local_owner(skill), do: mark_invalid_locked(current, reason)
+    end)
+  end
+
+  defp mark_invalid_locked(skill, reason) do
     skill
     |> Skill.publication_changeset(%{
       publication_status: "invalid",
@@ -80,44 +115,78 @@ defmodule Backplane.Skills.Publication do
   def publish_existing(%Skill{} = skill, archive_path, opts \\ []) do
     blob_opts = Keyword.get(opts, :blob, [])
 
-    with {:ok, bundle} <- inspect_archive(archive_path, skill.id),
-         {:ok, blob_ref} <- Blob.put_file(archive_path, blob_opts),
-         {:ok, published} <- publish_locked(skill.id, bundle, blob_ref) do
-      {:ok, Repo.get_by!(Revision, skill_id: published.id, revision: published.current_revision)}
+    with {:ok, bundle} <- inspect_archive(archive_path, skill.id) do
+      Repo.transact(fn ->
+        with {:ok, current} <- local_owner(skill),
+             {:ok, blob_ref} <- attach(bundle, blob_opts),
+             {:ok, published} <- commit_locked(current, bundle, blob_ref) do
+          {:ok,
+           Repo.get_by!(Revision, skill_id: published.id, revision: published.current_revision)}
+        end
+      end)
     end
   end
 
   @spec publish_generated(map(), keyword()) :: {:ok, Skill.t()} | {:error, term()}
   def publish_generated(attrs, opts \\ []) when is_map(attrs) do
-    blob_opts = Keyword.get(opts, :blob, [])
+    if fetch(attrs, :source_kind) == "github" do
+      {:error, :upstream_skill_read_only}
+    else
+      blob_opts = Keyword.get(opts, :blob, [])
 
-    with_generated_bundle(
-      attrs,
-      fetch(attrs, :slug),
-      fn bundle ->
-        with {:ok, blob_ref} <- Blob.put_file(bundle.archive_path, blob_opts) do
-          publish_generated_locked(attrs, bundle, blob_ref)
-        end
-      end,
-      &record_generated_invalid(attrs, &1)
-    )
+      with_generated_bundle(
+        attrs,
+        fetch(attrs, :slug),
+        fn bundle ->
+          Repo.transact(fn -> publish_generated_locked(attrs, bundle, blob_opts, true) end)
+        end,
+        &record_generated_invalid(attrs, &1)
+      )
+    end
   end
 
-  @doc "Publish the database skill held by the caller's save transaction."
-  def publish_database(%Skill{} = skill) do
+  @doc "Publish a stored database skill while its identity is locked."
+  def publish_database(%Skill{source_kind: "github"}), do: {:error, :upstream_skill_read_only}
+
+  def publish_database(%Skill{source_kind: "database"} = skill) do
+    Repo.transact(fn ->
+      with {:ok, current} <- local_owner(skill) do
+        publish_database(Ecto.Changeset.change(current), :update)
+      end
+    end)
+  end
+
+  @doc false
+  def publish_database(changeset, action) do
+    if changeset.data.source_kind != "github" and
+         Ecto.Changeset.get_field(changeset, :source_kind) == "database" do
+      publish_database_locked(changeset, action)
+    else
+      {:error, :upstream_skill_read_only}
+    end
+  end
+
+  defp publish_database_locked(changeset, action) do
+    # Install the blob before writing the row. The DB change trigger takes
+    # the protocol journal lock, so acquiring a digest after it can deadlock
+    # with an archive publisher installing the very same bytes.
+    skill = Ecto.Changeset.apply_changes(changeset)
     name = if valid_name?(skill.name), do: skill.name, else: skill.slug
 
     with_generated_bundle(
       skill,
       name,
       fn bundle ->
-        with {:ok, blob_ref} <- Blob.put_file(bundle.archive_path),
+        with {:ok, blob_ref} <- attach(bundle, []),
              {:ok, saved} <-
-               skill |> Ecto.Changeset.change(archive_ref: blob_ref) |> Repo.update() do
-          commit(saved, bundle, blob_ref)
+               apply(Repo, action, [Ecto.Changeset.put_change(changeset, :archive_ref, blob_ref)]) do
+          commit_locked(saved, bundle, blob_ref)
         end
       end,
-      &mark_invalid(skill, &1)
+      fn reason ->
+        with {:ok, saved} <- apply(Repo, action, [changeset]),
+             do: mark_invalid_locked(saved, reason)
+      end
     )
   end
 
@@ -125,11 +194,32 @@ defmodule Backplane.Skills.Publication do
     do: is_binary(name) and Regex.match?(~r/^[a-z0-9]+(?:-[a-z0-9]+)*$/, name)
 
   @doc "Publish a verified, complete GitHub skill bundle without changing operator selections."
-  def publish_github(attrs, bundle, sync_token \\ nil, unique_slug? \\ true) do
-    with {:ok, blob_ref} <- Blob.put_file(bundle.archive_path) do
-      publish_generated_locked(attrs, bundle, blob_ref, {sync_token, unique_slug?})
-    end
+  def publish_github(attrs, bundle, sync_token \\ nil, unique_slug? \\ true)
+
+  def publish_github(
+        %{source_kind: "github", meta: %{"github_source_id" => id, "github_source_path" => path}} =
+          attrs,
+        bundle,
+        token,
+        unique_slug?
+      )
+      when is_binary(path) and path != "" do
+    Repo.transact(fn ->
+      with {:ok, source} <- SkillSources.lock_sync(id, token),
+           true <- source.source_type == "github" and source.url == attrs[:source_uri],
+           attrs = SkillSources.put_inherited_metadata(attrs, source),
+           {:ok, published} <- publish_generated_locked(attrs, bundle, [], unique_slug?),
+           # Identity and blob locks can block beyond the lease deadline.
+           {:ok, _} <- SkillSources.lock_sync(id, token) do
+        {:ok, published}
+      else
+        false -> {:error, :sync_superseded}
+        {:error, _} = error -> error
+      end
+    end)
   end
+
+  def publish_github(_attrs, _bundle, _token, _unique_slug?), do: {:error, :sync_superseded}
 
   @spec resolve(String.t(), String.t() | nil) :: {:ok, Revision.t()} | {:error, atom()}
   def resolve(skill_id, revision \\ nil)
@@ -368,48 +458,50 @@ defmodule Backplane.Skills.Publication do
       Repo.exists?(from(r in Revision, where: r.blob_ref == ^blob_ref))
   end
 
-  defp publish_locked(skill_id, bundle, blob_ref) do
-    Repo.transact(fn ->
-      lock_skill_id(skill_id)
+  defp attach(bundle, opts),
+    do: Blob.attach(bundle.archive_path, bundle.manifest.artifact_digest, opts)
 
-      case Repo.get(Skill, skill_id) do
-        nil -> Repo.rollback(:not_found)
-        skill -> {:ok, unwrap(commit(skill, bundle, blob_ref))}
-      end
-    end)
+  defp publish_generated_locked(attrs, bundle, blob_opts, unique_slug?) do
+    attrs = lock_generated_identity(attrs, unique_slug?)
+    current = generated_owner(attrs)
+
+    with {:ok, blob_ref} <- attach(bundle, blob_opts),
+         {:ok, skill} <- save_generated(current, attrs, blob_ref) do
+      commit_locked(skill, bundle, blob_ref)
+    end
   end
 
-  defp publish_generated_locked(attrs, bundle, blob_ref, sync_options \\ {nil, true}) do
-    Repo.transact(fn ->
-      {sync_token, unique_slug?} = sync_options
-      attrs = apply_current_source_metadata(attrs, sync_token)
-      lock_skill_identity(fetch(attrs, :id), fetch(attrs, :slug))
-      attrs = if sync_token, do: assign_github_identity(attrs, unique_slug?), else: attrs
-      id = fetch(attrs, :id)
-      slug = fetch(attrs, :slug)
-
-      skill =
-        case Repo.get_by(Skill, slug: slug) do
-          nil ->
-            unwrap(Repo.insert(Skill.changeset(%Skill{}, Map.put(attrs, :archive_ref, blob_ref))))
-
-          %Skill{id: ^id} = skill ->
-            if attrs[:source_kind] == "github" and github_source_conflict?(skill, attrs),
-              do: Repo.rollback(:reserved_slug_conflict)
-
-            unwrap(Repo.update(Skill.changeset(skill, Map.put(attrs, :archive_ref, blob_ref))))
-
-          %Skill{} ->
-            Repo.rollback(:reserved_slug_conflict)
-        end
-
-      {:ok, unwrap(commit(skill, bundle, blob_ref))}
-    end)
+  defp save_generated(current, attrs, ref) do
+    key = if Map.has_key?(attrs, :id), do: :archive_ref, else: "archive_ref"
+    Repo.insert_or_update(Skill.changeset(current, Map.put(attrs, key, ref)))
   end
 
-  defp lock_skill_identity(id, slug) do
-    lock_skill_id(id)
-    lock_skill_id("slug:" <> slug)
+  defp generated_owner(attrs) do
+    id = fetch(attrs, :id)
+    slug = fetch(attrs, :slug)
+    kind = fetch(attrs, :source_kind)
+
+    case Repo.all(from s in Skill, where: s.id == ^id or s.slug == ^slug, lock: "FOR UPDATE") do
+      [] ->
+        %Skill{}
+
+      [%Skill{id: ^id, slug: ^slug, source_kind: ^kind} = skill] ->
+        if kind == "github" and github_source_conflict?(skill, attrs),
+          do: Repo.rollback(:reserved_slug_conflict)
+
+        skill
+
+      _ ->
+        Repo.rollback(:reserved_slug_conflict)
+    end
+  end
+
+  defp lock_generated_identity(%{source_kind: "github"} = attrs, unique_slug?),
+    do: assign_github_identity(attrs, unique_slug?)
+
+  defp lock_generated_identity(attrs, _) do
+    WriteLock.skills([%{id: fetch(attrs, :id), slug: fetch(attrs, :slug)}])
+    attrs
   end
 
   defp assign_github_identity(attrs, unique_slug?) do
@@ -426,49 +518,25 @@ defmodule Backplane.Skills.Publication do
         )
       )
 
+    suffix =
+      :crypto.hash(:sha256, [source_id, path]) |> binary_part(0, 8) |> Base.encode16(case: :lower)
+
+    slug = attrs.slug <> "-" <> suffix
+    fallback = %{attrs | id: "github/" <> slug, slug: slug}
+    # Lock every possible identity once, in global order. The locked source
+    # row makes the path mapping stable while waiting for competing slugs.
+    WriteLock.skills(Enum.reject([attrs, fallback, existing], &is_nil/1))
+
     case existing || Repo.get_by(Skill, slug: attrs.slug) do
       nil ->
         attrs
 
       skill ->
-        if existing || (unique_slug? and not github_source_conflict?(skill, attrs)) do
-          lock_skill_identity(skill.id, skill.slug)
-          %{attrs | id: skill.id, slug: skill.slug}
-        else
-          reserve_github_alias(attrs, source_id, path)
-        end
+        if existing || (unique_slug? and not github_source_conflict?(skill, attrs)),
+          do: %{attrs | id: skill.id, slug: skill.slug},
+          else: fallback
     end
   end
-
-  defp reserve_github_alias(attrs, source_id, path) do
-    suffix =
-      :crypto.hash(:sha256, [source_id, path]) |> binary_part(0, 8) |> Base.encode16(case: :lower)
-
-    slug = attrs.slug <> "-" <> suffix
-    id = "github/" <> slug
-    lock_skill_identity(id, slug)
-
-    if Repo.exists?(from(s in Skill, where: s.id == ^id or s.slug == ^slug)) do
-      Repo.rollback(:reserved_slug_conflict)
-    end
-
-    %{attrs | id: id, slug: slug}
-  end
-
-  defp apply_current_source_metadata(
-         %{source_kind: "github", meta: %{"github_source_id" => id}} = attrs,
-         token
-       ) do
-    # The source editor takes its row lock before touching skills. Use the same lock order.
-    current = Repo.one(from(s in SkillSource, where: s.id == ^id, lock: "FOR SHARE"))
-
-    case SkillSources.check_sync_token(current, token) do
-      {:ok, source} -> SkillSources.put_inherited_metadata(attrs, source)
-      {:error, reason} -> Repo.rollback(reason)
-    end
-  end
-
-  defp apply_current_source_metadata(attrs, _token), do: attrs
 
   defp github_source_conflict?(skill, attrs) do
     case (skill.meta || %{})["github_source_id"] do
@@ -476,7 +544,8 @@ defmodule Backplane.Skills.Publication do
         skill.source_kind != "github" or skill.source_uri != attrs.source_uri
 
       id ->
-        id != attrs.meta["github_source_id"]
+        skill.source_kind != "github" or id != attrs.meta["github_source_id"] or
+          skill.meta["github_source_path"] not in [nil, attrs.meta["github_source_path"]]
     end
   end
 
@@ -523,18 +592,12 @@ defmodule Backplane.Skills.Publication do
 
   defp record_generated_invalid(attrs, reason) do
     Repo.transact(fn ->
-      id = fetch(attrs, :id)
-      slug = fetch(attrs, :slug)
-      lock_skill_id(id)
+      attrs = lock_generated_identity(attrs, true)
+      current = generated_owner(attrs)
 
-      skill =
-        case Repo.get_by(Skill, slug: slug) do
-          nil -> unwrap(Repo.insert(Skill.changeset(%Skill{}, attrs)))
-          %Skill{id: ^id} = skill -> unwrap(Repo.update(Skill.changeset(skill, attrs)))
-          %Skill{} -> Repo.rollback(:reserved_slug_conflict)
-        end
-
-      {:ok, unwrap(mark_invalid(skill, reason))}
+      with {:ok, skill} <- save_generated(current, attrs, current.archive_ref) do
+        mark_invalid_locked(skill, reason)
+      end
     end)
   end
 
@@ -558,11 +621,14 @@ defmodule Backplane.Skills.Publication do
           skill.current_revision == revision ->
             add_report(report, :unchanged, skill, revision)
 
+          skill.source_kind == "github" ->
+            add_report(report, :unsupported, skill, :upstream_skill_read_only)
+
           dry_run? ->
             add_report(report, :publishable, skill, revision)
 
           true ->
-            case publish_locked(skill.id, bundle, skill.archive_ref) do
+            case commit(skill, bundle, skill.archive_ref, blob_opts) do
               {:ok, _} -> add_report(report, :published, skill, revision)
               {:error, reason} -> add_report(report, :invalid, skill, reason)
             end
@@ -664,13 +730,6 @@ defmodule Backplane.Skills.Publication do
   defp diagnostic(reason),
     do: %{"code" => "publication_failed", "message" => inspect(reason), "retryable" => false}
 
-  defp lock_skill_id(value) do
-    Ecto.Adapters.SQL.query!(Repo, "SELECT pg_advisory_xact_lock(hashtext($1))", [value])
-    :ok
-  end
-
-  defp unwrap({:ok, value}), do: value
-  defp unwrap({:error, reason}), do: Repo.rollback(reason)
   defp fetch(map, key), do: Map.get(map, key, Map.get(map, to_string(key)))
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)

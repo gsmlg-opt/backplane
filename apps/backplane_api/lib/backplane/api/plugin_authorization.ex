@@ -31,7 +31,8 @@ defmodule Backplane.Api.PluginAuthorization do
       when client in ["codex.git", "cursor.git"] ->
         "plugin::read"
 
-      {"POST", ["plugin-protocol", "v1", "installations", _id, "report"]} ->
+      {"POST", ["plugin-protocol", "v1", kind, _id, "report"]}
+      when kind in ["installations", "revocations"] ->
         "plugin::install"
 
       {"GET", ["plugin-protocol", "v1", name]}

@@ -28,6 +28,113 @@ defmodule Backplane.Skills.GitHubPublicationTest do
     :ok
   end
 
+  test "pausing prevents writes and invalidates even a resumed in-flight snapshot" do
+    {:ok, source} = SkillSources.create(%{name: "pause", url: "example/skills"})
+    {:ok, paused} = SkillSources.update(source, %{enabled: false})
+    assert {:error, :source_paused} = SkillSources.sync_from_source(source)
+    assert {:error, :source_paused} = SkillSources.check_sync_token(paused, nil)
+    {:ok, active} = SkillSources.update(paused, %{enabled: true})
+
+    stub_snapshot("paused", "100644", [], fn ->
+      {:ok, stopped} = SkillSources.update(active, %{enabled: false})
+      {:ok, _} = SkillSources.update(stopped, %{enabled: true})
+    end)
+
+    assert {:error, :sync_superseded} = SkillSources.sync_from_source(active)
+    assert {:ok, current} = SkillSources.get(active.id)
+    assert [%{"status" => "superseded"}] = current.sync_metadata["history"]
+    assert {:error, :not_found} = Skills.get("github/root")
+  end
+
+  test "source forms cannot claim a lease and unleased GitHub writers are rejected" do
+    forged = %{"active_sync_token" => Ecto.UUID.generate(), "lease_until" => 9_999_999_999}
+
+    {:ok, source} =
+      SkillSources.create(%{name: "lease", url: "example/skills", sync_metadata: forged})
+
+    assert source.sync_metadata == %{}
+
+    assert {:ok, %{sync_metadata: %{}} = updated} =
+             SkillSources.update(source, %{"sync_metadata" => forged})
+
+    assert updated.sync_metadata == %{}
+    assert {:error, :sync_superseded} = SkillSources.check_sync_token(source, nil)
+
+    assert {:error, :sync_superseded} =
+             SkillSources.check_sync_token(source, forged["active_sync_token"])
+
+    attrs = %{
+      source_kind: "github",
+      source_uri: source.url,
+      meta: %{"github_source_id" => source.id, "github_source_path" => "skills/root/SKILL.md"}
+    }
+
+    assert {:error, :sync_superseded} = Publication.publish_github(attrs, nil)
+
+    assert {:error, :sync_superseded} =
+             Publication.publish_github(attrs, nil, forged["active_sync_token"])
+
+    assert {:error, :upstream_skill_read_only} = Publication.publish_generated(attrs)
+
+    assert {:error, :upstream_skill_read_only} =
+             Publication.publish_generated(%{"source_kind" => "github"})
+  end
+
+  test "expiration at revision insertion rolls back the publication and stops the run" do
+    {:ok, source} = SkillSources.create(%{name: "late-publish", url: "example/skills"})
+    stub_snapshot("initial", "100644")
+    assert {:ok, %{synced: 1}} = SkillSources.sync_from_source(source)
+    assert {:ok, first} = Skills.get("github/root")
+
+    expire_during(source.id, ~s(INSERT INTO "skill_revisions"))
+    stub_snapshot("new", "100644", ["skills/extra"])
+    assert {:error, :sync_superseded} = SkillSources.sync_from_source(source)
+    assert_received :expired
+    assert {:ok, ^first} = Skills.get(first.id)
+    assert {:error, :not_found} = Skills.get("github/extra")
+    revisions = from r in Backplane.Skills.Revision, where: r.skill_id == ^first.id
+    assert Repo.aggregate(revisions, :count, :skill_id) == 1
+  end
+
+  test "expiration during pruning rolls back deletion and preserves the last complete run" do
+    {:ok, source} = SkillSources.create(%{name: "late-prune", url: "example/skills"})
+    stub_snapshot("initial", "100644", ["skills/old"])
+    assert {:ok, %{synced: 2}} = SkillSources.sync_from_source(source)
+    assert {:ok, previous} = SkillSources.get(source.id)
+    assert {:ok, old} = Skills.get("github/old")
+
+    expire_during(source.id, ~s(DELETE FROM "skills"))
+    stub_snapshot("new", "100644")
+    assert {:error, :sync_superseded} = SkillSources.sync_from_source(source)
+    assert_received :expired
+    assert {:ok, ^old} = Skills.get(old.id)
+    assert {:ok, current} = SkillSources.get(source.id)
+    assert current.last_synced_at == previous.last_synced_at
+    assert current.sync_metadata["history"] == previous.sync_metadata["history"]
+  end
+
+  test "a paused GitHub skill cannot be mutated through local publication paths", %{tmp_dir: tmp} do
+    {:ok, source} = SkillSources.create(%{name: "pause", url: "example/skills"})
+    stub_snapshot("initial", "100644")
+    assert {:ok, %{synced: 1}} = SkillSources.sync_from_source(source)
+    assert {:ok, skill} = Skills.get("github/root")
+    assert {:ok, _} = SkillSources.update(source, %{enabled: false})
+    path = Path.join(tmp, skill.archive_ref)
+    assert {:ok, bundle} = Publication.inspect_archive(path, skill.id)
+
+    assert {:error, :source_paused} =
+             Publication.publish_github(skill, bundle, Ecto.UUID.generate())
+
+    assert {:error, :upstream_skill_read_only} = Publication.publish_existing(skill, path)
+
+    assert {:error, :upstream_skill_read_only} =
+             Publication.commit(skill, bundle, skill.archive_ref)
+
+    assert {:error, :upstream_skill_read_only} = Publication.mark_invalid(skill, :malformed)
+    assert {:error, :upstream_skill_read_only} = Publication.publish_database(skill)
+    assert {:ok, ^skill} = Skills.get(skill.id)
+  end
+
   test "sync publishes complete commit snapshots as enabled and preserves always-return" do
     {:ok, source} =
       SkillSources.create(%{name: "github-fixture", url: "https://github.com/example/skills"})
@@ -282,6 +389,35 @@ defmodule Backplane.Skills.GitHubPublicationTest do
     assert {:ok, _} = SkillSources.update(source, %{sync_tags: ["mobile"]})
     assert {:ok, %{tags: ["document", "local", "mobile"]}} = Skills.get(skill.id)
     assert {:ok, %{tags: ["previous"]}} = Skills.get(unrelated.id)
+  end
+
+  # Ecto reports queries synchronously. Move the deadline inside this sandbox
+  # transaction exactly after the protected statement, without timer races.
+  defp expire_during(source_id, prefix) do
+    handler = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:backplane, :repo, :query],
+        &__MODULE__.expire_lease/4,
+        {self(), source_id, prefix}
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+  end
+
+  def expire_lease(_, _, %{query: query}, {owner, source_id, prefix}) do
+    if self() == owner and String.starts_with?(query, prefix) do
+      %{num_rows: 1} =
+        Repo.query!(
+          "UPDATE skill_sources SET sync_metadata = jsonb_set(sync_metadata, '{lease_until}', '0') WHERE id::text = $1",
+          [source_id],
+          telemetry_event: nil
+        )
+
+      send(owner, :expired)
+    end
   end
 
   defp stub_snapshot(

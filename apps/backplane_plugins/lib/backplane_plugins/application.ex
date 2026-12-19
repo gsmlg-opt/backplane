@@ -3,10 +3,16 @@ defmodule BackplanePlugins.Application do
   use Application
 
   def start(_type, _args) do
-    children =
+    scheduler =
       if Application.get_env(:backplane_plugins, :sync_enabled, true),
         do: [Backplane.Plugins.Scheduler],
         else: []
+
+    children = [
+      Backplane.Plugins.MarketplaceGit.Cache,
+      {Task.Supervisor, name: Backplane.Plugins.SyncSupervisor, max_children: 16}
+      | scheduler
+    ]
 
     Supervisor.start_link(children,
       strategy: :one_for_one,

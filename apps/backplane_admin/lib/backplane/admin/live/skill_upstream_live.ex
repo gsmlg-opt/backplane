@@ -88,6 +88,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             {:noreply,
              assign(socket,
                editing_source: source,
+               managed_counts: SkillSources.managed_counts(),
                form: to_form(changeset, as: :skill_source),
                tag_input: Enum.join(source.sync_tags || [], ", "),
                current_path: "/skills/upstream"
@@ -257,6 +258,25 @@ defmodule Backplane.Admin.SkillUpstreamLive do
      |> load_sources()}
   end
 
+  def handle_event("set-sync", %{"id" => id, "enabled" => value}, socket)
+      when value in ["true", "false"] do
+    with {:ok, %{source_type: "github"} = source} <- SkillSources.get(id),
+         {:ok, _} <- SkillSources.update(source, %{enabled: value == "true"}) do
+      Backplane.Admin.Audit.record("skill_source.sync_pause", "skill_source", id)
+
+      message =
+        if value == "true",
+          do: dgettext("admin", "Sync resumed"),
+          else: dgettext("admin", "Sync paused. Published skills remain available.")
+
+      {:noreply, socket |> load_sources() |> put_flash(:info, message)}
+    else
+      _ ->
+        {:noreply,
+         put_flash(socket, :error, dgettext("errors", "Source settings could not be updated."))}
+    end
+  end
+
   def handle_event("sync-source", %{"id" => id}, socket) do
     {:noreply, start_sync(socket, id)}
   end
@@ -418,7 +438,9 @@ defmodule Backplane.Admin.SkillUpstreamLive do
 
   defp run_sync(:all, listener) do
     results =
-      Enum.map(SkillSources.list(), fn source ->
+      SkillSources.list()
+      |> Enum.filter(&(&1.enabled and &1.source_type == "github"))
+      |> Enum.map(fn source ->
         result = SkillSources.sync_from_source(source)
         send(listener, {:upstream_sync_progress, self()})
         result
@@ -479,7 +501,24 @@ defmodule Backplane.Admin.SkillUpstreamLive do
   defp load_sources(socket) do
     sources = safe_call(fn -> SkillSources.list() end, [])
     selected = MapSet.intersection(socket.assigns.selected, source_ids(sources))
-    assign(socket, sources: sources, selected: selected, loading: false)
+
+    assign(socket,
+      sources: sources,
+      selected: selected,
+      managed_counts: SkillSources.managed_counts(),
+      loading: false
+    )
+  end
+
+  defp removal_message(selected, counts) do
+    total = Enum.sum(for id <- selected, do: Map.get(counts, id, 0))
+
+    dgettext(
+      "admin",
+      "Delete %{sources} sources and %{skills} managed skills? Existing plugin packages will retain their copies.",
+      sources: MapSet.size(selected),
+      skills: total
+    )
   end
 
   defp source_ids(sources), do: MapSet.new(sources, & &1.id)
@@ -595,7 +634,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
         shape="square"
         aria-label={dgettext("admin", "Sync all skill sources")}
         phx-click="sync-all"
-        disabled={@sources == [] or @syncing_id != nil}
+        disabled={@syncing_id != nil or not Enum.any?(@sources, &(&1.enabled and &1.source_type == "github"))}
       >
         <.dm_icon name="ui:sync" class={["w-4 h-4", @syncing_id == :all && "animate-spin"]} />
       </.dm_btn>
@@ -645,7 +684,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
             class="btn-ghost btn-error"
             aria-label={dgettext("admin", "Delete selected sources")}
             confirm_title={dgettext("admin", "Delete selected sources")}
-            confirm={dgettext("admin", "Delete the selected upstream sources and all skills managed by them?")}
+            confirm={removal_message(@selected, @managed_counts)}
             confirm_text={dgettext("common", "Delete")}
             confirm_class="btn-error"
             cancel_text={dgettext("common", "Cancel")}
@@ -659,6 +698,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
       </div>
       <p class="col-span-full text-sm text-on-surface-variant">
         {dgettext("admin", "Configure GitHub repositories to sync skills from.")}
+        <.link navigate={~p"/skills/upstream/history"} class="link">{dgettext("admin", "Sources and sync history")}</.link>
       </p>
     </header>
 
@@ -754,6 +794,8 @@ defmodule Backplane.Admin.SkillUpstreamLive do
         <:col :let={source} id="source_type" label={dgettext("admin", "Source type")} width={100}
           filter_options={source_filter_options(Enum.map(@sources, & &1.source_type))}>
           <.dm_badge variant="neutral" soft size="sm">{source.source_type}</.dm_badge>
+          <span :if={source.source_type != "github"} class="block text-warning">{dgettext("admin", "Unsupported sync. Edit to migrate to GitHub.")}</span>
+          <span :if={!source.enabled} class="block">{dgettext("admin", "Sync paused")}</span>
         </:col>
         <:col :let={source} id="branch" label={dgettext("admin", "Branch")} width={128}>
           <code class="text-xs">{source.branch}</code>
@@ -785,8 +827,11 @@ defmodule Backplane.Admin.SkillUpstreamLive do
           </details>
           <span :if={!source.last_sync_error}>—</span>
         </:col>
-        <:col :let={source} id="actions" label={dgettext("common", "Actions")} pin="right" width={72}>
+        <:col :let={source} id="actions" label={dgettext("common", "Actions")} pin="right" width={184}>
           <div class="flex items-center gap-1">
+            <.dm_btn :if={source.source_type == "github"} id={"pause-skill-upstream-#{source.id}"} type="button" size="xs" variant="outline" phx-click="set-sync" phx-value-id={source.id} phx-value-enabled={to_string(!source.enabled)}>
+              {if source.enabled, do: dgettext("admin", "Pause sync"), else: dgettext("admin", "Resume sync")}
+            </.dm_btn>
             <.dm_tooltip :let={tooltip_attrs} content={dgettext("common", "Edit")} position="bottom">
               <.dm_btn {tooltip_attrs}
                 id={"edit-skill-upstream-#{source.id}"}
@@ -809,7 +854,7 @@ defmodule Backplane.Admin.SkillUpstreamLive do
                 aria-label={dgettext("admin", "Sync %{name} source", name: source.name)}
                 phx-click="sync-source"
                 phx-value-id={source.id}
-                disabled={@syncing_id != nil}
+                disabled={@syncing_id != nil or not source.enabled or source.source_type != "github"}
               >
                 <.dm_icon name="ui:sync" class={["w-4 h-4", (@syncing_id == source.id or @syncing_id == :all) && "animate-spin"]} />
               </.dm_btn>
@@ -866,17 +911,16 @@ defmodule Backplane.Admin.SkillUpstreamLive do
               class="select select-bordered w-full"
             >
               <option value="github" selected={Phoenix.HTML.Form.input_value(@form, :source_type) == "github"}>GitHub</option>
-              <option value="git" selected={Phoenix.HTML.Form.input_value(@form, :source_type) == "git"}>Git</option>
             </select>
             <p class="mt-1 text-xs text-on-surface-variant">
-              {dgettext("admin", "GitHub allows org/repo shorthand. Git requires full URL.")}
+              {dgettext("admin", "Use owner/repo or a GitHub repository URL. Only GitHub sources can sync.")}
             </p>
           </div>
           <div class="sm:col-span-2">
             <.dm_input
               field={@form[:url]}
               label={dgettext("admin", "Repository URL")}
-              placeholder={if Phoenix.HTML.Form.input_value(@form, :source_type) == "git", do: "https://git.example.com/org/skills-repo", else: "owner/repo or https://github.com/org/skills-repo"}
+              placeholder="owner/repo or https://github.com/org/skills-repo"
               required
             />
           </div>
@@ -941,10 +985,10 @@ defmodule Backplane.Admin.SkillUpstreamLive do
               class="select select-bordered w-full"
             >
               <option value="github" selected={Phoenix.HTML.Form.input_value(@form, :source_type) == "github"}>GitHub</option>
-              <option value="git" selected={Phoenix.HTML.Form.input_value(@form, :source_type) == "git"}>Git</option>
+              <option :if={@editing_source.source_type == "git"} value="git" selected={@form[:source_type].value == "git"}>{dgettext("admin", "Git (unsupported)")}</option>
             </select>
             <p class="mt-1 text-xs text-on-surface-variant">
-              {dgettext("admin", "GitHub allows org/repo shorthand. Git requires full URL.")}
+              {dgettext("admin", "Use owner/repo or a GitHub repository URL. Only GitHub sources can sync.")}
             </p>
           </div>
           <div class="sm:col-span-2">
@@ -1004,8 +1048,8 @@ defmodule Backplane.Admin.SkillUpstreamLive do
           variant="error"
           confirm_title={dgettext("admin", "Delete Source")}
           confirm={
-            dgettext("admin", "Delete source %{name} and all skills managed by it?",
-              name: @editing_source.name
+            dgettext("admin", "Delete source %{name} and %{count} managed skills? Existing plugin packages will retain their copies.",
+              name: @editing_source.name, count: Map.get(@managed_counts, @editing_source.id, 0)
             )
           }
           confirm_text={dgettext("common", "Delete")}

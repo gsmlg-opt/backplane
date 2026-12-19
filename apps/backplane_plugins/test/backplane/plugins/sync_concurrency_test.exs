@@ -1,6 +1,7 @@
 defmodule Backplane.Plugins.SyncConcurrencyTest do
   use ExUnit.Case, async: false
 
+  require Ecto.Query
   alias Backplane.{Plugins, Repo}
   alias Backplane.Plugins.Plugin
   alias Ecto.Adapters.SQL.Sandbox
@@ -142,14 +143,158 @@ defmodule Backplane.Plugins.SyncConcurrencyTest do
     assert Plugins.get_release(selected.release_id).source_commit == "second-version"
   end
 
+  test "pause invalidates in-flight work and blocks all triggers without disabling members",
+       ctx do
+    sync = start_sync(ctx)
+    assert_receive {:fetching_package, fetcher}, 5_000
+    assert {:ok, paused} = Plugins.update_source(ctx.source, %{sync_paused: true})
+    assert Plugins.get_plugin(ctx.previous.plugin_id).enabled
+    assert {:error, :source_paused} = Plugins.sync_source(paused.id)
+
+    assert {:error, :source_paused} =
+             Plugins.import_files(package("direct"), %{identity: ctx.identity})
+
+    assert {:error, :source_paused} = Plugins.sync_source(paused.id, trigger: :scheduled)
+    assert {:ok, _} = Plugins.update_source(paused, %{sync_paused: false})
+    send(fetcher, {:finish_fetch, {:error, :not_authorized}})
+    assert {:error, :source_changed} = Task.await(sync)
+    refute Plugins.get_source(ctx.source.id).last_attempt_at
+  end
+
+  test "expired owner cannot finalize after a replacement completes", ctx do
+    first = start_sync(ctx)
+    assert_receive {:fetching_package, old}, 5_000
+
+    assert {1, _} =
+             Repo.update_all(
+               Ecto.Query.from(r in Backplane.Plugins.Sync.Run,
+                 where: r.source_id == ^ctx.source.id and r.status == "running"
+               ),
+               set: [lease_until: DateTime.add(DateTime.utc_now(), -60)]
+             )
+
+    second = start_sync(ctx)
+    assert_receive {:fetching_package, new}, 5_000
+    send(new, {:finish_fetch, {:ok, "newer", package("newer")}})
+    assert {:ok, %{source: current}} = Task.await(second)
+    send(old, {:finish_fetch, {:ok, "older", package("older")}})
+    assert {:error, :sync_superseded} = Task.await(first)
+    assert Plugins.get_source(ctx.source.id) == current
+    assert {:ok, selected} = Plugins.resolve(ctx.previous.plugin_id)
+    assert Plugins.get_release(selected.release_id).source_commit == "newer"
+  end
+
+  test "duplicate scheduled runs are skipped and manual wait is bounded", ctx do
+    first = start_sync(ctx, trigger: :scheduled)
+    assert_receive {:fetching_package, fetcher}, 5_000
+    assert {:error, :sync_busy} = Task.await(start_sync(ctx, trigger: :scheduled))
+    assert {:error, :sync_busy} = Task.await(start_sync(ctx, wait_timeout: 10))
+    send(fetcher, {:finish_fetch, {:ok, "first", package("first")}})
+    assert {:ok, _} = Task.await(first)
+    assert {:error, :not_due} = Task.await(start_sync(ctx, trigger: :scheduled))
+    refute_received {:fetching_package, _}
+  end
+
+  test "timed out work stops its fetcher and retains previous content", ctx do
+    first = start_sync(ctx, sync_timeout: 500)
+    assert_receive {:fetching_package, fetcher}, 5_000
+    ref = Process.monitor(fetcher)
+    assert {:error, :sync_timeout} = Task.await(first)
+    assert_receive {:DOWN, ^ref, :process, ^fetcher, _}, 2_000
+
+    assert %{status: "failed", failure_count: 1, next_retry_at: %DateTime{}} =
+             Plugins.get_source(ctx.source.id)
+
+    assert Plugins.get_release(ctx.previous.id)
+    refute first_plugin(ctx)
+  end
+
+  test "a single repository timeout is isolated and reported at its original index", ctx do
+    sync = start_sync(ctx, repository_timeout: 500)
+    assert_receive {:fetching_package, fetcher}, 5_000
+    ref = Process.monitor(fetcher)
+    assert {:ok, %{releases: [release], diagnostics: [error]}} = Task.await(sync)
+    assert_receive {:DOWN, ^ref, :process, ^fetcher, _}, 2_000
+    assert error["message"] == "repository_timeout"
+    assert error["entry"] == "entry:1"
+    assert release.plugin_id == first_plugin(ctx).id
+    assert Plugins.get_release(ctx.previous.id)
+  end
+
+  test "the shared run cap gates different sources and expired jobs cannot renew", ctx do
+    alias Backplane.Plugins.Sync.Run
+    previous = Application.get_env(:backplane_plugins, :sync_concurrency)
+    Application.put_env(:backplane_plugins, :sync_concurrency, 1)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:backplane_plugins, :sync_concurrency, previous),
+        else: Application.delete_env(:backplane_plugins, :sync_concurrency)
+    end)
+
+    {:ok, other} = Plugins.create_source(%{name: "another source", url: ctx.source.url})
+    on_exit(fn -> Sandbox.unboxed_run(Repo, fn -> Plugins.delete_source(other) end) end)
+
+    assert {:ok, {first, _}} = Run.claim(ctx.source.id, :manual)
+    assert {:ok, :updated} = Run.renew(first)
+    assert {:error, :sync_busy} = Run.claim(other.id, :scheduled)
+
+    assert {1, _} =
+             Repo.update_all(Ecto.Query.from(r in Run, where: r.id == ^first.id),
+               set: [lease_until: DateTime.add(DateTime.utc_now(), -60)]
+             )
+
+    assert {:error, :sync_superseded} = Run.renew(first)
+    assert {:ok, {second, _}} = Run.claim(other.id, :scheduled)
+    assert second.trigger == "scheduled"
+    refute second.id == first.id
+  end
+
+  test "a blocked Git fetch releases the sole connection, including across caller exit", ctx do
+    # Deliberately avoid Sandbox.unboxed_run here. Its outer checkout can mask
+    # both the production problem and its fix.
+    pool = start_supervised!({Repo, name: nil, pool: DBConnection.ConnectionPool, pool_size: 1})
+    controller = self()
+
+    caller =
+      spawn(fn ->
+        Repo.put_dynamic_repo(pool)
+
+        {:ok, task} =
+          Backplane.Plugins.Sync.start(ctx.source.id,
+            adapter: BlockingGit,
+            controller: controller
+          )
+
+        send(controller, {:sync_worker, task.pid})
+        Task.await(task, :infinity)
+      end)
+
+    assert_receive {:sync_worker, worker}, 5_000
+    monitor = Process.monitor(worker)
+    assert_receive {:fetching_package, fetcher}, 5_000
+    Repo.put_dynamic_repo(pool)
+    assert %{rows: [[1]]} = Repo.query!("SELECT 1", [], timeout: 500)
+    Process.exit(caller, :kill)
+    assert {:ok, %{name: "edited"}} = Plugins.update_source(ctx.source, %{name: "edited"})
+    send(fetcher, {:finish_fetch, {:ok, "old", package("old")}})
+    assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}, 5_000
+    refute first_plugin(ctx)
+    assert [%{status: "superseded"}] = Backplane.Plugins.Sync.Run.history(ctx.source.id)
+  end
+
   defp first_plugin(ctx), do: Repo.get_by(Plugin, identity: "source:#{ctx.source.id}/first")
 
-  defp start_sync(ctx) do
+  defp start_sync(ctx, opts \\ []) do
     controller = self()
 
     db_task(ctx, fn ->
       send(controller, {:starting_sync, self()})
-      Plugins.sync_source(ctx.source.id, adapter: BlockingGit, controller: controller)
+
+      Plugins.sync_source(
+        ctx.source.id,
+        Keyword.merge(opts, adapter: BlockingGit, controller: controller)
+      )
     end)
   end
 

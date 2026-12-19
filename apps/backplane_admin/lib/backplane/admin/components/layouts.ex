@@ -94,7 +94,11 @@ defmodule Backplane.Admin.Layouts do
 
       :llama ->
         [
-          %{label: dgettext("navigation", "Providers"), path: "/llama/providers", icon: "ui:cloud"},
+          %{
+            label: dgettext("navigation", "Providers"),
+            path: "/llama/providers",
+            icon: "ui:cloud"
+          },
           %{
             label: dgettext("navigation", "LLM"),
             path: "/llama/llm",
@@ -154,13 +158,21 @@ defmodule Backplane.Admin.Layouts do
 
       :mcp ->
         [
-          %{label: dgettext("navigation", "Managed MCP"), path: "/mcp/managed", icon: "ui:server"},
+          %{
+            label: dgettext("navigation", "Managed MCP"),
+            path: "/mcp/managed",
+            icon: "ui:server"
+          },
           %{
             label: dgettext("navigation", "Upstream MCP"),
             path: "/mcp/upstreams",
             icon: "ui:api"
           },
-          %{label: dgettext("navigation", "Host Agent MCP"), path: "/mcp/agent", icon: "ui:agent"},
+          %{
+            label: dgettext("navigation", "Host Agent MCP"),
+            path: "/mcp/agent",
+            icon: "ui:agent"
+          },
           %{
             label: dgettext("navigation", "MCP Inspector"),
             path: "/mcp/inspector",
@@ -216,6 +228,11 @@ defmodule Backplane.Admin.Layouts do
             label: dgettext("navigation", "Upstreams"),
             path: "/plugins/upstreams",
             icon: "ui:git-branch"
+          },
+          %{
+            label: dgettext("navigation", "Installations"),
+            path: "/plugins/installations",
+            icon: "ui:download"
           }
         ]
 
@@ -450,7 +467,11 @@ defmodule Backplane.Admin.Layouts do
                 path: "/system/logs/jobs",
                 icon: "ui:workflow"
               },
-              %{label: dgettext("navigation", "Sink"), path: "/system/logs/sinks", icon: "ui:layers"}
+              %{
+                label: dgettext("navigation", "Sink"),
+                path: "/system/logs/sinks",
+                icon: "ui:layers"
+              }
             ]
           }
         ]

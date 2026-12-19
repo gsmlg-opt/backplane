@@ -6,7 +6,6 @@ defmodule Backplane.Skills.Sources.DatabaseTest do
   alias Backplane.Skills.Sources.Database
 
   @archive_ref "sha256/#{String.duplicate("b", 64)}.tar.gz"
-  @upload_archive_ref "sha256/#{String.duplicate("c", 64)}.tar.gz"
 
   @moduletag :tmp_dir
   setup %{tmp_dir: tmp} do
@@ -123,14 +122,26 @@ defmodule Backplane.Skills.Sources.DatabaseTest do
       assert changeset.valid? == false
     end
 
+    test "rejects missing archive references" do
+      assert {:error, :not_found} =
+               Database.create(%{
+                 name: "missing",
+                 content: "# Body",
+                 source_kind: "upload",
+                 archive_ref: @archive_ref
+               })
+    end
+
     test "accepts archive metadata" do
+      {:ok, upload_archive_ref} = Backplane.Skills.Blob.put("fixture archive")
+
       {:ok, skill} =
         Database.create(%{
           name: "archive-create",
           content: "# Body",
           version: "0.1.0",
           meta: %{"entrypoint" => "SKILL.md"},
-          archive_ref: @upload_archive_ref,
+          archive_ref: upload_archive_ref,
           size_bytes: 512,
           file_count: 3,
           source_kind: "upload",
@@ -140,7 +151,7 @@ defmodule Backplane.Skills.Sources.DatabaseTest do
 
       assert skill.version == "0.1.0"
       assert skill.meta == %{"entrypoint" => "SKILL.md"}
-      assert skill.archive_ref == @upload_archive_ref
+      assert skill.archive_ref == upload_archive_ref
       assert skill.size_bytes == 512
       assert skill.file_count == 3
       assert skill.source_kind == "upload"

@@ -270,11 +270,15 @@ defmodule Backplane.Admin.PluginsLiveTest do
     assert source.enabled
     refute has_element?(view, "#plugin-modal")
     view |> element("#toggle-source-#{source.id}") |> render_click()
+    assert has_element?(view, "#availability-impact")
+    view |> element("#confirm-impact") |> render_click()
     refute Plugins.get_source(source.id).enabled
     assert has_element?(view, "#sync-source-#{source.id}[disabled]")
     view |> element("#toggle-source-#{source.id}") |> render_click()
+    assert has_element?(view, "#availability-impact")
+    view |> element("#confirm-impact") |> render_click()
     view |> element("#plugin-source-#{source.id} [phx-click=sync-source]") |> render_click()
-    render_async(view)
+    render_async(view, 5_000)
     assert Plugins.get_source(source.id).status == "failed"
     refute has_element?(view, "#plugin-sources pre")
     assert has_element?(view, "#diagnostics-source-#{source.id}[aria-haspopup=dialog]", "1 issue")
@@ -291,10 +295,18 @@ defmodule Backplane.Admin.PluginsLiveTest do
     |> form("#plugin-source-form", %{"source" => %{"name" => "Renamed source", "priority" => "0"}})
     |> render_submit()
 
+    assert Plugins.get_source(source.id).priority == 17
+    view |> element("#confirm-impact") |> render_click()
     assert Plugins.get_source(source.id).name == "Renamed source"
     assert Plugins.get_source(source.id).enabled
     assert Plugins.get_source(source.id).priority == 0
-    view |> element("#delete-source-#{source.id}-confirm") |> render_click()
+    view |> element("#pause-source-#{source.id}") |> render_click()
+    assert Plugins.get_source(source.id).sync_paused
+    assert Plugins.get_source(source.id).enabled
+    assert has_element?(view, "#sync-source-#{source.id}[disabled]")
+    view |> element("#delete-source-#{source.id}") |> render_click()
+    assert Plugins.get_source(source.id)
+    view |> element("#confirm-impact") |> render_click()
     assert Plugins.list_sources() == []
   end
 
