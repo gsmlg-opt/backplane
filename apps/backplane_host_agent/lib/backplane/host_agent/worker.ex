@@ -328,7 +328,7 @@ defmodule Backplane.HostAgent.Worker do
   @impl true
   def format_status(status) do
     Map.new(status, fn
-      {:state, state} -> {:state, Map.drop(state, [:config, :connect_opts])}
+      {:state, state} -> {:state, Map.drop(state, [:config, :connect_opts, :history_runtime])}
       {:reason, reason} -> {:reason, diagnostic_reason(reason)}
       {:message, _message} -> {:message, :redacted}
       {:log, _log} -> {:log, []}
@@ -375,6 +375,7 @@ defmodule Backplane.HostAgent.Worker do
     do: with_safe_diagnostics(fn -> terminate_worker(reason, state) end)
 
   defp terminate_worker(_reason, state) do
+    Backplane.HostAgent.ShellHistory.Runtime.stop(Map.get(state, :history_runtime))
     _state = retire_connection(state)
     Backplane.HostAgent.Diagnostics.Supervisor.stop(Map.get(state, :diagnostics_supervisor))
     memory_proxy_module = Map.get(state, :memory_proxy_module, MemoryProxy)
@@ -524,6 +525,7 @@ defmodule Backplane.HostAgent.Worker do
     state = Map.put(state, :diagnostics_supervisor, diagnostics)
 
     with :ok <- set_connection_owner(memory_proxy_module),
+         state = prepare_history(state, config),
          {:ok, state} <-
            start_and_store(state, :capture_supervisor, fn existing_pid ->
              maybe_start_capture(capture_supervisor_module, config, existing_pid)
@@ -544,6 +546,21 @@ defmodule Backplane.HostAgent.Worker do
     else
       {:error, reason, failed_state} -> {:error, reason, failed_state}
       {:error, reason} -> {:error, reason, state}
+    end
+  end
+
+  # An optional history store must never block the channel, capture or HTTP.
+  defp prepare_history(state, config) do
+    case Backplane.HostAgent.ShellHistory.Runtime.ensure_started(
+           config,
+           Map.get(state, :history_runtime)
+         ) do
+      {:ok, runtime} ->
+        Map.put(state, :history_runtime, runtime)
+
+      {:error, _} ->
+        Logger.warning("Shell history unavailable on this host")
+        Map.put(state, :history_runtime, nil)
     end
   end
 
