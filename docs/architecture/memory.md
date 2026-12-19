@@ -155,6 +155,10 @@ vector to have 2560 values.
 
 ## Host collectors
 
+[Private Shell History](shell-history.md) has its own opt-in terminal hooks,
+device grants, retention and offline mirror. Host snapshots and shell commands
+cannot create Records or trigger model jobs through collection.
+
 Host inventory is opt-in. The host agent requires both `capture.enabled` and
 `capture.collectors.enabled` to schedule scans. The collector flag defaults to
 false, including when upgrading an existing config with no explicit value.

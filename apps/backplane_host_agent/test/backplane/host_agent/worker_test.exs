@@ -306,6 +306,65 @@ defmodule Backplane.HostAgent.WorkerTest do
              GenServer.call(pid, :status)
   end
 
+  @tag :tmp_dir
+  test "an unusable history config does not interrupt the host connection or expose settings", %{
+    tmp_dir: dir
+  } do
+    :persistent_term.put({FakeConnector, :owner}, self())
+    :persistent_term.put({FakeMemoryProxy, :owner}, self())
+
+    on_exit(fn ->
+      :persistent_term.erase({FakeConnector, :owner})
+      :persistent_term.erase({FakeMemoryProxy, :owner})
+    end)
+
+    {:ok, base} = FakeRuntimeConfig.load_default()
+
+    settings = %{
+      enabled: true,
+      sync: true,
+      account: "private-fixture",
+      exclude_commands: ["sensitive-fixture"]
+    }
+
+    config =
+      Map.merge(base, %{
+        work_dir: dir,
+        socket_url: "ws://outside.invalid/socket",
+        shell_history: settings
+      })
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        pid =
+          start_supervised!(
+            {Worker,
+             name: nil,
+             connect?: true,
+             config: config,
+             connector_module: FakeConnector,
+             http_server_module: FakeHttpServer,
+             memory_proxy_module: FakeMemoryProxy,
+             sync_on_start?: false}
+          )
+
+        assert_receive {:set_channel, ^pid}, 2_000
+
+        assert %{channel: ^pid, history_runtime: nil, last_error: nil} =
+                 GenServer.call(pid, :status)
+
+        refute File.exists?(Path.join(dir, "shell_history"))
+      end)
+
+    assert log =~ "Shell history unavailable"
+    refute log =~ "sensitive-fixture"
+
+    refute inspect(Worker.format_status(%{state: %{history_runtime: {settings, self()}}})) =~
+             "private-fixture"
+
+    refute inspect(%Config{shell_history: settings}) =~ "sensitive-fixture"
+  end
+
   test "reports when local settings were applied" do
     :persistent_term.put({FakeConnector, :owner}, self())
     :persistent_term.put({FakeMemoryProxy, :owner}, self())

@@ -12,7 +12,7 @@ defmodule Backplane.HostAgent.Config do
   @default_http_port 4222
   @default_skills_path "~/.agents/skills"
 
-  @derive {Inspect, except: [:token]}
+  @derive {Inspect, except: [:token, :shell_history]}
   defstruct [
     :host_id,
     :source_path,
@@ -24,6 +24,7 @@ defmodule Backplane.HostAgent.Config do
     :work_dir,
     :memory,
     :capture,
+    :shell_history,
     :telemetry,
     :diagnostics,
     :skill_directory_override,
@@ -63,6 +64,7 @@ defmodule Backplane.HostAgent.Config do
         "http_bind" => "127.0.0.1",
         "http_port" => @default_http_port
       },
+      "shell_history" => %{"enabled" => false, "sync" => false},
       "capture" => %{
         "enabled" => true,
         "collectors" => %{"enabled" => false}
@@ -117,6 +119,11 @@ defmodule Backplane.HostAgent.Config do
       # on this host. Set http_port to 0 to disable.
       http_bind: 127.0.0.1
       http_port: #{@default_http_port}
+
+    shell_history:
+      enabled: false
+      sync: false
+      # account: your-local-account
 
     memory:
       enabled: true
@@ -191,7 +198,8 @@ defmodule Backplane.HostAgent.Config do
 
   @doc false
   def from_document(raw, path) when is_map(raw) do
-    with {:ok, cdp} <- parse_cdp(Map.fetch(raw, "cdp"), path),
+    with {:ok, history} <- parse_history(raw["shell_history"]),
+         {:ok, cdp} <- parse_cdp(Map.fetch(raw, "cdp"), path),
          {:ok, config} <- parse_config(raw, format(path)),
          wire_format = Map.get(raw["agent"] || %{}, "wire_format", "json_v2"),
          {:ok, url, _vsn} <- socket_version(config.socket_url, wire_format) do
@@ -199,6 +207,7 @@ defmodule Backplane.HostAgent.Config do
        %{
          config
          | cdp: cdp,
+           shell_history: history,
            socket_url: url,
            wire_format: wire_format,
            source_path: Path.expand(path)
@@ -277,6 +286,39 @@ defmodule Backplane.HostAgent.Config do
   rescue
     _error -> {:error, :invalid_toml_config}
   end
+
+  defp parse_history(nil), do: {:ok, %{enabled: false}}
+  defp parse_history(%{"enabled" => false}), do: {:ok, %{enabled: false}}
+
+  defp parse_history(%{"enabled" => true, "account" => account} = raw) do
+    sync = Map.get(raw, "sync", false)
+    days = Map.get(raw, "retention_days", 90)
+    max_entries = Map.get(raw, "max_entries", 100_000)
+    excluded = Map.get(raw, "exclude_dirs", [])
+    commands = Map.get(raw, "exclude_commands", [])
+    agent = Map.get(raw, "agent_search", false)
+
+    if Backplane.ShellHistoryPolicy.identifier?(account) and is_boolean(sync) and
+         is_boolean(agent) and days in 1..3650 and max_entries in 1..1_000_000 and
+         is_list(excluded) and is_list(commands) and
+         Enum.all?(excluded ++ commands, &(is_binary(&1) and String.trim(&1) != "")) do
+      {:ok,
+       %{
+         enabled: true,
+         account: account,
+         sync: sync,
+         agent_search: agent,
+         retention_days: days,
+         max_entries: max_entries,
+         exclude_dirs: Enum.map(excluded, &Path.expand/1),
+         exclude_commands: commands
+       }}
+    else
+      {:error, :invalid_shell_history_config}
+    end
+  end
+
+  defp parse_history(_), do: {:error, :invalid_shell_history_config}
 
   defp parse_cdp(:error, _path), do: {:ok, %{}}
 

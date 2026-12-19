@@ -300,6 +300,28 @@ defmodule Backplane.Api.HostAgentChannel do
       diagnostics_error(socket, :persistence_unavailable, true)
   end
 
+  # Never dispatch history through MCP forwarding or the session event pipeline.
+  def handle_in(event, payload, socket)
+      when event in ~w(shell_history_hello shell_history_push shell_history_pull shell_history_search shell_history_agent_search) do
+    with true <- active_token?(socket),
+         {:ok, reply} <-
+           Backplane.Memory.ShellHistory.request(socket.assigns.host.id, event, payload) do
+      dto_reply(reply, socket)
+    else
+      {:error, reason} when reason in [:invalid_payload, :invalid_cursor] ->
+        invalid_payload(socket)
+
+      {:error, :busy} ->
+        {:reply, {:error, %{"code" => "persistence_unavailable", "retryable" => true}}, socket}
+
+      _ ->
+        {:reply, {:error, %{"code" => "forbidden", "retryable" => false}}, socket}
+    end
+  rescue
+    _error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      {:reply, {:error, %{"code" => "persistence_unavailable", "retryable" => true}}, socket}
+  end
+
   def handle_in(event, payload, socket)
       when event in ~w(mcp_tools_list mcp_tool_call memory_events memory_pull) do
     if active_token?(socket) do

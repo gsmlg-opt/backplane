@@ -1127,6 +1127,53 @@ defmodule Backplane.Api.HostAgentChannelTest do
     end
   end
 
+  test "history needs its own grant, uses socket identity and stays outside memory", %{
+    host: host,
+    socket: socket
+  } do
+    assert {:ok, _, socket} = subscribe_and_join(socket, "host_agent:#{host.id}", %{})
+    ref = push(socket, "shell_history_hello", %{"account" => "dev"})
+    assert_reply(ref, :error, %{"code" => "forbidden"})
+
+    {:ok, _} =
+      Backplane.Memory.ShellHistory.grant(%{
+        group_id: "one",
+        host_id: host.id,
+        account: "dev",
+        permissions: [:push, :pull],
+        expires_at: DateTime.add(DateTime.utc_now(), 60)
+      })
+
+    ref = push(socket, "shell_history_hello", %{"account" => "dev"})
+    assert_reply(ref, :ok, %{"group_id" => "one", "generation" => generation})
+    base = %{"account" => "dev", "group_id" => "one", "generation" => generation}
+    ref = push(socket, "shell_history_pull", Map.put(base, "host_id", "spoofed"))
+    assert_reply(ref, :error, %{"code" => "forbidden"})
+
+    event = %{
+      "event_id" => Ecto.UUID.generate(),
+      "seq" => 1,
+      "revision" => 2,
+      "shell" => "zsh",
+      "source" => "live",
+      "session_id" => "term",
+      "occurred_at" => 100,
+      "exit_code" => 0,
+      "command" => "mix test"
+    }
+
+    ref = push(socket, "shell_history_push", Map.put(base, "events", [event]))
+    assert_reply(ref, :ok, %{"results" => [%{"status" => "accepted"}]}, 2_000)
+    ref = push(socket, "shell_history_pull", base)
+    id = host.id
+    assert_reply(ref, :ok, %{"events" => [%{"host_id" => ^id, "command" => "mix test"}]})
+    refute Repo.exists?(from(e in MemoryEvent, where: e.host_id == ^id))
+    assert [] = Backplane.Memory.Records.list(%{"host_id" => id})
+    assert :ok = Backplane.Memory.ShellHistory.revoke(id, "dev")
+    ref = push(socket, "shell_history_pull", base)
+    assert_reply(ref, :error, %{"code" => "forbidden"})
+  end
+
   describe "memory_pull" do
     setup %{host: host, socket: socket} do
       assert {:ok, _reply, socket} = subscribe_and_join(socket, "host_agent:#{host.id}", %{})
