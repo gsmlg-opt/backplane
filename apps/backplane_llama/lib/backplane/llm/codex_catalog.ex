@@ -1,6 +1,6 @@
 defmodule Backplane.LLM.CodexCatalog do
   @moduledoc """
-  Controlled projection of routable Backplane models into the Codex catalog.
+  Shared Codex wire format and provider snapshot support for client catalogs.
 
   Catalog entries are an exposure policy. Provider credentials, model discovery,
   and request routing remain owned by the normal LLM registry and resolver.
@@ -10,6 +10,7 @@ defmodule Backplane.LLM.CodexCatalog do
 
   alias Backplane.LLM.{
     CodexCatalogEntry,
+    ModelCatalog,
     ModelDiscovery,
     ModelMetadata,
     ModelResolver,
@@ -34,14 +35,24 @@ defmodule Backplane.LLM.CodexCatalog do
         }
 
   @doc "List persisted policy entries in deterministic order."
-  def list do
+  def list(catalog \\ :codex) do
     CodexCatalogEntry
+    |> where([entry], entry.catalog == ^catalog)
     |> order_by([entry], asc: entry.priority, asc: entry.public_model_id)
     |> Repo.all()
   end
 
   @doc "Fetch an entry by id."
-  def get(id), do: Repo.get(CodexCatalogEntry, id)
+  def get(id), do: Repo.get_by(CodexCatalogEntry, id: id, catalog: :codex)
+
+  @doc "Only original Codex imports can introduce routing aliases."
+  def routing_aliases do
+    from(e in CodexCatalogEntry,
+      where: e.catalog == :codex and e.enabled and not is_nil(e.metadata["codex_raw"]),
+      select: %{alias: e.public_model_id}
+    )
+    |> Repo.all()
+  end
 
   @doc "List enabled Codex providers with an eligible Responses API, without fetching secrets."
   def providers do
@@ -105,27 +116,25 @@ defmodule Backplane.LLM.CodexCatalog do
 
   @doc "Delete a catalog policy entry."
   def delete(%CodexCatalogEntry{} = entry) do
-    result = Repo.delete(entry)
-    broadcast_on_ok(result)
+    entry
+    |> CodexCatalogEntry.lock()
+    |> Repo.delete(stale_error_field: :updated_at)
+    |> broadcast_on_ok()
   end
 
   @doc "Toggle whether a persisted entry is published."
-  def toggle(%CodexCatalogEntry{enabled: true} = entry) do
-    result = entry |> CodexCatalogEntry.changeset(%{enabled: false}) |> Repo.update()
-    broadcast_on_ok(result)
-  end
+  def toggle(%CodexCatalogEntry{enabled: true} = entry), do: set_enabled(entry, false)
 
   def toggle(%CodexCatalogEntry{} = entry) do
-    case effective_entry(entry) do
-      {:ok, _resolved} ->
-        entry
-        |> CodexCatalogEntry.changeset(%{enabled: true})
-        |> Repo.update()
-        |> broadcast_on_ok()
+    with {:ok, _resolved} <- effective_entry(entry), do: set_enabled(entry, true)
+  end
 
-      {:error, reason} ->
-        {:error, reason}
-    end
+  defp set_enabled(entry, enabled) do
+    entry
+    |> CodexCatalogEntry.changeset(%{enabled: enabled})
+    |> CodexCatalogEntry.lock()
+    |> Repo.update(stale_error_field: :updated_at)
+    |> broadcast_on_ok()
   end
 
   @doc "Return all routable OpenAI Responses targets for the admin selector."
@@ -155,10 +164,19 @@ defmodule Backplane.LLM.CodexCatalog do
   end
 
   @doc "Return effective, valid enabled entries and invalid enabled entries."
-  def effective do
-    Enum.reduce(list(), {[], []}, fn entry, {valid, invalid} ->
+  def effective(catalog \\ :codex, protocol \\ :openai_responses) do
+    entries = list(catalog)
+
+    targets =
+      if Enum.any?(entries, &(&1.enabled and manual?(&1))) do
+        Map.new(ModelCatalog.for_protocol(protocol), &{&1.id, &1})
+      else
+        %{}
+      end
+
+    Enum.reduce(entries, {[], []}, fn entry, {valid, invalid} ->
       if entry.enabled do
-        case effective_entry(entry) do
+        case resolve_entry(entry, targets) do
           {:ok, resolved} -> {[resolved | valid], invalid}
           {:error, reason} -> {valid, [{entry, reason} | invalid]}
         end
@@ -172,31 +190,63 @@ defmodule Backplane.LLM.CodexCatalog do
   end
 
   @doc "Serialize the same effective projection used by the HTTP endpoint and preview."
-  def response do
-    {entries, invalid} = effective()
+  def response(catalog \\ :codex, protocol \\ :openai_responses) do
+    {entries, invalid} = effective(catalog, protocol)
     {%{"models" => Enum.map(entries, & &1.descriptor)}, invalid}
   end
 
   @doc "Resolve an enabled public Codex id to its existing Backplane route target."
   def target_for(public_model_id) when is_binary(public_model_id) do
-    case Repo.get_by(CodexCatalogEntry, public_model_id: public_model_id, enabled: true) do
-      %CodexCatalogEntry{} = entry ->
+    case Repo.get_by(CodexCatalogEntry,
+           catalog: :codex,
+           public_model_id: public_model_id,
+           enabled: true
+         ) do
+      %CodexCatalogEntry{metadata: %{"codex_raw" => _}} = entry ->
         case effective_entry(entry) do
           {:ok, _resolved} -> entry.source_model
           _ -> nil
         end
 
-      nil ->
+      _ ->
         nil
     end
   end
 
+  def manual?(entry), do: is_map(entry.metadata["catalog_model"])
+
+  defp resolve_entry(%{metadata: %{"catalog_model" => _}} = entry, targets) do
+    case targets[entry.public_model_id] do
+      nil -> {:error, :route_unavailable}
+      target -> {:ok, Map.merge(target, %{entry: entry, descriptor: descriptor(entry, target)})}
+    end
+  end
+
+  defp resolve_entry(entry, _targets), do: effective_entry(entry)
+
   @doc "Build an effective entry for preview and diagnostics."
+  def effective_entry(%CodexCatalogEntry{metadata: %{"catalog_model" => _}} = entry) do
+    protocols =
+      if entry.catalog == :sigma,
+        do: [:openai_responses, :anthropic_messages],
+        else: [:openai_responses]
+
+    Enum.find_value(protocols, {:error, :route_unavailable}, fn protocol ->
+      targets = Map.new(ModelCatalog.for_protocol(protocol), &{&1.id, &1})
+
+      case resolve_entry(entry, targets) do
+        {:ok, _} = result -> result
+        _ -> nil
+      end
+    end)
+  end
+
   def effective_entry(%CodexCatalogEntry{} = entry) do
     with true <- imported_entry?(entry),
          {:ok, provider} <- source_provider(entry.source_model),
          true <- eligible_provider?(provider),
-         {:ok, resolved_provider, raw_model} <- ModelResolver.resolve(:openai, entry.source_model),
+         {:ok, resolved_provider, raw_model} <-
+           ModelResolver.resolve(:openai, entry.source_model),
          true <- resolved_provider.id == provider.id and raw_model == entry.public_model_id,
          %ProviderModel{} = model <-
            ProviderModel.get_by_provider_and_model(provider.id, raw_model),
@@ -205,7 +255,7 @@ defmodule Backplane.LLM.CodexCatalog do
          true <- model.enabled and provider.enabled and is_nil(provider.deleted_at),
          %ProviderModelSurface{} <- responses_surface(model.id, api.id),
          metadata <- entry.metadata["codex_raw"],
-         descriptor <- descriptor(entry, metadata) do
+         descriptor <- descriptor(entry, nil) do
       {:ok,
        %{
          entry: entry,
@@ -223,7 +273,35 @@ defmodule Backplane.LLM.CodexCatalog do
     end
   end
 
-  defp descriptor(_entry, metadata), do: metadata
+  @doc "Project an imported snapshot or apply manual fields over current route defaults."
+  def descriptor(%{metadata: %{"codex_raw" => raw} = metadata}, _target),
+    do: Map.merge(raw, metadata["catalog_overrides"] || %{})
+
+  def descriptor(entry, target) do
+    base = if target, do: template(target), else: %{}
+
+    base
+    |> Map.merge(entry.metadata["catalog_model"] || %{"slug" => entry.public_model_id})
+    |> complete_reasoning()
+  end
+
+  # Codex requires a description for each preset. A partial import can also
+  # replace the route's effort list without specifying a new default.
+  defp complete_reasoning(%{"supported_reasoning_levels" => levels} = descriptor) do
+    levels = Enum.map(levels, &Map.put_new(&1, "description", &1["effort"]))
+    descriptor = Map.put(descriptor, "supported_reasoning_levels", levels)
+    default = descriptor["default_reasoning_level"]
+
+    if default && not Enum.any?(levels, &(&1["effort"] == default)),
+      do: Map.put(descriptor, "default_reasoning_level", nil),
+      else: descriptor
+  end
+
+  defp complete_reasoning(descriptor), do: descriptor
+
+  def template(%{id: id, name: name, metadata: metadata}) do
+    serialize_model(id, name, metadata["description"], metadata)
+  end
 
   @doc "Serialize one model using the current Codex ModelInfo wire contract."
   def serialize_model(
@@ -416,7 +494,7 @@ defmodule Backplane.LLM.CodexCatalog do
       |> Map.update(:public_model_id, nil, &trim_string/1)
       |> Map.update(:source_model, nil, &trim_string/1)
       |> Map.update(:priority, @default_priority, &normalize_priority/1)
-      |> Map.update(:enabled, false, &truthy?/1)
+      |> Map.update(:enabled, true, &truthy?/1)
       |> Map.update(:reasoning_metadata, %{}, &if(is_map(&1), do: &1, else: %{}))
       |> Map.update(:metadata, %{}, &if(is_map(&1), do: &1, else: %{}))
 
@@ -540,7 +618,7 @@ defmodule Backplane.LLM.CodexCatalog do
           {:one, entry_id} ->
             entry =
               CodexCatalogEntry
-              |> where([row], row.id == ^entry_id)
+              |> where([row], row.id == ^entry_id and row.catalog == :codex)
               |> lock("FOR UPDATE")
               |> Repo.one()
 
@@ -583,7 +661,13 @@ defmodule Backplane.LLM.CodexCatalog do
       metadata: %{"codex_raw" => raw}
     }
 
-    case Repo.get_by(CodexCatalogEntry, public_model_id: slug) do
+    existing =
+      CodexCatalogEntry
+      |> where([entry], entry.catalog == :codex and entry.public_model_id == ^slug)
+      |> lock("FOR UPDATE")
+      |> Repo.one()
+
+    case existing do
       nil ->
         case %CodexCatalogEntry{}
              |> CodexCatalogEntry.changeset(Map.put(attrs, :enabled, true))
@@ -593,6 +677,21 @@ defmodule Backplane.LLM.CodexCatalog do
         end
 
       %CodexCatalogEntry{source_model: ^source_model} = entry ->
+        overrides = entry.metadata["catalog_overrides"] || %{}
+
+        attrs =
+          if map_size(overrides) == 0 do
+            attrs
+          else
+            attrs
+            |> put_in([:metadata, "catalog_overrides"], overrides)
+            |> Map.merge(%{
+              display_name: Map.get(overrides, "display_name", attrs.display_name),
+              description: Map.get(overrides, "description", attrs.description),
+              priority: Map.get(overrides, "priority", attrs.priority)
+            })
+          end
+
         if Map.take(entry, Map.keys(attrs)) == attrs do
           {:retained, entry}
         else

@@ -7,6 +7,8 @@ defmodule Backplane.LLM.RouterModelsMetadataTest do
     AutoModel,
     AutoModelRoute,
     AutoModelTarget,
+    ClientCatalog,
+    CodexCatalog,
     ModelAlias,
     ModelMetadata,
     ModelResolver,
@@ -17,6 +19,7 @@ defmodule Backplane.LLM.RouterModelsMetadataTest do
     Router
   }
 
+  alias Backplane.Settings
   alias Backplane.Settings.Credentials
 
   defmodule CodexUpstream do
@@ -67,13 +70,235 @@ defmodule Backplane.LLM.RouterModelsMetadataTest do
         %{"account_id" => "test-account"}
       )
 
-    :ok = Backplane.Settings.set(ModelAlias.setting_key(), %{})
+    keys = [
+      ModelAlias.setting_key(),
+      ModelAlias.provider_setting_key()
+    ]
+
+    previous = Settings.get_many(keys)
+    on_exit(fn -> Settings.set_many(previous) end)
+
+    :ok =
+      Settings.set_many(%{
+        ModelAlias.setting_key() => %{},
+        ModelAlias.provider_setting_key() => []
+      })
 
     for name <- AutoModel.built_in_names() do
       :ok = Backplane.Settings.set("llm.auto_models.#{name}.targets", [])
     end
 
     :ok
+  end
+
+  describe "client model catalogs" do
+    test "uses the Codex format with independent per-client names, priorities and switches" do
+      create_target("hub", "vendor/model",
+        preset_key: "openrouter",
+        metadata: %{"context_length" => 4096, "raw_only" => "private-metadata"},
+        surface_metadata: %{
+          "display_name" => "Vision",
+          "context_length" => 128_000,
+          "architecture" => %{"input_modalities" => ["text", "image"]},
+          "supported_reasoning_levels" => ["high"],
+          "base_instructions" => "private-instructions"
+        }
+      )
+
+      create_target("local", "small", display_name: "Local model")
+      create_target("hidden", "unselected")
+      {:ok, _} = ModelAlias.put("assistant", "hub/vendor/model")
+      assert client_list("sigma") == []
+      assert client_list("synapsis") == []
+
+      for client <- ClientCatalog.clients() do
+        assert {:ok, _} =
+                 ClientCatalog.save(client, nil, %{
+                   "slug" => "assistant",
+                   "display_name" => to_string(client)
+                 })
+      end
+
+      assert {:ok, _} =
+               ClientCatalog.save(:sigma, nil, %{"slug" => "local/small", "priority" => 1})
+
+      assert [%{"slug" => "local/small", "display_name" => "Local model"}, model] =
+               client_list("sigma")
+
+      assert model["slug"] == "assistant"
+      assert model["context_window"] == 128_000
+      assert model["input_modalities"] == ["text", "image"]
+
+      assert model["supported_reasoning_levels"] == [
+               %{"effort" => "high", "description" => "high"}
+             ]
+
+      assert model["display_name"] == "sigma"
+      assert model["shell_type"] == "unified_exec"
+      refute Map.has_key?(model, "raw")
+      refute inspect(model) =~ "private-"
+      assert [synapsis] = client_list("synapsis")
+      assert synapsis == Map.put(model, "display_name", "synapsis")
+      assert [codex] = client_list("codex")
+      assert codex == Map.put(model, "display_name", "codex")
+      assert {:ok, _, "vendor/model"} = ModelResolver.resolve(:openai, "assistant")
+      assert CodexCatalog.target_for("assistant") == nil
+      assert data_entry(listing(), "hidden/unselected")
+      [entry] = CodexCatalog.list(:synapsis)
+      assert {:ok, _} = CodexCatalog.toggle(entry)
+      assert client_list("synapsis") == []
+      assert length(client_list("sigma")) == 2
+      assert client_list("codex") == [codex]
+    end
+
+    test "selects protocol-specific metadata and omits unsupported routes" do
+      target = create_target("dual", "shared", metadata: %{"context_window" => 4096})
+      add_surface(target, :anthropic, %{"context_window" => 8192})
+      create_target("writing", "messages", api_surface: :anthropic)
+      create_target("chat", "only", native_protocols: [:openai_chat_completions])
+      :ok = ModelAlias.add_provider("dual")
+
+      assert {:ok, 2} =
+               ClientCatalog.import_new(:sigma, [
+                 %{"slug" => "shared"},
+                 %{"slug" => "writing/messages"}
+               ])
+
+      assert {:error, :invalid_route} =
+               ClientCatalog.save(:synapsis, nil, %{"slug" => "writing/messages"})
+
+      assert {:error, :invalid_route} = ClientCatalog.save(:sigma, nil, %{"slug" => "chat/only"})
+      assert {:ok, _} = ClientCatalog.save(:synapsis, nil, %{"slug" => "shared"})
+      assert [%{"slug" => "shared", "context_window" => 4096}] = client_list("sigma")
+      assert [%{"slug" => "shared", "context_window" => 4096}] = client_list("synapsis")
+
+      assert [%{"slug" => "shared", "context_window" => 8192}, %{"slug" => "writing/messages"}] =
+               client_list("sigma?protocol=anthropic_messages")
+
+      for path <- ["sigma?protocol=unknown", "synapsis?protocol=anthropic_messages"] do
+        response = conn(:get, "/v1/model-catalog/" <> path) |> Backplane.LLM.ProxyPlug.call([])
+        assert response.status == 400
+        assert %{"error" => %{"param" => "protocol"}} = Formata.JSON.decode!(response.resp_body)
+      end
+    end
+
+    test "rechecks selected aliases and never borrows a fallback's native protocol" do
+      first = create_target("first", "chat", native_protocols: [:openai_chat_completions])
+      create_target("second", "responses", metadata: %{"context_window" => 8000})
+      {:ok, _} = AutoModel.configure_targets("fast", ["first/chat", "second/responses"])
+      {:ok, _} = ModelAlias.put("coding", "fast")
+      ModelResolver.clear_cache()
+      assert Map.take(ClientCatalog.choices(:sigma), ["coding", "fast"]) == %{}
+      {:ok, disabled} = ProviderModelSurface.update(first.surface, %{enabled: false})
+      ModelResolver.clear_cache()
+
+      assert {:ok, 2} =
+               ClientCatalog.import_new(:sigma, [%{"slug" => "fast"}, %{"slug" => "coding"}])
+
+      assert [%{"slug" => "coding", "context_window" => 8000}, %{"slug" => "fast"}] =
+               client_list("sigma")
+
+      {:ok, _} = ProviderModelSurface.update(disabled, %{enabled: true})
+      ModelResolver.clear_cache()
+      assert client_list("sigma") == []
+      assert length(CodexCatalog.list(:sigma)) == 2
+    end
+
+    test "rejects stale edits, validates the entire batch, and never silently overwrites" do
+      target = create_target("provider", "one")
+      create_target("other", "two")
+      one = %{"slug" => "provider/one"}
+      two = %{"slug" => "other/two", "extension" => %{"custom" => [1, 2]}}
+      assert {:ok, entry} = ClientCatalog.save(:sigma, nil, one)
+      assert {:ok, _} = ClientCatalog.save(:sigma, entry, Map.put(one, "display_name", "Edited"))
+
+      assert {:error, %Ecto.Changeset{errors: [updated_at: _]}} =
+               ClientCatalog.save(:sigma, entry, Map.put(one, "display_name", "Stale"))
+
+      assert {:error, %Ecto.Changeset{errors: [updated_at: _]}} = CodexCatalog.toggle(entry)
+      assert {:error, %Ecto.Changeset{errors: [updated_at: _]}} = CodexCatalog.delete(entry)
+      assert {:ok, %{new: [^two], skipped: [^one]}} = ClientCatalog.review(:sigma, [one, two])
+      assert {:error, :conflict} = ClientCatalog.import_new(:sigma, [one, two])
+
+      assert {:error, {:unavailable, "missing"}} =
+               ClientCatalog.import_new(:sigma, [two, %{"slug" => "missing"}])
+
+      assert {:error, {:duplicate, "other/two"}} = ClientCatalog.review(:sigma, [two, two])
+      assert [%{"display_name" => "Edited"}] = client_list("sigma")
+      assert {:ok, 1} = ClientCatalog.import_new(:sigma, [two])
+      {:ok, _} = Provider.update(target.provider, %{enabled: false})
+
+      assert [%{"slug" => "other/two", "extension" => %{"custom" => [1, 2]}}] =
+               client_list("sigma")
+
+      assert length(CodexCatalog.list(:sigma)) == 2
+    end
+
+    test "fills in missing effort descriptions and keeps extensions in all three catalogs" do
+      create_target("local", "small",
+        metadata: %{
+          "supported_reasoning_levels" => ["medium"],
+          "default_reasoning_level" => "medium"
+        }
+      )
+
+      model = %{
+        "slug" => "local/small",
+        "shell_type" => "shell_command",
+        "supported_reasoning_levels" => [
+          %{"effort" => "low", "extra" => true},
+          %{"effort" => "high", "description" => "Think carefully"}
+        ]
+      }
+
+      for client <- ClientCatalog.clients() do
+        assert {:ok, 1} = ClientCatalog.import_new(client, [model])
+        assert [descriptor] = client_list(to_string(client))
+        assert descriptor["shell_type"] == "shell_command"
+        assert descriptor["default_reasoning_level"] == nil
+
+        assert descriptor["supported_reasoning_levels"] == [
+                 %{"effort" => "low", "description" => "low", "extra" => true},
+                 %{"effort" => "high", "description" => "Think carefully"}
+               ]
+      end
+    end
+
+    test "invalid Codex model shapes are rejected without writes" do
+      create_target("local", "small")
+
+      for {key, value} <- [
+            {"context_window", -1},
+            {"context_window", 9_223_372_036_854_775_808},
+            {"shell_type", "unknown"},
+            {"visibility", 123},
+            {"supported_in_api", "yes"},
+            {"support_verbosity", nil},
+            {"truncation_policy", %{"mode" => "bad", "limit" => 100}},
+            {"experimental_supported_tools", [false]},
+            {"priority", "bad"},
+            {"input_modalities", %{}},
+            {"input_modalities", []},
+            {"supported_reasoning_levels", false},
+            {"supported_reasoning_levels", ["high"]},
+            {"extension", [%{"value" => <<0>>}]},
+            {"default_reasoning_level", "invalid"},
+            {"slug", "bad slug"},
+            {"display_name", 123}
+          ] do
+        assert {:error, {:invalid_model, 1, _}} =
+                 ClientCatalog.import_new(:sigma, [%{"slug" => "local/small", key => value}])
+      end
+
+      assert {:error, :invalid_catalog} = ClientCatalog.decode(~s({"data": []}))
+      assert {:error, :invalid_catalog} = ClientCatalog.decode("not JSON")
+      assert {:error, :invalid_catalog} = ClientCatalog.decode(<<255, 255>>)
+
+      assert {:error, :too_large} =
+               ClientCatalog.decode(String.duplicate("x", ClientCatalog.max_bytes() + 1))
+
+      assert [] = CodexCatalog.list(:sigma)
+    end
   end
 
   test "normalizes merged model metadata with enabled OpenAI surface taking precedence" do
@@ -356,6 +581,14 @@ defmodule Backplane.LLM.RouterModelsMetadataTest do
 
     assert responses_response.status == 201
     assert responses_response.resp_body == request_body
+  end
+
+  defp client_list(path) do
+    response = conn(:get, "/v1/model-catalog/" <> path) |> Backplane.LLM.ProxyPlug.call([])
+    assert response.status == 200
+    assert %{"models" => models} = body = Formata.JSON.decode!(response.resp_body)
+    assert Map.keys(body) == ["models"]
+    models
   end
 
   defp listing do

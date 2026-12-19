@@ -264,6 +264,9 @@ defmodule Backplane.Api.PageControllerTest do
     for marker <- [
           @base_url <> "/.well-known/oauth-protected-resource/v1",
           "GET " <> @base_url <> "/v1",
+          "GET /v1/model-catalog/codex",
+          "GET /v1/model-catalog/sigma",
+          "GET /v1/model-catalog/synapsis",
           "resource=" <> @base_url <> "/v1",
           "llm::models",
           "llm::invoke",

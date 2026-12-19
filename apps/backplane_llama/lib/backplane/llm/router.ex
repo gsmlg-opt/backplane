@@ -6,7 +6,8 @@ defmodule Backplane.LLM.Router do
   Routes:
   - GET  /v1                           — protected-resource descriptor
   - GET  /v1/models                    — aggregated model listing
-  - GET  /v1/codex/models               — explicit Codex model catalog
+  - GET  /v1/model-catalog/:client      — Codex, Sigma or Synapsis model discovery
+  - GET  /v1/codex/models               — compatible Codex catalog path
   - GET  /v1/realtime/models            — configured Realtime model listing
   - GET / POST /v1/live/sessions        — OpenAI Live WebSocket / WebRTC session creation
   - POST /v1/messages                  — Anthropic Messages API
@@ -28,6 +29,7 @@ defmodule Backplane.LLM.Router do
 
   alias Backplane.LLM.{
     AccessEvent,
+    ClientCatalog,
     CredentialPlug,
     CodexCatalog,
     ModelExtractor,
@@ -151,8 +153,19 @@ defmodule Backplane.LLM.Router do
   end
 
   get "/v1/codex/models" do
-    {catalog, _invalid} = CodexCatalog.response()
-    send_json(conn, 200, catalog)
+    send_codex_catalog(conn)
+  end
+
+  get "/v1/model-catalog/codex" do
+    send_codex_catalog(conn)
+  end
+
+  get "/v1/model-catalog/sigma" do
+    send_client_catalog(conn, :sigma)
+  end
+
+  get "/v1/model-catalog/synapsis" do
+    send_client_catalog(conn, :synapsis)
   end
 
   get "/v1/realtime/models" do
@@ -243,6 +256,32 @@ defmodule Backplane.LLM.Router do
   end
 
   # ── Proxy dispatch ────────────────────────────────────────────────────────────
+
+  defp send_codex_catalog(conn) do
+    {catalog, _invalid} = CodexCatalog.response()
+    send_json(conn, 200, catalog)
+  end
+
+  defp send_client_catalog(conn, client) do
+    conn = fetch_query_params(conn)
+    requested = Map.get(conn.query_params, "protocol", "openai_responses")
+
+    case Enum.find(ClientCatalog.protocols(client), &(to_string(&1) == requested)) do
+      nil ->
+        send_json(conn, 400, %{
+          "error" => %{
+            "type" => "invalid_request_error",
+            "code" => "invalid_parameter",
+            "param" => "protocol",
+            "message" => "Unsupported protocol for this model catalog"
+          }
+        })
+
+      protocol ->
+        {catalog, _invalid} = CodexCatalog.response(client, protocol)
+        send_json(conn, 200, catalog)
+    end
+  end
 
   defp audio_contract(conn, operation) do
     validator = if operation == :speech, do: &Request.speech/1, else: &Request.transcription/1

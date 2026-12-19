@@ -43,6 +43,7 @@ defmodule Backplane.Api.PageController do
   end
 
   defp docs_page_title(nil), do: dgettext("common", "Backplane Docs")
+
   defp docs_page_title(section),
     do: dgettext("common", "%{heading} - Backplane Docs", heading: section.heading)
 
@@ -62,24 +63,48 @@ defmodule Backplane.Api.PageController do
         label: dgettext("common", "MCP hub"),
         heading: dgettext("common", "MCP hub"),
         summary:
-          dgettext("common", "Connect ChatGPT and other MCP clients to Backplane's resource-bound tool gateway."),
+          dgettext(
+            "common",
+            "Connect ChatGPT and other MCP clients to Backplane's resource-bound tool gateway."
+          ),
         entries: [
           %{
             title: dgettext("common", "One protected MCP resource"),
             body:
-              dgettext("common", "%{mcp_url} is the canonical Streamable HTTP endpoint. An unauthenticated request returns a WWW-Authenticate challenge that points to %{mcp_metadata_url}.", mcp_url: mcp_url, mcp_metadata_url: mcp_metadata_url)
+              dgettext(
+                "common",
+                "%{mcp_url} is the canonical Streamable HTTP endpoint. An unauthenticated request returns a WWW-Authenticate challenge that points to %{mcp_metadata_url}.",
+                mcp_url: mcp_url,
+                mcp_metadata_url: mcp_metadata_url
+              )
           },
           %{
             title: dgettext("common", "Scoped access"),
             body:
-              dgettext("common", "Backplane checks the client's tool scopes, the MCP audience, and the approved access. Tool names use the stable prefix::tool format.")
+              dgettext(
+                "common",
+                "Backplane checks the client's tool scopes, the MCP audience, and the approved access. Tool names use the stable prefix::tool format."
+              )
           }
         ],
         steps: [
-          dgettext("common", "Copy the exact callback URI shown in the ChatGPT app-management page. It has a shape such as https://chatgpt.com/connector/oauth/<callback_id>. Do not change the callback ID or add a trailing slash."),
-          dgettext("common", "Create a predefined confidential Backplane OAuth client, keep PKCE S256 enabled, and register that exact callback URI. Copy the generated $CLIENT_ID and one-time client secret into $CLIENT_SECRET when it is shown; Backplane will not show it again."),
-          dgettext("common", "Enable MCP (/mcp) and assign matching tool scopes to the client. Sign in with an active Backplane account and complete the consent flow."),
-          dgettext("common", "Configure ChatGPT's MCP server URL as %{mcp_url}. Enter $CLIENT_ID and $CLIENT_SECRET in ChatGPT's OAuth settings, then test the connection.", mcp_url: mcp_url)
+          dgettext(
+            "common",
+            "Copy the exact callback URI shown in the ChatGPT app-management page. It has a shape such as https://chatgpt.com/connector/oauth/<callback_id>. Do not change the callback ID or add a trailing slash."
+          ),
+          dgettext(
+            "common",
+            "Create a predefined confidential Backplane OAuth client, keep PKCE S256 enabled, and register that exact callback URI. Copy the generated $CLIENT_ID and one-time client secret into $CLIENT_SECRET when it is shown; Backplane will not show it again."
+          ),
+          dgettext(
+            "common",
+            "Enable MCP (/mcp) and assign matching tool scopes to the client. Sign in with an active Backplane account and complete the consent flow."
+          ),
+          dgettext(
+            "common",
+            "Configure ChatGPT's MCP server URL as %{mcp_url}. Enter $CLIENT_ID and $CLIENT_SECRET in ChatGPT's OAuth settings, then test the connection.",
+            mcp_url: mcp_url
+          )
         ],
         examples: [
           %{
@@ -105,39 +130,70 @@ defmodule Backplane.Api.PageController do
         label: dgettext("common", "LLM proxy"),
         heading: dgettext("common", "LLM proxy"),
         summary:
-          dgettext("common", "Authorize API clients for Backplane's separate /v1 resource, then call model endpoints with a resource-bound bearer token."),
+          dgettext(
+            "common",
+            "Authorize API clients for Backplane's separate /v1 resource, then call model endpoints with a resource-bound bearer token."
+          ),
         entries: [
           %{
             title: dgettext("common", "LLM scopes"),
             body:
-              dgettext("common", "Grant llm::models for model and audio voice discovery and llm::invoke for inference operations, including speech synthesis. Request only the scopes the client and user share.")
+              dgettext(
+                "common",
+                "Grant llm::models for model and audio voice discovery and llm::invoke for inference operations, including speech synthesis. Request only the scopes the client and user share."
+              )
           },
           %{
             title: dgettext("common", "Existing credentials remain valid"),
             body:
-              dgettext("common", "Resource OAuth is additive compatibility: existing PAT and legacy bearer access continue under the deployment's configured authentication policy.")
+              dgettext(
+                "common",
+                "Resource OAuth is additive compatibility: existing PAT and legacy bearer access continue under the deployment's configured authentication policy."
+              )
           },
           %{
             title: dgettext("common", "Audio voice discovery (Backplane extension)"),
             body:
-              dgettext("common", "GET /v1/audio/voices uses the Backplane bearer token and llm::models scope. This is a Backplane extension, not an official OpenAI list endpoint; OpenAI's POST /v1/audio/voices creates custom voices. Call this GET directly with your HTTP client. Optional model accepts a public speech model alias or provider/model and restricts results to its provider; omit it to list providers with enabled speech bindings, models, and providers.")
+              dgettext(
+                "common",
+                "GET /v1/audio/voices uses the Backplane bearer token and llm::models scope. This is a Backplane extension, not an official OpenAI list endpoint; OpenAI's POST /v1/audio/voices creates custom voices. Call this GET directly with your HTTP client. Optional model accepts a public speech model alias or provider/model and restricts results to its provider; omit it to list providers with enabled speech bindings, models, and providers."
+              )
           },
           %{
             title: dgettext("common", "Choose a voice for the selected provider"),
             body:
-              dgettext("common", "The response is an object=list with data rows containing id, object=audio.voice, name, language (or null), provider, native_id, and type (system or alias), sorted by provider then id. Send the returned id as speech.voice with a model belonging to that provider. Native system voices appear only when allow_native is true; configured aliases appear regardless and override a native voice with the same public id. There is no implicit conversion of OpenAI voices such as alloy.")
+              dgettext(
+                "common",
+                "The response is an object=list with data rows containing id, object=audio.voice, name, language (or null), provider, native_id, and type (system or alias), sorted by provider then id. Send the returned id as speech.voice with a model belonging to that provider. Native system voices appear only when allow_native is true; configured aliases appear regardless and override a native voice with the same public id. There is no implicit conversion of OpenAI voices such as alloy."
+              )
           },
           %{
             title: dgettext("common", "Voice catalog and discovery errors"),
             body:
-              dgettext("common", "Discovery uses the local MiniMax system-voice snapshot dated 2026-10-06, shared with the admin preview, plus configured voice aliases. It makes no upstream requests, reads no vault secrets, and incurs no provider usage charges; it does not discover account-specific cloned voices or prove credential entitlement or synthesis readiness. Audio disabled returns 503 audio_disabled. An enabled service with no eligible providers or voice policy returns an empty list. Invalid model returns 400 invalid_parameter, unknown or disabled model returns 404 model_not_found, a model for another operation returns 400 operation_mismatch, and an alias loop returns 400 alias_loop.")
+              dgettext(
+                "common",
+                "Discovery uses the local MiniMax system-voice snapshot dated 2026-10-06, shared with the admin preview, plus configured voice aliases. It makes no upstream requests, reads no vault secrets, and incurs no provider usage charges; it does not discover account-specific cloned voices or prove credential entitlement or synthesis readiness. Audio disabled returns 503 audio_disabled. An enabled service with no eligible providers or voice policy returns an empty list. Invalid model returns 400 invalid_parameter, unknown or disabled model returns 404 model_not_found, a model for another operation returns 400 operation_mismatch, and an alias loop returns 400 alias_loop."
+              )
           }
         ],
         steps: [
-          dgettext("common", "Create or select a predefined confidential OAuth client with PKCE S256, enable LLM API (/v1), and assign llm::models and llm::invoke as needed."),
-          dgettext("common", "Fetch the protected-resource metadata and make an unauthenticated GET request to the canonical /v1 resource to inspect its challenge."),
-          dgettext("common", "Authorize with resource=%{v1_url}, then exchange $CODE with the same resource value and the original $CODE_VERIFIER.", v1_url: v1_url),
-          dgettext("common", "Send the returned bearer token to /v1 operations and keep provider credentials inside Backplane.")
+          dgettext(
+            "common",
+            "Create or select a predefined confidential OAuth client with PKCE S256, enable LLM API (/v1), and assign llm::models and llm::invoke as needed."
+          ),
+          dgettext(
+            "common",
+            "Fetch the protected-resource metadata and make an unauthenticated GET request to the canonical /v1 resource to inspect its challenge."
+          ),
+          dgettext(
+            "common",
+            "Authorize with resource=%{v1_url}, then exchange $CODE with the same resource value and the original $CODE_VERIFIER.",
+            v1_url: v1_url
+          ),
+          dgettext(
+            "common",
+            "Send the returned bearer token to /v1 operations and keep provider credentials inside Backplane."
+          )
         ],
         examples: [
           %{
@@ -173,6 +229,9 @@ defmodule Backplane.Api.PageController do
         routes: [
           "GET /v1",
           "GET /v1/models",
+          "GET /v1/model-catalog/codex",
+          "GET /v1/model-catalog/sigma",
+          "GET /v1/model-catalog/synapsis",
           "GET /v1/codex/models",
           "POST /v1/messages",
           "POST /v1/chat/completions",
@@ -196,12 +255,18 @@ defmodule Backplane.Api.PageController do
           %{
             title: dgettext("common", "Gemini Developer API"),
             body:
-              dgettext("common", "The google-gemini-developer provider uses the official Gemini GenerateContent API at /v1beta. Configure an API-key credential in the admin provider settings; Backplane injects it upstream and never forwards caller credentials. Clients may authenticate with Authorization: Bearer, x-api-key, or the Google SDK's x-goog-api-key compatibility header using the same Backplane client token.")
+              dgettext(
+                "common",
+                "The google-gemini-developer provider uses the official Gemini GenerateContent API at /v1beta. Configure an API-key credential in the admin provider settings; Backplane injects it upstream and never forwards caller credentials. Clients may authenticate with Authorization: Bearer, x-api-key, or the Google SDK's x-goog-api-key compatibility header using the same Backplane client token."
+              )
           },
           %{
             title: dgettext("common", "Native Google GenerateContent operations"),
             body:
-              dgettext("common", "The native Google surface supports model listing, model details, generateContent, streamGenerateContent with alt=sse, and countTokens. Use the Google-shaped request and response bodies; this route does not silently translate to OpenAI.")
+              dgettext(
+                "common",
+                "The native Google surface supports model listing, model details, generateContent, streamGenerateContent with alt=sse, and countTokens. Use the Google-shaped request and response bodies; this route does not silently translate to OpenAI."
+              )
           },
           %{
             id: "agy-cli",
@@ -271,12 +336,18 @@ defmodule Backplane.Api.PageController do
           %{
             title: dgettext("common", "Skill archive routes"),
             body:
-              dgettext("common", "Use /skills to list or create records, /skills/export for a bundle, and /skills/:slug/archive for a single archive.")
+              dgettext(
+                "common",
+                "Use /skills to list or create records, /skills/export for a bundle, and /skills/:slug/archive for a single archive."
+              )
           },
           %{
             title: dgettext("common", "Host-agent support"),
             body:
-              dgettext("common", "The host-agent socket can synchronize local skill and memory context with Backplane.")
+              dgettext(
+                "common",
+                "The host-agent socket can synchronize local skill and memory context with Backplane."
+              )
           }
         ],
         routes: [
@@ -294,18 +365,35 @@ defmodule Backplane.Api.PageController do
         label: dgettext("common", "Agent setup"),
         heading: dgettext("common", "Agent setup"),
         summary:
-          dgettext("common", "Use the configured Backplane origin for ChatGPT, Claude Code, and Codex without embedding real credentials."),
+          dgettext(
+            "common",
+            "Use the configured Backplane origin for ChatGPT, Claude Code, and Codex without embedding real credentials."
+          ),
         entries: [
           %{
             title: dgettext("common", "Keep endpoints distinct"),
             body:
-              dgettext("common", "MCP clients connect to %{mcp_url}; model clients use %{v1_url}. Resource-bound OAuth access tokens are audience-specific, so use separate $MCP_ACCESS_TOKEN and $LLM_ACCESS_TOKEN values. PAT and legacy credentials follow the configured compatibility policy.", mcp_url: mcp_url, v1_url: v1_url)
+              dgettext(
+                "common",
+                "MCP clients connect to %{mcp_url}; model clients use %{v1_url}. Resource-bound OAuth access tokens are audience-specific, so use separate $MCP_ACCESS_TOKEN and $LLM_ACCESS_TOKEN values. PAT and legacy credentials follow the configured compatibility policy.",
+                mcp_url: mcp_url,
+                v1_url: v1_url
+              )
           }
         ],
         steps: [
-          dgettext("common", "For ChatGPT, register the exact callback it supplies, select the predefined OAuth client, and configure the MCP endpoint."),
-          dgettext("common", "For Claude Code, configure the Anthropic-compatible /v1 base URL and add Backplane as an HTTP MCP server."),
-          dgettext("common", "For Codex, define a Backplane model provider and MCP server, with token values supplied through environment variables.")
+          dgettext(
+            "common",
+            "For ChatGPT, register the exact callback it supplies, select the predefined OAuth client, and configure the MCP endpoint."
+          ),
+          dgettext(
+            "common",
+            "For Claude Code, configure the Anthropic-compatible /v1 base URL and add Backplane as an HTTP MCP server."
+          ),
+          dgettext(
+            "common",
+            "For Codex, define a Backplane model provider and MCP server, with token values supplied through environment variables."
+          )
         ],
         examples: [
           %{
@@ -331,39 +419,72 @@ defmodule Backplane.Api.PageController do
         label: dgettext("common", "Authentication"),
         heading: dgettext("common", "Authentication"),
         summary:
-          dgettext("common", "Manage predefined OAuth clients and troubleshoot the separate MCP and LLM protected resources."),
+          dgettext(
+            "common",
+            "Manage predefined OAuth clients and troubleshoot the separate MCP and LLM protected resources."
+          ),
         entries: [
           %{
             title: dgettext("common", "Separate resource audiences"),
             body:
-              dgettext("common", "%{mcp_url} and %{v1_url} are separate OAuth audiences. Resource-bound OAuth access tokens are audience-specific: a token issued for one resource is not valid for the other. PAT and legacy credentials follow the configured compatibility policy.", mcp_url: mcp_url, v1_url: v1_url)
+              dgettext(
+                "common",
+                "%{mcp_url} and %{v1_url} are separate OAuth audiences. Resource-bound OAuth access tokens are audience-specific: a token issued for one resource is not valid for the other. PAT and legacy credentials follow the configured compatibility policy.",
+                mcp_url: mcp_url,
+                v1_url: v1_url
+              )
           },
           %{
             title: dgettext("common", "Credential header compatibility"),
             body:
-              dgettext("common", "All protected API resources accept Authorization: Bearer <token>. x-api-key is an equivalent Backplane client-token alias. Google GenAI clients may also use x-goog-api-key on /v1beta; send only one credential header per request.")
+              dgettext(
+                "common",
+                "All protected API resources accept Authorization: Bearer <token>. x-api-key is an equivalent Backplane client-token alias. Google GenAI clients may also use x-goog-api-key on /v1beta; send only one credential header per request."
+              )
           },
           %{
             title: dgettext("common", "Predefined clients and PKCE"),
             body:
-              dgettext("common", "Use predefined OAuth clients. ChatGPT uses a confidential client with its exact registered callback and PKCE S256; the client secret is displayed only once.")
+              dgettext(
+                "common",
+                "Use predefined OAuth clients. ChatGPT uses a confidential client with its exact registered callback and PKCE S256; the client secret is displayed only once."
+              )
           },
           %{
             title: dgettext("common", "Refresh and revocation"),
             body:
-              dgettext("common", "A refresh token request that omits resource inherits its original resource, supporting durable ChatGPT connectivity across reconnects. Revoke access at %{revoke_url}.", revoke_url: revoke_url)
+              dgettext(
+                "common",
+                "A refresh token request that omits resource inherits its original resource, supporting durable ChatGPT connectivity across reconnects. Revoke access at %{revoke_url}.",
+                revoke_url: revoke_url
+              )
           },
           %{
             title: dgettext("common", "HTTPS and troubleshooting"),
             body:
-              dgettext("common", "OAuth protected resources require HTTPS outside the explicit local development override. invalid_target means the requested resource is missing, repeated, unsupported, or disallowed; invalid_token means the bearer token is invalid or bound to the wrong audience; insufficient_scope means the valid token lacks the required operation scope.")
+              dgettext(
+                "common",
+                "OAuth protected resources require HTTPS outside the explicit local development override. invalid_target means the requested resource is missing, repeated, unsupported, or disallowed; invalid_token means the bearer token is invalid or bound to the wrong audience; insufficient_scope means the valid token lacks the required operation scope."
+              )
           }
         ],
         steps: [
-          dgettext("common", "Create a predefined confidential client, keep PKCE S256 enabled, register exact redirect URIs, and assign one or both protected resources."),
-          dgettext("common", "Assign matching client scopes and user scopes before starting authorization."),
-          dgettext("common", "Use the same resource during authorization and code exchange. On refresh, omit resource to inherit the original binding or supply that same exact value."),
-          dgettext("common", "Revoke tokens when access should end, and use the returned OAuth error names to diagnose failed requests.")
+          dgettext(
+            "common",
+            "Create a predefined confidential client, keep PKCE S256 enabled, register exact redirect URIs, and assign one or both protected resources."
+          ),
+          dgettext(
+            "common",
+            "Assign matching client scopes and user scopes before starting authorization."
+          ),
+          dgettext(
+            "common",
+            "Use the same resource during authorization and code exchange. On refresh, omit resource to inherit the original binding or supply that same exact value."
+          ),
+          dgettext(
+            "common",
+            "Revoke tokens when access should end, and use the returned OAuth error names to diagnose failed requests."
+          )
         ],
         examples: [
           %{

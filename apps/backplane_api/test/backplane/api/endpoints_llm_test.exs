@@ -210,6 +210,9 @@ defmodule Backplane.Api.EndpointsLlmTest do
     for {method, path} <- [
           {:post, "/endpoints/openclaw/v1/audio/speech"},
           {:get, "/endpoints/openclaw/v1/codex/models"},
+          {:get, "/endpoints/openclaw/v1/model-catalog/codex"},
+          {:get, "/endpoints/openclaw/v1/model-catalog/sigma"},
+          {:get, "/endpoints/openclaw/v1/model-catalog/synapsis"},
           {:get, "/endpoints/openclaw/v1/providers/x/models"}
         ] do
       assert %{"error" => %{"type" => "not_found_error"}} =

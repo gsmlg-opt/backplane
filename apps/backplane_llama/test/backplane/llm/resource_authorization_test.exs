@@ -50,6 +50,17 @@ defmodule Backplane.LLM.ResourceAuthorizationTest do
     assert Formata.JSON.decode!(conn.resp_body) == %{"error" => "insufficient_scope"}
   end
 
+  test "client model catalogs require model scope for OAuth and database clients" do
+    for kind <- [:oauth, :client_token],
+        client <- ~w(codex sigma synapsis) do
+      path = "/v1/model-catalog/" <> client
+      assert ResourceAuthorization.required_scope(conn(:get, path)) == "llm::models"
+      assert authorize(:get, path, kind, ["llm::invoke"]).status == 403
+      refute authorize(:get, path, kind, ["llm::models"]).halted
+      refute authorize(:get, path, kind, ["llm::*"]).halted
+    end
+  end
+
   test "Responses retrieval, resume, cancellation and deletion require invocation scope" do
     for kind <- [:oauth, :client_token],
         {method, path} <- [

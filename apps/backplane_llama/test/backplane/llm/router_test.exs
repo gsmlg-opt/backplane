@@ -257,6 +257,9 @@ defmodule Backplane.LLM.RouterTest do
       for {method, path, scope} <- [
             {:get, "/v1/models", "llm::models"},
             {:get, "/v1/codex/models", "llm::models"},
+            {:get, "/v1/model-catalog/codex", "llm::models"},
+            {:get, "/v1/model-catalog/sigma", "llm::models"},
+            {:get, "/v1/model-catalog/synapsis", "llm::models"},
             {:post, "/v1/responses", "llm::invoke"}
           ] do
         missing = public_llm_request(method, path)
@@ -442,6 +445,30 @@ defmodule Backplane.LLM.RouterTest do
 
       assert conn.status == 200
       assert json_body(conn) == %{"models" => []}
+    end
+  end
+
+  describe "public client model catalogs" do
+    test "only the three catalogs are available, with model discovery grants" do
+      models = resource_token!(:v1, ["llm::models"], [:v1])
+      invoke = resource_token!(:v1, ["llm::invoke"], [:v1])
+
+      for client <- ~w(codex sigma synapsis) do
+        path = "/v1/model-catalog/" <> client
+        assert public_authenticated_llm_request(:get, path, models.value).status == 200
+        assert public_authenticated_llm_request(:get, path, invoke.value).status == 403
+      end
+
+      for path <- [
+            "/v1/model-catalog",
+            "/v1/model-catalog/unknown",
+            "/v1/model-catalog/sigma/models"
+          ] do
+        assert public_authenticated_llm_request(:get, path, models.value).status == 404
+      end
+
+      assert public_authenticated_llm_request(:post, "/v1/model-catalog/sigma", invoke.value).status ==
+               404
     end
   end
 

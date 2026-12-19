@@ -1,5 +1,5 @@
 defmodule Backplane.LLM.CodexCatalogEntry do
-  @moduledoc "Persisted Codex model exposure policy."
+  @moduledoc "A Codex-format model descriptor in one client catalog."
 
   use Ecto.Schema
   import Ecto.Changeset
@@ -10,11 +10,12 @@ defmodule Backplane.LLM.CodexCatalogEntry do
   @timestamps_opts [type: :utc_datetime_usec]
 
   schema "llm_codex_catalog_entries" do
+    field(:catalog, Ecto.Enum, values: [:codex, :sigma, :synapsis], default: :codex)
     field(:public_model_id, :string)
     field(:source_model, :string)
     field(:display_name, :string)
     field(:description, :string)
-    field(:enabled, :boolean, default: false)
+    field(:enabled, :boolean, default: true)
     field(:priority, :integer, default: 100)
     field(:context_window_override, :integer)
     field(:reasoning_metadata, :map, default: %{})
@@ -25,6 +26,9 @@ defmodule Backplane.LLM.CodexCatalogEntry do
 
   @required_fields ~w(public_model_id source_model)a
   @optional_fields ~w(display_name description enabled priority context_window_override reasoning_metadata metadata)a
+
+  @doc "Reject stale forms and list actions, including those opened before a provider refresh."
+  def lock(record), do: optimistic_lock(record, :updated_at, fn _ -> DateTime.utc_now() end)
 
   @doc "Changeset for a Codex exposure policy entry."
   def changeset(entry, attrs) do
@@ -43,7 +47,9 @@ defmodule Backplane.LLM.CodexCatalogEntry do
     |> validate_number(:context_window_override, greater_than: 0)
     |> validate_map(:reasoning_metadata)
     |> validate_map(:metadata)
-    |> unique_constraint(:public_model_id)
+    |> unique_constraint(:public_model_id,
+      name: :llm_codex_catalog_entries_catalog_public_model_id_index
+    )
   end
 
   defp validate_map(changeset, field) do

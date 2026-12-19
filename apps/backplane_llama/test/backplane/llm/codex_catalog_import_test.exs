@@ -85,6 +85,13 @@ defmodule Backplane.LLM.CodexCatalogImportTest do
 
     assert {%{"models" => models}, []} = CodexCatalog.response()
     assert models == [first, second]
+
+    for path <- ["/v1/codex/models", "/v1/model-catalog/codex?client_version=1.0"] do
+      response = conn(:get, path) |> Backplane.LLM.ProxyPlug.call([])
+      assert response.status == 200
+      assert Formata.JSON.decode!(response.resp_body) == %{"models" => [first, second]}
+    end
+
     assert ProviderModel.get_by_provider_and_model(provider.id, "gpt-catalog-a")
     assert {:ok, resolved, "gpt-catalog-a"} = ModelResolver.resolve(:openai, "gpt-catalog-a")
     assert resolved.id == provider.id
