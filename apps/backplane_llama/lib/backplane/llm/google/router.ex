@@ -16,12 +16,11 @@ defmodule Backplane.LLM.Google.Router do
 
   alias Backplane.LLM.Google.{Catalog, Error, RequestAuthPlug, RequestBody, RequestTarget}
   alias Backplane.LLM.Google.{AntigravityStreamMapper, Resolution}
+  alias Backplane.LLM.Antigravity.Client, as: AntigravityClient
   alias Backplane.AiProtocol.Antigravity
   alias Backplane.AiProtocol.Antigravity.Google, as: AntigravityGoogle
   alias Backplane.Transport.CacheBodyReader
   alias Relayixir.Proxy.{HttpPlug, Upstream}
-
-  @default_antigravity_user_agent "antigravity/cli/1.5.11 (aidev_client; os_type=linux; arch=amd64)"
 
   plug(RequestAuthPlug)
   plug(:match)
@@ -162,7 +161,7 @@ defmodule Backplane.LLM.Google.Router do
              model: raw_model,
              session_id: body["sessionId"] || Ecto.UUID.generate(),
              request_id: "agent-" <> Ecto.UUID.generate(),
-             user_agent: backend_config["user_agent"] || @default_antigravity_user_agent,
+             user_agent: AntigravityClient.user_agent(api),
              client_version: backend_config["client_version"]
            ) do
       {:ok,
@@ -193,7 +192,7 @@ defmodule Backplane.LLM.Google.Router do
       {"content-type", "application/json"},
       {"accept", "application/json"},
       {"x-client-name", "antigravity"},
-      {"user-agent", config["user_agent"] || @default_antigravity_user_agent},
+      {"user-agent", AntigravityClient.user_agent(api)},
       {"x-client-version", config["client_version"]}
     ]
     |> Enum.reject(fn {_name, value} -> is_nil(value) end)

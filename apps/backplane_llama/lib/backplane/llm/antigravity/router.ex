@@ -21,13 +21,11 @@ defmodule Backplane.LLM.Antigravity.Router do
   }
 
   alias Backplane.LLM.RateLimiter
-  alias Backplane.LLM.Antigravity.{RequestAuthPlug, RequestTarget}
+  alias Backplane.LLM.Antigravity.{Client, RequestAuthPlug, RequestTarget}
   alias Backplane.LLM.Google.Error
   alias Backplane.Repo
   alias Backplane.Transport.CacheBodyReader
   alias Relayixir.Proxy.{HttpPlug, Upstream}
-
-  @default_user_agent "antigravity/cli/1.5.11 (aidev_client; os_type=linux; arch=amd64)"
 
   @provider_owned_headers [
     "authorization",
@@ -184,7 +182,7 @@ defmodule Backplane.LLM.Antigravity.Router do
       model_opts ++
         [
           project: config["project_id"],
-          user_agent: config["user_agent"] || @default_user_agent,
+          user_agent: Client.user_agent(api),
           client_version: config["client_version"]
         ]
 

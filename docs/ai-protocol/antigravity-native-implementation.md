@@ -73,8 +73,12 @@ Backplane host integration uses a distinct `:antigravity` API surface and
 ProviderApi adds `backend_config` map with explicit `project_id` and optional
 `user_agent`/`client_version`; no secrets stored there. Project is configured by
 the operator from bootstrap/onboarding results; no background enrollment or
-silent project persistence. Endpoint is admin-owned, default
-`https://cloudcode-pa.googleapis.com`, with no generation replay/failover.
+silent project persistence. The preset uses `https://daily-cloudcode-pa.googleapis.com`
+and leaves existing API URLs in place. On that endpoint and
+`https://cloudcode-pa.googleapis.com`, legacy Antigravity desktop user agents
+can return a reduced catalog with HTTP 200. Discovery and model requests use
+the CLI identity for those settings. Other explicit identities and custom
+gateways retain their configured user agent. Generation has no replay or failover.
 
 Public native route:
 `POST /antigravity/providers/:provider_name/v1internal:<operation>`.
@@ -89,8 +93,12 @@ scopes. Google-shaped local errors, transparent native upstream status/headers/
 body/SSE. No OpenAI/Anthropic translation selectors are enabled.
 
 Generation resolves model/alias only within the named enabled provider and its
-enabled Antigravity model surface. Use actual fetchAvailableModels map for
-discovery; preserve all IDs/metadata/quota, do not infer capabilities from names.
+enabled Antigravity model surface. Native `fetchAvailableModels` returns the
+entire document. **Load Models from API** imports the distinct IDs in
+`agentModelSorts[].groups[].modelIds`, reads their native metadata and quota
+from `models`, and uses `groupedModels` for family names and thinking levels.
+Older responses without `agentModelSorts` use the full map. An empty, malformed
+or inconsistent selection fails the refresh and preserves the last good catalog.
 Publish discovery transactionally using existing configuration-generation guards
 extended with backend_config. A disabled provider/model or rotated binding cannot
 be resurrected by late results. Control operations are explicit client calls,

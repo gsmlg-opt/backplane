@@ -345,15 +345,19 @@ defmodule Backplane.Admin.ProviderShowLive do
       |> List.wrap()
       |> Enum.reject(&hidden_stale_discovered_model?/1)
       |> Enum.filter(&antigravity_display_model?/1)
+      |> Enum.sort_by(&agent_selection(&1)["position"])
       |> Enum.group_by(&antigravity_model_family/1)
-      |> Enum.map(fn {family, variants} ->
+      |> Enum.map(fn {family, [first | _] = variants} ->
+        selection = agent_selection(first)
+
         %{
           family: family,
-          label: antigravity_family_label(family, variants),
-          variants: Enum.sort_by(variants, & &1.model)
+          label: selection["displayName"] || antigravity_family_label(family, variants),
+          position: selection["position"],
+          variants: Enum.sort_by(variants, &agent_selection(&1)["level"])
         }
       end)
-      |> Enum.sort_by(& &1.label)
+      |> Enum.sort_by(&{&1.position, &1.label})
     else
       []
     end
@@ -364,9 +368,18 @@ defmodule Backplane.Admin.ProviderShowLive do
 
   defp antigravity_provider?(_provider), do: false
 
+  defp agent_selection(%{metadata: %{"backplane_agent_model" => selection}})
+       when is_map(selection),
+       do: selection
+
+  defp agent_selection(_model), do: %{}
+
   defp antigravity_display_model?(%{source: :manual}), do: true
 
   defp antigravity_display_model?(%{source: "manual"}), do: true
+
+  defp antigravity_display_model?(%{metadata: %{"backplane_agent_model" => %{"position" => _}}}),
+    do: true
 
   defp antigravity_display_model?(model) do
     metadata = model.metadata || %{}
@@ -397,6 +410,10 @@ defmodule Backplane.Admin.ProviderShowLive do
         recommended? or has_distinct_display_name?
     end
   end
+
+  defp antigravity_model_family(%{metadata: %{"backplane_agent_model" => %{"family" => family}}})
+       when is_binary(family),
+       do: family
 
   defp antigravity_model_family(model) do
     model.model
@@ -1245,10 +1262,11 @@ defmodule Backplane.Admin.ProviderShowLive do
     <.dm_popover
       id={"model-metadata-#{@model.id}"}
       placement="bottom-start"
-      class="max-w-2xl"
+      class="max-w-[calc(100vw-2rem)]"
     >
-      <:trigger>
+      <:trigger :let={trigger_attrs}>
         <button
+          {trigger_attrs}
           type="button"
           class="inline-flex items-center rounded p-1 text-on-surface-variant hover:bg-surface-container-high"
           aria-label={dgettext("admin", "Show metadata for %{model}", model: @model.model)}
@@ -1267,7 +1285,7 @@ defmodule Backplane.Admin.ProviderShowLive do
         </div>
         <div>
           <div class="font-medium">{dgettext("admin", "Native metadata:")}</div>
-          <pre class="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-all rounded bg-surface-container p-2"><code>{encode_json_map(@metadata)}</code></pre>
+          <pre class="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-surface-container p-2"><code>{encode_json_map(@metadata)}</code></pre>
         </div>
       </div>
     </.dm_popover>

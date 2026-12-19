@@ -1,6 +1,7 @@
 defmodule Backplane.LLM.Antigravity.ModelDiscoveryTest do
   use BackplaneLlama.DataCase, async: false
 
+  alias Backplane.LLM.Antigravity.Client
   alias Backplane.LLM.{ModelDiscovery, Provider, ProviderApi, ProviderModel}
   alias Backplane.Settings.Credentials
 
@@ -59,9 +60,7 @@ defmodule Backplane.LLM.Antigravity.ModelDiscoveryTest do
 
       assert HTTP.Headers.get_all(request.headers, "x-client-version") == ["1.0"]
 
-      assert HTTP.Headers.get_all(request.headers, "user-agent") == [
-               "antigravity/cli/1.5.11 (aidev_client; os_type=linux; arch=amd64)"
-             ]
+      assert HTTP.Headers.get_all(request.headers, "user-agent") == [Client.default_user_agent()]
 
       assert Formata.JSON.decode!(IO.iodata_to_binary(request.body)) == %{
                "project" => "managed-project"
@@ -85,6 +84,174 @@ defmodule Backplane.LLM.Antigravity.ModelDiscoveryTest do
     assert model.metadata["quotaInfo"] == %{"remainingFraction" => 0.75}
     assert model.metadata["unknownNativeField"] == %{"keep" => true}
     assert model.metadata["provenance"] == "antigravity_fetch_available_models"
+  end
+
+  test "legacy Cloud Code desktop settings discover the CLI catalog without changing the API", %{
+    provider: provider,
+    api: api
+  } do
+    config = Map.put(api.backend_config, "user_agent", "antigravity/2.11.0 darwin/x64")
+
+    {:ok, api} =
+      ProviderApi.update(api, %{
+        base_url: "https://cloudcode-pa.googleapis.com",
+        backend_config: config
+      })
+
+    HTTP.Test.stub(__MODULE__, fn request ->
+      assert request.url.host == "cloudcode-pa.googleapis.com"
+
+      assert HTTP.Headers.get_all(request.headers, "user-agent") == [Client.default_user_agent()]
+
+      assert HTTP.Headers.get_all(request.headers, "x-client-version") == ["1.0"]
+      json(%{"models" => %{"gemini-4-neon-high" => %{"displayName" => "Gemini Neon (High)"}}})
+    end)
+
+    assert %{discovered: 1, errors: []} =
+             ModelDiscovery.reload_provider(Provider.get(provider.id))
+
+    assert ProviderApi.get(api.id).backend_config == config
+  end
+
+  test "honors custom user agents and does not rewrite a custom gateway's desktop identity", %{
+    provider: provider,
+    api: api
+  } do
+    for {url, user_agent} <- [
+          {api.base_url, "antigravity/2.11.0 darwin/x64"},
+          {"https://daily-cloudcode-pa.googleapis.com", "MyClient/3.2"},
+          {"https://cloudcode-pa.googleapis.com", "antigravity/cli/1.7.0 (aidev_client)"}
+        ] do
+      {:ok, api} =
+        ProviderApi.update(ProviderApi.get(api.id), %{
+          base_url: url,
+          backend_config: Map.put(api.backend_config, "user_agent", user_agent)
+        })
+
+      HTTP.Test.stub(__MODULE__, fn request ->
+        assert HTTP.Headers.get_all(request.headers, "user-agent") == [user_agent]
+        json(%{"models" => %{"configured" => %{}}})
+      end)
+
+      assert %{discovered: 1, errors: []} = ModelDiscovery.reload_api(provider, api)
+    end
+  end
+
+  test "uses all agent groups once, excluding auxiliary models even when recommended", %{
+    provider: provider,
+    api: api
+  } do
+    models = %{
+      "gemini-4-neon-high" => %{"tagTitle" => "New", "quotaInfo" => %{"remainingFraction" => 0.5}},
+      "gemini-4-neon-low" => %{},
+      "claude-sonnet-5-5-low" => %{},
+      "gemini-helium-tiered-high" => %{"recommended" => true},
+      "gemini-nano-banana-3" => %{"displayName" => "Nano Banana 3"},
+      "tab_flash_lite_preview" => %{}
+    }
+
+    HTTP.Test.stub(__MODULE__, fn _ ->
+      json(%{
+        "models" => models,
+        "agentModelSorts" => [
+          %{"groups" => [%{"modelIds" => ["gemini-4-neon-high", "gemini-4-neon-low"]}]},
+          %{
+            "groups" => [
+              %{"modelIds" => ["gemini-4-neon-high"]},
+              %{"modelIds" => ["claude-sonnet-5-5-low"]}
+            ]
+          }
+        ]
+      })
+    end)
+
+    assert %{discovered: 3, created: 3, errors: []} = ModelDiscovery.reload_api(provider, api)
+    assert %{discovered: 3, updated: 3, errors: []} = ModelDiscovery.reload_api(provider, api)
+    rows = ProviderModel.list_for_provider(provider.id)
+
+    assert Enum.map(rows, & &1.model) ==
+             ~w(claude-sonnet-5-5-low gemini-4-neon-high gemini-4-neon-low)
+
+    assert Enum.at(rows, 1).metadata["quotaInfo"] == %{"remainingFraction" => 0.5}
+  end
+
+  test "empty, malformed or inconsistent agent selections cannot replace the last good list", %{
+    provider: provider,
+    api: api
+  } do
+    HTTP.Test.stub(__MODULE__, fn _ -> json(%{"models" => %{"existing" => %{}}}) end)
+    assert %{created: 1, errors: []} = ModelDiscovery.reload_api(provider, api)
+    previous = ProviderApi.get(api.id).last_discovered_at
+
+    for sorts <- [
+          [],
+          nil,
+          [%{"groups" => "invalid"}],
+          [%{"groups" => [%{"modelIds" => ["new", "missing"]}]}],
+          [%{"groups" => [%{"modelIds" => ["new"]}, %{}]}]
+        ] do
+      HTTP.Test.stub(__MODULE__, fn _ ->
+        json(%{"models" => %{"new" => %{}}, "agentModelSorts" => sorts})
+      end)
+
+      assert %{discovered: 0, errors: [_]} = ModelDiscovery.reload_api(provider, api)
+      assert ProviderApi.get(api.id).last_discovered_at == previous
+
+      assert [%{model: "existing", enabled: true, surfaces: [_]}] =
+               ProviderModel.list_for_provider(provider.id)
+    end
+  end
+
+  test "refresh removes retired labels and quota on the model and surface while keeping local edits",
+       %{
+         provider: provider,
+         api: api
+       } do
+    metadata = %{
+      "displayName" => "Neon",
+      "tagTitle" => "New",
+      "tagDescription" => "Preview",
+      "recommended" => true,
+      "quotaInfo" => %{"remainingFraction" => 0.75}
+    }
+
+    HTTP.Test.stub(__MODULE__, fn _ ->
+      json(%{
+        "models" => %{"neon" => metadata},
+        "agentModelSorts" => [%{"groups" => [%{"modelIds" => ["neon"]}]}]
+      })
+    end)
+
+    assert %{created: 1, errors: []} = ModelDiscovery.reload_api(provider, api)
+    model = ProviderModel.get_by_provider_and_model(provider.id, "neon")
+    assert model.metadata["tagTitle"] == "New"
+    assert model.metadata["backplane_agent_model"]["position"] == 0
+
+    {:ok, _} =
+      ProviderModel.update(model, %{
+        enabled: false,
+        display_name: "Local name",
+        metadata: Map.put(model.metadata, "local_note", "keep")
+      })
+
+    HTTP.Test.stub(__MODULE__, fn _ ->
+      json(%{"models" => %{"neon" => %{"displayName" => "Renamed"}}})
+    end)
+
+    assert %{updated: 1, errors: []} = ModelDiscovery.reload_api(provider, api)
+    model = ProviderModel.get(model.id)
+    refute model.enabled
+    assert model.display_name == "Local name"
+    assert [surface] = model.surfaces
+
+    for row <- [model, surface] do
+      assert row.metadata["local_note"] == "keep"
+      assert row.metadata["displayName"] == "Renamed"
+      refute row.metadata["backplane_agent_model"]
+
+      for field <- ~w(tagTitle tagDescription quotaInfo recommended),
+          do: refute(Map.has_key?(row.metadata, field))
+    end
   end
 
   test "refreshes expired OAuth credentials before capturing the discovery generation", %{

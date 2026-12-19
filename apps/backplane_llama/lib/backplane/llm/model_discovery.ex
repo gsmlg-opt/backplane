@@ -18,6 +18,8 @@ defmodule Backplane.LLM.ModelDiscovery do
   alias Backplane.AiProtocol.Antigravity
   alias Backplane.HTTPClient
   alias Backplane.OutboundProxies
+  alias Backplane.LLM.Antigravity.Catalog, as: AntigravityCatalog
+  alias Backplane.LLM.Antigravity.Client, as: AntigravityClient
   alias Backplane.LLM.Google.RequestTarget
   alias Backplane.Settings.Credential
   alias Backplane.Settings.Credentials
@@ -33,8 +35,6 @@ defmodule Backplane.LLM.ModelDiscovery do
   @discovery_stale_key "backplane_discovery_stale"
   @request_timeout_ms 30_000
   @max_google_pages 1_000
-  # Google gates Gemini 4 and 3.8 model visibility on the Antigravity CLI identity.
-  @default_antigravity_user_agent "antigravity/cli/1.5.11 (aidev_client; os_type=linux; arch=amd64)"
 
   @type discovery_result :: %{
           discovered: non_neg_integer(),
@@ -160,7 +160,7 @@ defmodule Backplane.LLM.ModelDiscovery do
              {:ok, request} <-
                Antigravity.build_request(:fetch_available_models, %{},
                  project: backend_config["project_id"],
-                 user_agent: backend_config["user_agent"] || @default_antigravity_user_agent,
+                 user_agent: AntigravityClient.user_agent(api),
                  client_version: backend_config["client_version"]
                ),
              {:ok, response} <- post_antigravity_models(api, headers, request, proxy),
@@ -415,32 +415,20 @@ defmodule Backplane.LLM.ModelDiscovery do
   end
 
   defp parse_antigravity_model_details(body, api) when is_map(body) do
-    case Antigravity.models(body) do
-      models when is_map(models) and map_size(models) > 0 ->
-        models
-        |> Enum.map(fn {id, metadata} -> antigravity_model_detail(id, metadata, api) end)
-        |> Enum.reduce_while({:ok, []}, fn
-          %ModelDetail{} = detail, {:ok, details} -> {:cont, {:ok, [detail | details]}}
-          nil, _acc -> {:halt, {:error, :invalid_model_list}}
-        end)
-        |> case do
-          {:ok, details} -> {:ok, details |> Enum.reverse() |> Enum.uniq_by(& &1.id)}
-          error -> error
-        end
-
-      _ ->
-        {:error, :empty_model_list}
+    with {:ok, models} <- AntigravityCatalog.models(body) do
+      details_from(models, &antigravity_model_detail(&1, api), :invalid_model_list)
     end
   end
 
   defp parse_antigravity_model_details(_body, _api), do: {:error, :invalid_model_list}
 
-  defp antigravity_model_detail(id, metadata, api)
+  defp antigravity_model_detail({id, metadata, selection}, api)
        when is_binary(id) and is_map(metadata) do
     if Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._:-]{0,254}\z/, id) do
       metadata =
         metadata
         |> normalize_metadata()
+        |> Map.put("backplane_agent_model", selection)
         |> Map.put("provenance", "antigravity_fetch_available_models")
         |> Map.put("provider_api_id", api.id)
 
@@ -448,7 +436,7 @@ defmodule Backplane.LLM.ModelDiscovery do
     end
   end
 
-  defp antigravity_model_detail(_id, _metadata, _api), do: nil
+  defp antigravity_model_detail(_model, _api), do: nil
 
   @spec do_get_google_model_pages(
           ProviderApi.t(),
@@ -615,7 +603,7 @@ defmodule Backplane.LLM.ModelDiscovery do
 
   defp parse_codex_model_details(_), do: {:error, :invalid_model_list}
 
-  defp details_from(models, extractor) do
+  defp details_from(models, extractor, invalid_reason \\ :empty_model_list) do
     models
     |> Enum.map(extractor)
     |> Enum.reduce_while({:ok, []}, fn
@@ -623,7 +611,7 @@ defmodule Backplane.LLM.ModelDiscovery do
         {:cont, {:ok, [detail | details]}}
 
       nil, _details ->
-        {:halt, {:error, :empty_model_list}}
+        {:halt, {:error, invalid_reason}}
     end)
     |> case do
       {:ok, details} -> {:ok, details |> Enum.reverse() |> Enum.uniq_by(& &1.id)}
@@ -852,7 +840,7 @@ defmodule Backplane.LLM.ModelDiscovery do
       surface ->
         ProviderModelSurface.update(
           surface,
-          Map.put(attrs, :metadata, Map.merge(surface.metadata || %{}, metadata))
+          Map.put(attrs, :metadata, merge_metadata(surface.metadata || %{}, metadata, api))
         )
     end
   end
@@ -887,8 +875,18 @@ defmodule Backplane.LLM.ModelDiscovery do
 
     (model.metadata || %{})
     |> Map.delete(@discovery_stale_key)
-    |> Map.merge(upstream_metadata)
+    |> merge_metadata(upstream_metadata, api)
   end
+
+  # Cloud Code omits expired badges and unavailable quota from each snapshot.
+  # The ordinary merge would keep those values indefinitely on both rows.
+  defp merge_metadata(previous, current, %{api_surface: :antigravity}) do
+    previous
+    |> Map.drop(~w(tagTitle tagDescription quotaInfo recommended))
+    |> Map.merge(current)
+  end
+
+  defp merge_metadata(previous, current, _api), do: Map.merge(previous, current)
 
   defp revive_discovered_model?(%ProviderModel{} = model) do
     model.source == :discovered and model.enabled == false and

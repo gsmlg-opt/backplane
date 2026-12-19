@@ -252,8 +252,7 @@ defmodule Backplane.LLM.ProviderPresetTest do
                discovery_path: "/v1internal:fetchAvailableModels",
                native_protocols: [:google_antigravity],
                backend_config: %{
-                 "user_agent" =>
-                   "antigravity/cli/1.5.11 (aidev_client; os_type=linux; arch=amd64)"
+                 "user_agent" => "antigravity/cli/1.6.1 (aidev_client; os_type=linux; arch=amd64)"
                }
              }
            }

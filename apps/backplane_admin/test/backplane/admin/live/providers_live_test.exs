@@ -580,7 +580,7 @@ defmodule Backplane.Admin.ProvidersLiveTest do
 
       assert has_element?(
                view,
-               "#llm-antigravity-user-agent[value='antigravity/cli/1.5.11 (aidev_client; os_type=linux; arch=amd64)']"
+               "#llm-antigravity-user-agent[value='#{Backplane.LLM.Antigravity.Client.default_user_agent()}']"
              )
 
       for {project, version} <- [{"project-one", "1.0"}, {"project-two", "2.0"}] do
@@ -755,6 +755,105 @@ defmodule Backplane.Admin.ProvidersLiveTest do
       assert html =~ "gemini-3.1-flash-image"
       refute html =~ "gemini-4-carbon-disabled"
       refute html =~ "chat_20706"
+    end
+
+    test "Load Models from API uses Antigravity's agent picker and thinking levels", %{conn: conn} do
+      previous = Application.get_env(:backplane, :llm_model_discovery_http_options)
+
+      Application.put_env(:backplane, :llm_model_discovery_http_options,
+        adapter: {HTTP.Test, __MODULE__}
+      )
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:backplane, :llm_model_discovery_http_options, previous),
+          else: Application.delete_env(:backplane, :llm_model_discovery_http_options)
+      end)
+
+      {:ok, _} =
+        Credentials.store_device_token("google-antigravity", "google_oauth", %{
+          "access_token" => "test-token",
+          "refresh_token" => "test-refresh",
+          "expires_at" => System.system_time(:millisecond) + 3_600_000
+        })
+
+      {:ok, provider} =
+        Provider.create(%{
+          name: "antigravity-picker",
+          preset_key: "google-antigravity",
+          credential: "google-antigravity"
+        })
+
+      {:ok, api} =
+        ProviderApi.create(%{
+          provider_id: provider.id,
+          api_surface: :antigravity,
+          base_url: "https://daily-cloudcode-pa.googleapis.com",
+          model_discovery_path: "/v1internal:fetchAvailableModels",
+          backend_config: %{"user_agent" => "antigravity/2.11.0 darwin/x64"}
+        })
+
+      for {id, source} <- [{"manual-model", :manual}, {"gemini-nano-banana-3", :discovered}] do
+        {:ok, model} =
+          ProviderModel.create(%{provider_id: provider.id, model: id, source: source})
+
+        {:ok, _} =
+          ProviderModelSurface.create(%{provider_model_id: model.id, provider_api_id: api.id})
+      end
+
+      HTTP.Test.stub(__MODULE__, fn request ->
+        assert ["antigravity/cli/" <> _] = HTTP.Headers.get_all(request.headers, "user-agent")
+
+        HTTP.Test.json(%{
+          "agentModelSorts" => [
+            %{"groups" => [%{"modelIds" => ["gemini-4-neon-max", "gemini-4-neon-low", "alpha"]}]}
+          ],
+          "groupedModels" => %{
+            "gemini-4-neon" => %{
+              "displayName" => "Gemini Neon",
+              "supportedThinkingLevels" => [
+                %{"thinkingSuffix" => "low"},
+                %{"thinkingSuffix" => "max"}
+              ]
+            }
+          },
+          "models" => %{
+            "gemini-4-neon-max" => %{"tagTitle" => "New"},
+            "gemini-4-neon-low" => %{},
+            "alpha" => %{"displayName" => "Alpha"},
+            "gemini-helium-tiered-high" => %{"recommended" => true},
+            "gemini-nano-banana-3" => %{"displayName" => "Nano Banana 3"}
+          }
+        })
+      end)
+
+      {:ok, view, initial} = live(conn, "/llama/llm/#{provider.id}/models")
+      assert initial =~ "gemini-nano-banana-3"
+
+      for _ <- 1..2 do
+        html = view |> element("[phx-click='reload_models']") |> render_click()
+        assert html =~ "Reloaded 3 model(s)"
+        assert has_element?(view, ".font-medium", "Gemini Neon")
+        assert has_element?(view, "div.text-xs", "2 backend variants")
+        assert has_element?(view, "span", "New")
+
+        assert has_element?(
+                 view,
+                 ~s|button[aria-label="Show metadata for gemini-4-neon-max"][command="toggle-popover"][commandfor^="model-metadata-"]|
+               )
+
+        assert html
+               |> Floki.parse_fragment!()
+               |> Floki.find("code.block")
+               |> Enum.map(&Floki.text/1) ==
+                 ~w(gemini-4-neon-low gemini-4-neon-max alpha manual-model)
+      end
+
+      assert %{enabled: true, surfaces: [%{enabled: true}]} =
+               ProviderModel.get_by_provider_and_model(provider.id, "manual-model")
+
+      assert %{enabled: false, surfaces: []} =
+               ProviderModel.get_by_provider_and_model(provider.id, "gemini-nano-banana-3")
     end
 
     test "openai codex preset rejects non openai oauth credentials", %{conn: conn} do

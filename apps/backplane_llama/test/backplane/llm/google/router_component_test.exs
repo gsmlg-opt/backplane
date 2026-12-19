@@ -272,6 +272,26 @@ defmodule Backplane.LLM.Google.RouterComponentTest do
            )
   end
 
+  test "Antigravity generation and token counts use the catalog client for legacy Cloud Code APIs" do
+    %{provider: provider, api: api} = create_antigravity_provider()
+    {:ok, _} = ModelAlias.put("agy-cli", "#{provider.name}/gemini-3.8-flash-low")
+    Application.put_env(:backplane_llama, :google_http_proxy, TranslationProxy)
+
+    {:ok, _} =
+      ProviderApi.update(api, %{
+        base_url: "https://daily-cloudcode-pa.googleapis.com",
+        backend_config: Map.put(api.backend_config, "user_agent", "antigravity/2.11.0 darwin/x64")
+      })
+
+    for operation <- ["generateContent", "countTokens"] do
+      body = %{"contents" => [%{"role" => "user", "parts" => [%{"text" => "Hello"}]}]}
+      assert google_call("agy-cli", operation, body).status == 200
+      assert_received {:google_proxy, _, upstream, _}
+
+      assert {"user-agent", Backplane.LLM.Antigravity.Client.default_user_agent()} in upstream.inject_request_headers
+    end
+  end
+
   test "counts direct and nested text contents through Antigravity without generation bindings" do
     %{provider: provider, surface: surface} = create_antigravity_provider()
     {:ok, _} = ModelAlias.put("agy-count", "#{provider.name}/gemini-3.8-flash-low")

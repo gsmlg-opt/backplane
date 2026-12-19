@@ -130,6 +130,23 @@ defmodule Backplane.LLM.Antigravity.RouterComponentTest do
     assert_received {:antigravity_proxy, _, _, _}
   end
 
+  test "uses the same CLI identity for Cloud Code discovery and generation", %{api: api} do
+    {:ok, _} =
+      ProviderApi.update(api, %{
+        base_url: "https://cloudcode-pa.googleapis.com",
+        backend_config: Map.put(api.backend_config, "user_agent", "antigravity/2.11.0 darwin/x64")
+      })
+
+    for {rpc, body} <- [{"fetchAvailableModels", %{}}, {"generateContent", generation_body()}] do
+      assert call_rpc(rpc, body).status == 200
+      assert_received {:antigravity_proxy, _, upstream, _}
+
+      assert {"user-agent", Backplane.LLM.Antigravity.Client.default_user_agent()} in upstream.inject_request_headers
+
+      assert {"x-client-version", "1.0"} in upstream.inject_request_headers
+    end
+  end
+
   test "revalidates a disabled model surface immediately", %{surface: surface} do
     {:ok, _surface} = ProviderModelSurface.update(surface, %{enabled: false})
     assert call_rpc("generateContent", generation_body()).status == 404
