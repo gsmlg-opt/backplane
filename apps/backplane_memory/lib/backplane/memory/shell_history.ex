@@ -56,7 +56,7 @@ defmodule Backplane.Memory.ShellHistory do
             end
 
           %{account: ^account, group_id: ^group, generation: previous} ->
-            revoke_tasks!(host)
+            revoke_tasks!(group, host)
 
             changes = [
               permissions: attrs.permissions,
@@ -103,7 +103,7 @@ defmodule Backplane.Memory.ShellHistory do
       %{group_id: group, account: ^account} ->
         transaction(fn ->
           lock_group(group)
-          revoke_tasks!(host)
+          revoke_tasks!(group, host)
 
           repo().update_all(from(d in @devices, where: d.host_id == ^host),
             set: [expires_at: 0, permissions: []],
@@ -313,6 +313,7 @@ defmodule Backplane.Memory.ShellHistory do
       log: false
     )
 
+    if is_nil(body), do: invalidate!(group, host, [id])
     :ok
   end
 
@@ -398,7 +399,7 @@ defmodule Backplane.Memory.ShellHistory do
     length(expired)
   end
 
-  defp revoke_tasks!(host) do
+  defp revoke_tasks!(group, host) do
     repo().delete_all(
       from(t in "shell_history_tasks",
         where:
@@ -407,7 +408,26 @@ defmodule Backplane.Memory.ShellHistory do
       ),
       log: false
     )
+
+    invalidate!(group, host, :all)
   end
+
+  defp invalidate!(group, host, ids) do
+    case Backplane.Memory.ShellHistory.Distillation.invalidate(group, host, ids) do
+      :ok -> :ok
+      {:error, reason} -> repo().rollback(reason)
+    end
+  end
+
+  @doc false
+  defdelegate verify_evidence(access, refs),
+    to: Backplane.Memory.ShellHistory.Distillation.SourceCheck,
+    as: :verify
+
+  @doc false
+  defdelegate verify_public_text(access, refs, texts),
+    to: Backplane.Memory.ShellHistory.Distillation.SourceCheck,
+    as: :public_text
 
   defp lock_group(group) do
     repo().one!(
