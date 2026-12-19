@@ -21,7 +21,7 @@ defmodule Backplane.Plugins.MarketplaceGitTest do
     assert {:ok, ^refs} = MarketplaceGit.serve("tools", descriptors, :advertise, "")
     assert <<"001e# service=git-upload-pack\n0000", _::binary>> = refs
     [_, head] = Regex.run(~r/([a-f0-9]{40}) HEAD\x00/, refs)
-    {:ok, _} = Marketplaces.update(market, %{release_ids: [replacement.id]})
+    {:ok, market} = Marketplaces.update(market, %{release_ids: [replacement.id]})
     {:ok, updated} = Marketplaces.catalog("tools")
 
     assert {:error, :not_found} =
@@ -111,6 +111,85 @@ defmodule Backplane.Plugins.MarketplaceGitTest do
 
     assert {:error, :integrity_mismatch} =
              MarketplaceGit.serve("team", descriptors, :advertise, "")
+  end
+
+  test "independent caches serve the same head and reject an old want after a switch or disable" do
+    release = candidate("tools", "selected")
+    replacement = candidate("tools", "new")
+    {:ok, market} = Marketplaces.create(%{slug: "tools", release_ids: [release.id]})
+    {:ok, _} = Marketplaces.create(%{slug: "mirror", release_ids: [release.id]})
+    other = start_supervised!({MarketplaceGit.Cache, name: nil})
+    {:ok, refs} = MarketplaceGit.serve_file("tools", :advertise, "", &File.read/1)
+    [_, head] = Regex.run(~r/([a-f0-9]{40}) HEAD/, refs)
+    request = "0032want " <> head <> "\n00000009done\n"
+
+    assert {:ok, <<"0008NAK\nPACK", _::binary>>} =
+             MarketplaceGit.serve_file("tools", :upload, request, &File.read/1, cache: other)
+
+    assert {:ok, ^refs} =
+             MarketplaceGit.serve_file("tools", :advertise, "", &File.read/1, cache: other)
+
+    {:ok, _} = Marketplaces.update(market, %{release_ids: [replacement.id]})
+
+    for slug <- ["tools", "mirror"] do
+      assert {:error, :invalid_git_request} =
+               MarketplaceGit.serve_file(slug, :upload, request, &File.read/1, cache: other)
+    end
+
+    {:ok, _} = Plugins.set_enabled(replacement.plugin_id, false)
+
+    assert {:error, :invalid_git_request} =
+             MarketplaceGit.serve_file("tools", :upload, request, &File.read/1)
+  end
+
+  test "a digest and release ID cannot authorize a different plugin or unverified archive length" do
+    release = candidate("tools", "selected")
+    {:ok, _} = Marketplaces.create(%{slug: "tools", release_ids: [release.id]})
+    {:ok, _, [row]} = MarketplaceGit.Selection.current("tools")
+
+    for changed <- [%{row | plugin_id: Ecto.UUID.generate()}, %{row | artifact_bytes: 1}] do
+      assert [{_, {:error, :not_found}}] =
+               Enum.to_list(MarketplaceGit.Selection.artifacts([changed]))
+    end
+
+    oversized = %{row | artifact_bytes: 33_554_433}
+
+    assert [{_, {:error, :archive_too_large}}] =
+             Enum.to_list(MarketplaceGit.Selection.artifacts([oversized]))
+  end
+
+  test "an exact release change invalidates the tree even when the digest stays identical" do
+    original = candidate("demo", "same")
+    {:ok, other} = Plugins.import_archive(original.artifact, %{source_commit: "next"})
+    assert original.artifact_digest == other.artifact_digest
+    refute original.id == other.id
+    {:ok, market} = Marketplaces.create(%{slug: "team", release_ids: [original.id]})
+    {:ok, selection} = Marketplaces.catalog("team")
+    {:ok, refs} = MarketplaceGit.serve("team", selection, :advertise, "")
+    assert {:ok, _} = Marketplaces.update(market, %{release_ids: [other.id]})
+    assert {:error, :not_found} = MarketplaceGit.serve("team", selection, :advertise, "")
+    assert {:ok, changed} = MarketplaceGit.serve_file("team", :advertise, "", &File.read/1)
+    refute changed == refs
+  end
+
+  test "Codex snapshot limits include generated metadata and stop the artifact stream on overflow" do
+    item = candidate("test", "content")
+    {:ok, _} = Marketplaces.create(%{slug: "team", release_ids: [item.id]})
+    {:ok, [release]} = Marketplaces.catalog("team")
+
+    assert {:error, :marketplace_too_large} =
+             Plugins.Codex.snapshot_artifacts([{release, {:ok, item.artifact}}],
+               max_snapshot_files: 2
+             )
+
+    stream =
+      Stream.map(1..2, fn
+        1 -> {release, {:ok, item.artifact}}
+        2 -> flunk("read beyond the expanded byte budget")
+      end)
+
+    assert {:error, :marketplace_too_large} =
+             Plugins.Codex.snapshot_artifacts(stream, max_snapshot_bytes: 2)
   end
 
   defp candidate(name, bytes) do

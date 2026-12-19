@@ -19,6 +19,7 @@ defmodule Backplane.Plugins.Marketplace do
   schema "plugin_marketplaces" do
     field :slug, :string
     field :release_ids, {:array, Ecto.UUID}, virtual: true, default: []
+    field :pins, {:array, :map}, virtual: true
     has_many :entries, Entry
     timestamps()
   end

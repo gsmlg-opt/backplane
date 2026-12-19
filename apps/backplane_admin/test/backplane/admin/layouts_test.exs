@@ -62,7 +62,8 @@ defmodule Backplane.Admin.LayoutsTest do
              {"Marketplace", "/plugins/marketplace"},
              {"Catalog", "/plugins"},
              {"Craft", "/plugins/craft"},
-             {"Upstreams", "/plugins/upstreams"}
+             {"Upstreams", "/plugins/upstreams"},
+             {"Installations", "/plugins/installations"}
            ]
   end
 

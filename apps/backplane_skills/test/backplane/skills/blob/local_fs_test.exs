@@ -1,5 +1,5 @@
 defmodule Backplane.Skills.Blob.LocalFSTest do
-  use ExUnit.Case, async: true
+  use BackplaneSkills.DataCase, async: true
 
   alias Backplane.Skills.Blob
   alias Backplane.Skills.Blob.LocalFS

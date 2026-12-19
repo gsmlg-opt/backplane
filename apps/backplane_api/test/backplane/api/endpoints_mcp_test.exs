@@ -44,26 +44,17 @@ defmodule Backplane.Api.EndpointsMcpTest do
 
     skill_id = "skill/ep-probe-#{System.unique_integer([:positive])}"
 
-    :ets.insert(
-      :backplane_skills,
-      {skill_id,
-       %{
-         id: skill_id,
-         slug: "ep-probe",
-         name: "ep-probe",
-         description: "probe",
-         tags: [],
-         version: nil,
-         license: nil,
-         homepage: nil,
-         content_hash: nil,
-         archive_ref: nil,
-         size_bytes: 0,
-         file_count: 1
-       }}
-    )
+    Backplane.Repo.insert!(%Backplane.Skills.Skill{
+      id: skill_id,
+      slug: "ep-probe",
+      name: "ep-probe",
+      description: "probe",
+      source_kind: "database",
+      content: "probe",
+      content_hash: Base.encode16(:crypto.hash(:sha256, "probe"), case: :lower)
+    })
 
-    on_exit(fn -> :ets.delete(:backplane_skills, skill_id) end)
+    Backplane.Skills.Registry.refresh()
 
     {:ok, _client, token} =
       Clients.issue_client(%{

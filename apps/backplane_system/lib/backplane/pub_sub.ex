@@ -14,6 +14,7 @@ defmodule Backplane.PubSubBroadcaster do
   # Topic builders
 
   def upstream_topic(prefix), do: "upstream:#{prefix}"
+  def marketplaces_topic, do: "plugins:marketplaces"
   def skills_sync_topic, do: "skills:sync"
   def mcp_notifications_topic, do: "mcp:notifications"
   def tools_call_topic, do: "tools:call"
@@ -33,6 +34,10 @@ defmodule Backplane.PubSubBroadcaster do
       upstream_topic(prefix),
       {event, Map.put(payload, :prefix, prefix)}
     )
+  end
+
+  def broadcast_marketplaces_changed(slugs) do
+    Phoenix.PubSub.broadcast(@pubsub, marketplaces_topic(), {:marketplaces_changed, slugs})
   end
 
   def broadcast_skills_sync(event, payload \\ %{}) do

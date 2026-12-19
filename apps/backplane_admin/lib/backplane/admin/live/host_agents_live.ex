@@ -249,9 +249,7 @@ defmodule Backplane.Admin.HostAgentsLive do
     socket = refresh_agents(socket)
     ids = socket.assigns.selected_agents
 
-    if not socket.assigns.confirm_sync do
-      {:noreply, socket}
-    else
+    if socket.assigns.confirm_sync do
       socket = assign(socket, confirm_sync: false, agent_syncs: Map.new(ids, &{&1, :pending}))
 
       {:noreply,
@@ -260,6 +258,8 @@ defmodule Backplane.Admin.HostAgentsLive do
            AgentManage.skill_action_request(id, %{"operation" => "sync"})
          end)
        end)}
+    else
+      {:noreply, socket}
     end
   end
 
@@ -1258,7 +1258,11 @@ defmodule Backplane.Admin.HostAgentsLive do
       </.dm_card>
 
       <.dm_card id="host-plugin-status" variant="bordered">
-        <:title>{dgettext("admin", "Plugin")}</:title>
+        <:title>{dgettext("admin", "Packaged host integrations")}</:title>
+        <p class="text-sm text-on-surface-variant">
+          {dgettext("admin", "Backplane Memory is managed on this host. For registry packages, see")}
+          <.link class="link" navigate={~p"/plugins/installations"}>{dgettext("admin", "Managed installations")}</.link>.
+        </p>
         <.report_notice report={@plugins} stale={@heartbeat != :received} />
         <p :if={@plugins == []} class="text-sm">{dgettext("admin", "No packaged plugins reported.")}</p>
         <div :for={{plugin, rows} <- Enum.group_by(@plugins || [], & &1["plugin"])} class="space-y-2 text-sm">

@@ -110,6 +110,40 @@ defmodule Backplane.Plugins.SyncTest do
     assert length(Plugins.catalog().data) == 2
   end
 
+  test "a moving Git child updates even while its parent commit stays unchanged", %{
+    directory: directory
+  } do
+    remote = directory <> "-floating"
+    File.mkdir_p!(remote)
+    on_exit(fn -> File.rm_rf!(remote) end)
+    git!(remote, ["init", "--quiet"])
+    git!(remote, ["config", "user.name", "Plugin test"])
+    git!(remote, ["config", "user.email", "plugins@example.test"])
+    write_plugin(remote, "", "before")
+    before = commit!(remote)
+
+    write_marketplace(directory, [
+      %{"name" => "child", "source" => %{"source" => "git", "url" => remote}}
+    ])
+
+    parent = commit!(directory)
+
+    {:ok, source} = Plugins.create_source(%{name: "moving", kind: "marketplace", url: directory})
+    assert {:ok, %{releases: [old]}} = Plugins.sync_source(source.id, allow_local: true)
+    assert old.source_commit == before
+
+    write_plugin(remote, "", "after")
+    new_commit = commit!(remote)
+
+    assert {:ok, %{releases: [current], source: saved}} =
+             Plugins.sync_source(source.id, allow_local: true)
+
+    assert saved.source_commit == parent
+    assert current.source_commit == new_commit
+    assert current.id != old.id
+    assert current.plugin_id == old.plugin_id
+  end
+
   test "fetch failures retain prior success and published content", %{directory: directory} do
     write_plugin(directory, "", "available")
     commit!(directory)

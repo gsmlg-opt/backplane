@@ -153,7 +153,91 @@ defmodule Backplane.Plugins.MarketplaceSnapshotTest do
     assert files["plugins/p/.backplane/native/mcp.json"] == original
   end
 
-  defp snapshot(package) do
+  test "malformed portable or authored documents return bounded errors" do
+    for file <- [
+          "plugin.json",
+          "mcp.json",
+          ".cursor-plugin/plugin.json",
+          ".codex-plugin/plugin.json"
+        ],
+        bytes <- ["{", "[1]", :binary.copy("x", 1_048_577)] do
+      assert {:error, :invalid_marketplace_json} = snapshot(%{file => bytes})
+    end
+
+    assert {:error, :marketplace_too_large} = snapshot(%{}, max_files: 4)
+    assert {:error, :marketplace_too_large} = snapshot(%{}, max_total_bytes: 200)
+    assert {:error, :file_directory_conflict} = snapshot(%{".cursor-plugin" => "authored"})
+  end
+
+  test "stdio data variables and SSE settings are projected per client without changing portable discovery" do
+    config =
+      json(%{
+        "mcpServers" => %{
+          "files" => %{
+            "type" => "stdio",
+            "command" => "./bin/run",
+            "cwd" => "./dir",
+            "args" => ["${PLUGIN_DATA}/db"]
+          },
+          "events" => %{
+            "type" => "sse",
+            "url" => "https://example.test/events",
+            "headers" => %{"X-Mode" => "test"}
+          }
+        }
+      })
+
+    assert {:ok, files, modes} = snapshot(%{"bin/run" => "run", "mcp.json" => config})
+
+    for {base, client, path} <- [
+          {"plugins/p", "codex", ".codex-plugin/plugin.json"},
+          {"plugins/p", "cursor", ".cursor-plugin/mcp.json"},
+          {"plugins/p", "claude", ".mcp.json"},
+          {"native/grok/p", "grok", ".mcp.json"},
+          {"plugins/p", "agy", "mcp_config.json"}
+        ] do
+      servers = Formata.JSON.decode!(files[base <> "/" <> path])["mcpServers"]
+      root = if client in ~w(cursor claude grok), do: String.upcase(client) <> "_", else: ""
+      data = if client in ~w(claude grok), do: String.upcase(client) <> "_", else: ""
+      assert servers["files"]["cwd"] == "${" <> root <> "PLUGIN_ROOT}/dir"
+      assert servers["files"]["args"] == ["${" <> data <> "PLUGIN_DATA}/db"]
+      assert servers["events"]["headers"] == %{"X-Mode" => "test"}
+
+      if client == "agy" do
+        assert servers["events"]["serverUrl"] == "https://example.test/events"
+      else
+        assert servers["events"]["type"] == "sse"
+      end
+
+      assert files[base <> "/mcp.json"] == config
+      assert modes[base <> "/bin/run"] == 0o755
+    end
+  end
+
+  test "an authored Codex manifest gets its own original configuration alongside the portable tree" do
+    original = ~s({"mcpServers":{"demo":{"command":"run"}}})
+    manifest = ~s({"name":"demo","mcpServers":"./mcp.json"})
+    portable = ~s({"mcpServers":{}})
+
+    package = %{
+      "mcp.json" => portable,
+      ".backplane/native/mcp.json" => original,
+      ".codex-plugin/plugin.json" => manifest,
+      "bin/run" => "ok"
+    }
+
+    assert {:ok, files, modes} = snapshot(package)
+
+    [%{"source" => %{"path" => "./" <> base}}] =
+      Formata.JSON.decode!(files[".agents/plugins/marketplace.json"])["plugins"]
+
+    assert files[base <> "/.codex-plugin/plugin.json"] == manifest
+    assert files[base <> "/mcp.json"] == original
+    assert modes[base <> "/bin/run"] == 0o755
+    assert files["plugins/p/mcp.json"] == portable
+  end
+
+  defp snapshot(package, limits \\ []) do
     package =
       Map.put_new(
         package,
@@ -170,7 +254,7 @@ defmodule Backplane.Plugins.MarketplaceSnapshotTest do
       files,
       [%{path: "plugins/p", plugin_id: "p", file_modes: modes}],
       "market",
-      []
+      limits
     )
   end
 

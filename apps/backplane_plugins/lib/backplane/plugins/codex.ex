@@ -4,6 +4,9 @@ defmodule Backplane.Plugins.Codex do
   alias Backplane.Plugins.Git
   alias Backplane.PluginProtocol.Archive
 
+  @max_snapshot_bytes 134_217_728
+  @max_snapshot_files 50_000
+
   @doc "Build a local marketplace snapshot. The destination must not already exist."
   def export(destination, opts \\ []) do
     with {:ok, files, mapping} <- snapshot(opts),
@@ -44,28 +47,37 @@ defmodule Backplane.Plugins.Codex do
     names = Enum.map(selected, & &1.manifest["name"])
 
     if length(names) == length(Enum.uniq(names)) do
-      build_snapshot(selected, opts, fetch_artifact)
+      selected
+      |> Stream.map(&{&1, fetch_artifact.(&1)})
+      |> snapshot_artifacts(opts)
     else
       {:error, :duplicate_codex_plugin_name}
     end
   end
 
-  defp build_snapshot(releases, opts, fetch_artifact) do
-    max_bytes = Keyword.get(opts, :max_snapshot_bytes, :infinity)
-    max_files = Keyword.get(opts, :max_snapshot_files, :infinity)
+  @doc false
+  def snapshot_artifacts(artifacts, opts) do
+    max_bytes =
+      min(Keyword.get(opts, :max_snapshot_bytes, @max_snapshot_bytes), @max_snapshot_bytes)
 
-    Enum.reduce_while(releases, {:ok, %{}, [], [], 0}, fn release,
-                                                          {:ok, files, entries, mapping, size} ->
-      with {:ok, artifact} <- fetch_artifact.(release),
-           {:ok, %{files: package, modes: modes}} <- Archive.unpack_with_metadata(artifact),
+    max_files =
+      min(Keyword.get(opts, :max_snapshot_files, @max_snapshot_files), @max_snapshot_files)
+
+    Enum.reduce_while(artifacts, {:ok, %{}, [], [], 0}, fn {release, artifact},
+                                                           {:ok, files, entries, mapping, size} ->
+      path = "plugins/" <> release.plugin_id
+      remaining = remaining_limits(max_bytes, size, max_files, map_size(files))
+
+      with {:ok, bytes} <- artifact,
+           {:ok, %{files: package, modes: modes}} <-
+             Archive.unpack_with_metadata(bytes, remaining),
            size =
-             Enum.reduce(package, size, fn {path, bytes}, n ->
-               n + byte_size(path) + byte_size(bytes)
+             Enum.reduce(package, size, fn {name, bytes}, n ->
+               n + byte_size(path) + 1 + byte_size(name) + byte_size(bytes)
              end),
            true <- size <= max_bytes and map_size(files) + map_size(package) <= max_files do
-        # UUID paths preserve independent identities; native Codex names must match manifests.
-        path = "plugins/" <> release.plugin_id
-        imported = Map.new(package, fn {name, bytes} -> {path <> "/" <> name, bytes} end)
+        # Retain file bytes only. Tiny sub-binaries can otherwise pin an entire inflated tar.
+        imported = Map.new(package, fn {name, bytes} -> {path <> "/" <> name, detach(bytes)} end)
 
         entry = %{
           "name" => release.manifest["name"],
@@ -83,33 +95,65 @@ defmodule Backplane.Plugins.Codex do
 
         {:cont, {:ok, Map.merge(files, imported), [entry | entries], [report | mapping], size}}
       else
-        false -> {:halt, {:error, :marketplace_too_large}}
-        error -> {:halt, error}
+        false ->
+          {:halt, {:error, :marketplace_too_large}}
+
+        {:error, limit}
+        when limit in [
+               :too_many_files,
+               :package_too_large,
+               :decompression_limit,
+               :invalid_or_excessive_entry
+             ] ->
+          {:halt, {:error, :marketplace_too_large}}
+
+        error ->
+          {:halt, error}
       end
     end)
     |> case do
-      {:ok, files, entries, mapping, _size} ->
+      {:ok, files, entries, mapping, size} ->
         marketplace = %{
           "name" => Keyword.get(opts, :name, "backplane"),
           "plugins" => Enum.reverse(entries)
         }
 
-        files =
-          files
-          |> Map.put(
-            ".agents/plugins/marketplace.json",
-            Formata.JSON.encode!(marketplace, pretty: true)
-          )
-          |> Map.put(
-            ".agents/plugins/backplane-releases.json",
-            Formata.JSON.encode!(Enum.reverse(mapping), pretty: true)
-          )
+        mapping = Enum.reverse(mapping)
 
-        {:ok, files, Enum.reverse(mapping)}
+        metadata = %{
+          ".agents/plugins/marketplace.json" => Plugins.MarketplaceSnapshot.json(marketplace),
+          ".agents/plugins/backplane-releases.json" => Plugins.MarketplaceSnapshot.json(mapping)
+        }
+
+        total =
+          Enum.reduce(metadata, size, fn {path, bytes}, n ->
+            n + byte_size(path) + byte_size(bytes)
+          end)
+
+        if total <= max_bytes and map_size(files) + map_size(metadata) <= max_files,
+          do: {:ok, Map.merge(files, metadata), mapping},
+          else: {:error, :marketplace_too_large}
 
       error ->
         error
     end
+  end
+
+  defp remaining_limits(max_bytes, size, max_files, count) do
+    bytes = min(max_bytes - size, 67_108_864)
+    files = min(max_files - count, 10_000)
+
+    [
+      max_files: files,
+      max_total_bytes: bytes,
+      max_uncompressed_bytes: min(80_000_000, bytes + 20_001 * 1024)
+    ]
+  end
+
+  defp detach(bytes) do
+    if :binary.referenced_byte_size(bytes) > 2 * byte_size(bytes),
+      do: :binary.copy(bytes),
+      else: bytes
   end
 
   @doc """
@@ -184,8 +228,8 @@ defmodule Backplane.Plugins.Codex do
         {:ok, bytes} ->
           with {:ok, entries} when is_list(entries) <- Formata.JSON.decode(bytes) do
             Enum.reduce_while(entries, :ok, fn entry, :ok ->
-              case entry["path"] do
-                "plugins/" <> id ->
+              case entry do
+                %{"path" => "plugins/" <> id} ->
                   case Ecto.UUID.cast(id) do
                     {:ok, _} ->
                       case safe_target(directory, "plugins/" <> id) do

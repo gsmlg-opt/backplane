@@ -5,39 +5,58 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
 
   alias Backplane.Admin.Components.GridQuery
   alias Backplane.Admin.PluginTablePage
-  alias Backplane.Plugins
+  alias Backplane.Admin.MarketplacePreview
   alias Backplane.Plugins.Marketplaces
 
   @impl true
   def handle_params(params, _uri, socket) do
-    market = Marketplaces.backplane!()
-    choices = Marketplaces.choices()
-    pins = MapSet.new(market.release_ids)
+    {:noreply,
+     socket
+     |> assign(current_path: "/plugins/marketplace", search: "", sources: [])
+     |> load(%{})
+     |> paginate(%{page: params["page"]})}
+  end
 
+  defp load(socket, edits) do
+    editor = Marketplaces.editor(Marketplaces.backplane!())
+
+    # A deliberate refresh replays only the operator's edits on top of the
+    # latest pins. New selections by other operators are never unchecked.
     selected =
-      for {plugin, releases} <- choices,
-          r <- releases,
-          MapSet.member?(pins, r.id),
-          into: %{},
-          do: {plugin.id, r.id}
+      Enum.reduce(edits, editor.selected, fn
+        {id, nil}, pins ->
+          Map.delete(pins, id)
+
+        {id, release}, pins ->
+          if match?(%{plugin_id: ^id}, editor.options[release]),
+            do: Map.put(pins, id, release),
+            else: pins
+      end)
 
     fields = %{
       "enabled_plugins" => Map.keys(selected),
-      "versions" => Map.merge(default_versions(choices), selected)
+      "versions" => Map.merge(default_versions(editor.choices), selected)
     }
 
-    {:noreply,
-     assign(socket,
-       current_path: "/plugins/marketplace",
-       market: market,
-       choices: choices,
-       source_names: Map.new(Plugins.list_sources(), &{&1.id, &1.name}),
-       search: "",
-       sources: [],
-       form: to_form(fields, as: :marketplace),
-       error: nil
-     )
-     |> paginate(%{page: params["page"]})}
+    {:ok, preview} = Marketplaces.preview_selection(editor, selected)
+    lost = Enum.any?(edits, fn {id, release} -> selected[id] != release end)
+
+    assign(socket,
+      editor: editor,
+      choices: editor.choices,
+      source_names: editor.source_names,
+      form: to_form(fields, as: :marketplace),
+      error:
+        if(lost,
+          do:
+            dgettext(
+              "admin",
+              "Some selections are no longer available. Review the refreshed preview."
+            )
+        ),
+      conflict: nil,
+      preview: preview
+    )
   end
 
   @impl true
@@ -51,29 +70,9 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
   end
 
   def handle_event("marketplace-page", %{"refresh" => "true"}, socket) do
-    choices = Marketplaces.choices()
-    fields = socket.assigns.form.params
-
-    retained =
-      for {plugin, releases} <- choices,
-          release <- releases,
-          release.id == fields["versions"][plugin.id],
-          into: %{},
-          do: {plugin.id, release.id}
-
-    fields = %{
-      "enabled_plugins" => Enum.filter(fields["enabled_plugins"], &Map.has_key?(retained, &1)),
-      "versions" => Map.merge(default_versions(choices), retained)
-    }
-
-    {:noreply,
-     socket
-     |> assign(
-       choices: choices,
-       source_names: Map.new(Plugins.list_sources(), &{&1.id, &1.name}),
-       form: to_form(fields, as: :marketplace)
-     )
-     |> paginate(socket.assigns.paging)}
+    {:selection, _, delta, _} = socket.assigns.preview.action
+    edits = Map.new(delta, &{&1.plugin_id, &1.to})
+    {:noreply, socket |> load(edits) |> paginate(socket.assigns.paging)}
   end
 
   def handle_event("marketplace-page", params, socket) do
@@ -104,12 +103,18 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
         "versions" => Map.merge(socket.assigns.form.params["versions"], versions)
       }
 
-      socket = assign(socket, form: to_form(fields, as: :marketplace), error: nil)
-      if event == "save-marketplace", do: save(socket, fields), else: {:noreply, socket}
+      case update_preview(socket, fields) do
+        {:ok, updated} when event == "save-marketplace" -> save(updated)
+        {:ok, updated} -> {:noreply, updated}
+        {:error, _} -> {:noreply, assign(socket, error: selection_error())}
+      end
     else
       _ -> {:noreply, assign(socket, error: selection_error())}
     end
   end
+
+  def handle_event(event, _, socket) when event in ["change-marketplace", "save-marketplace"],
+    do: {:noreply, assign(socket, error: selection_error())}
 
   defp default_versions(choices) do
     for {plugin, [latest | _]} <- choices, into: %{}, do: {plugin.id, latest.id}
@@ -147,28 +152,42 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
     |> enum_options()
   end
 
-  defp save(socket, %{"enabled_plugins" => enabled, "versions" => versions}) do
-    # Only accept exact versions belonging to a checked plugin in this catalog.
-    selected =
-      for {plugin, releases} <- socket.assigns.choices,
-          plugin.id in enabled,
-          release <- releases,
-          release.id == versions[plugin.id],
-          do: release.id
+  defp update_preview(socket, %{"enabled_plugins" => enabled, "versions" => versions} = fields) do
+    selected = Map.take(versions, enabled)
 
-    editable_ids = for {plugin, [_ | _]} <- socket.assigns.choices, do: plugin.id
+    current = socket.assigns.form.params
 
-    result =
-      if length(selected) == length(enabled),
-        do: Marketplaces.update_selection(socket.assigns.market, selected, editable_ids),
-        else: {:error, :invalid_selection}
+    cond do
+      map_size(selected) != length(enabled) ->
+        {:error, :invalid_selection}
 
-    case result do
-      {:ok, _} ->
+      selected == Map.take(current["versions"], current["enabled_plugins"]) ->
+        # Save the reviewed baseline, including assignments, across submits.
+        {:ok, assign(socket, form: to_form(fields, as: :marketplace), error: nil)}
+
+      true ->
+        with {:ok, preview} <- Marketplaces.preview_selection(socket.assigns.editor, selected) do
+          {:ok,
+           assign(socket, form: to_form(fields, as: :marketplace), preview: preview, error: nil)}
+        end
+    end
+  end
+
+  defp save(%{assigns: %{conflict: conflict}} = socket) when not is_nil(conflict),
+    do: {:noreply, socket}
+
+  defp save(socket) do
+    case Marketplaces.apply_change(socket.assigns.preview) do
+      {:ok, _market} ->
+        MarketplacePreview.record(socket.assigns.preview)
+
         {:noreply,
          socket
          |> put_flash(:info, dgettext("admin", "Marketplace published"))
          |> push_navigate(to: ~p"/plugins/marketplace")}
+
+      {:error, {:conflict, current}} ->
+        {:noreply, assign(socket, conflict: current)}
 
       {:error, %Ecto.Changeset{} = changeset} ->
         errors =
@@ -245,13 +264,25 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
         <p :if={@paging.total == 0} class="text-sm">{dgettext("admin", "No plugins match the current search.")}</p>
       </div>
       <.pagination id="marketplace-pagination" selected_count={length(@form[:enabled_plugins].value)} page={@paging.page} page_size={@paging.page_size} total={@paging.total} event="marketplace-page" />
+      <section :if={@conflict} id="marketplace-conflict" role="alert" class="space-y-2 rounded-lg border border-error p-4 text-sm">
+        <h2 class="font-semibold">{dgettext("admin", "The marketplace changed while you were editing. Nothing was published.")}</h2>
+        <p>{dgettext("admin", "Your edits are still selected. Review current pins and refresh before publishing.")}</p>
+        <ul class="max-h-64 overflow-y-auto" tabindex="0">
+          <li :for={pin <- @conflict.current} class="break-all">
+            {pin.name} · {MarketplacePreview.release_label(pin)} · {dgettext("admin", "Priority %{priority}", priority: pin.priority)}
+          </li>
+        </ul>
+        <p :if={@conflict.current == []}>{dgettext("admin", "There are no current pins.")}</p>
+        <.dm_btn type="button" id="marketplace-refresh-preview" phx-click="marketplace-page" phx-value-refresh="true">{dgettext("admin", "Refresh and reapply my edits")}</.dm_btn>
+      </section>
+      <MarketplacePreview.impact preview={@preview} />
       <.form for={@form} id="plugin-marketplace-form" phx-change="change-marketplace" phx-submit="save-marketplace" class="space-y-4">
         <input type="hidden" name="marketplace[enabled_plugins][]" value="" />
         <input type="hidden" name="marketplace[visible]" value={@visible} />
         <div class="sticky bottom-[var(--admin-pagination-height,0px)] z-10 flex flex-wrap items-center gap-2 border-t border-outline-variant bg-surface py-2">
           <p :if={@error} id="plugin-form-error" role="alert" class="w-full text-sm text-error">{@error}</p>
           <span role="status" class="text-sm">{dgettext("admin", "%{count} selected", count: length(@form[:enabled_plugins].value))}. {dgettext("admin", "%{count} outside this page", count: length(@form[:enabled_plugins].value -- @page_ids))}</span>
-          <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("admin", "Publishing…")}>{dgettext("admin", "Publish changes")}</.dm_btn>
+          <.dm_btn type="submit" disabled={not is_nil(@conflict)} variant="primary" phx-disable-with={dgettext("admin", "Publishing…")}>{dgettext("admin", "Publish changes")}</.dm_btn>
           <.dm_btn id="cancel-marketplace" type="button" variant="ghost" navigate={~p"/plugins/marketplace"}>{dgettext("common", "Cancel")}</.dm_btn>
         </div>
       </.form>

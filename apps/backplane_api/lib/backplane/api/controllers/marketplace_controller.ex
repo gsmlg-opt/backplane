@@ -99,33 +99,54 @@ defmodule Backplane.Api.MarketplaceController do
   defp git(conn, repo, action, body) do
     slug = String.replace_suffix(repo, ".git", "")
 
-    with true <- slug != "" and not String.ends_with?(slug, ".git"),
-         true <- repo == slug or repo == slug <> ".git",
-         {:ok, descriptors} <- Marketplaces.catalog(slug) do
-      if repo == slug do
-        serve_git(conn, slug, descriptors, action, body)
-      else
-        redirect_git(conn, slug)
-      end
-    else
-      {:error, _} = error -> failure(conn, error)
-      _ -> failure(conn, {:error, :not_found})
+    cond do
+      slug == "" or String.ends_with?(slug, ".git") ->
+        failure(conn, {:error, :not_found})
+
+      repo == slug ->
+        serve_git(conn, slug, action, body)
+
+      true ->
+        case Marketplaces.catalog(slug) do
+          {:ok, _} -> redirect_git(conn, slug)
+          error -> failure(conn, error)
+        end
     end
   end
 
-  defp serve_git(conn, slug, descriptors, action, body) do
-    case MarketplaceGit.serve(slug, descriptors, action, body) do
-      {:ok, response} ->
-        suffix = if action == :advertise, do: "advertisement", else: "result"
+  defp serve_git(conn, slug, action, body) do
+    deliver = fn file ->
+      case Backplane.Api.MarketplaceAuthorization.call(conn, []) do
+        %{halted: true} = denied ->
+          denied
 
-        conn
-        |> put_resp_content_type("application/x-git-upload-pack-" <> suffix, nil)
-        |> put_resp_header("cache-control", "no-store")
-        |> send_resp(200, response)
-
-      error ->
-        failure(conn, error)
+        authorized ->
+          # Gaoxy streams file chunks synchronously under transport backpressure.
+          authorized |> git_headers(action) |> send_file(200, file)
+      end
     end
+
+    case MarketplaceGit.serve_file(slug, action, body, deliver) do
+      {:error, :invalid_git_request} when action == :upload ->
+        # A client may still want a commit that was unpublished after discovery.
+        message = "ERR unavailable request, rediscover marketplace refs\n"
+        length = Integer.to_string(byte_size(message) + 4, 16) |> String.pad_leading(4, "0")
+        conn |> git_headers(action) |> send_resp(200, [length, message])
+
+      {:error, _} = error ->
+        failure(conn, error)
+
+      sent ->
+        sent
+    end
+  end
+
+  defp git_headers(conn, action) do
+    suffix = if action == :advertise, do: "advertisement", else: "result"
+
+    conn
+    |> put_resp_content_type("application/x-git-upload-pack-" <> suffix, nil)
+    |> put_resp_header("cache-control", "no-store")
   end
 
   defp redirect_git(%{method: "GET"} = conn, slug) do
@@ -155,6 +176,8 @@ defmodule Backplane.Api.MarketplaceController do
         :invalid_git_request -> {400, "invalid_git_request"}
         :marketplace_too_large -> {409, "marketplace_too_large"}
         :git_unavailable -> {503, "git_unavailable"}
+        :marketplace_busy -> {503, "marketplace_busy"}
+        :git_timeout -> {504, "git_timeout"}
         _ -> {409, "marketplace_unavailable"}
       end
 

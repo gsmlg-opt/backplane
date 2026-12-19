@@ -9,8 +9,7 @@ defmodule Backplane.Skills.Ingest do
   alias Backplane.Skills.Publication
   alias Backplane.Skills.Registry
   alias Backplane.Skills.Skill
-
-  require Logger
+  alias Backplane.Skills.WriteLock
 
   @doc "Ingest a skill archive from a path or Plug.Upload-like map."
   @spec ingest(String.t() | %{path: String.t()}, keyword() | map()) ::
@@ -24,16 +23,11 @@ defmodule Backplane.Skills.Ingest do
          {:ok, inspected} <- Archive.inspect(path_or_upload, archive_opts),
          content_hash <- String.replace_prefix(inspected.artifact_digest, "sha256:", ""),
          slug = resolve_slug(inspected, filename),
-         :changed <- ingest_state(slug, content_hash),
-         {:ok, archive_ref} <- Blob.put_file(path, blob_opts),
-         attrs = build_attrs(inspected, slug, content_hash, archive_ref),
+         attrs = build_attrs(inspected, slug, content_hash, "sha256/#{content_hash}.tar.gz"),
          publication = Publication.inspect_archive(path, attrs.id),
-         {:ok, skill} <- transact_upsert(attrs, publication, archive_ref, blob_opts) do
+         {:ok, skill} <- transact_upsert(attrs, publication, path, blob_opts) do
       Registry.refresh()
       {:ok, skill}
-    else
-      {:unchanged, %Skill{} = skill} -> {:ok, skill}
-      {:error, _reason} = error -> error
     end
   end
 
@@ -47,27 +41,6 @@ defmodule Backplane.Skills.Ingest do
   end
 
   defp archive_path(_), do: {:error, :invalid_archive_path}
-
-  defp ingest_state(slug, content_hash) do
-    case Repo.get_by(Skill, slug: slug) do
-      nil ->
-        :changed
-
-      %Skill{} = skill ->
-        archive_ingest_state(skill, slug, content_hash)
-    end
-  end
-
-  defp archive_ingest_state(%Skill{} = skill, slug, content_hash) do
-    cond do
-      not archive_backed?(skill) -> {:error, {:slug_conflict, slug}}
-      skill.content_hash == content_hash -> {:unchanged, skill}
-      true -> :changed
-    end
-  end
-
-  defp archive_backed?(%Skill{id: "skill/" <> _, source_kind: "archive"}), do: true
-  defp archive_backed?(_skill), do: false
 
   defp build_attrs(inspected, slug, content_hash, archive_ref) do
     entry = inspected.skill_entry
@@ -128,86 +101,33 @@ defmodule Backplane.Skills.Ingest do
 
   defp slugify(_), do: ""
 
-  defp transact_upsert(attrs, publication, archive_ref, blob_opts) do
-    case Repo.transact(fn ->
-           lock_slug(attrs.slug)
-           {skill, previous_archive_ref} = unwrap(upsert(attrs))
+  defp transact_upsert(attrs, publication, path, blob_opts) do
+    Repo.transact(fn ->
+      WriteLock.skills([attrs])
 
-           published =
-             case publication do
-               {:ok, bundle} -> unwrap(Publication.commit(skill, bundle, archive_ref))
-               {:error, reason} -> unwrap(Publication.mark_invalid(skill, reason))
-             end
-
-           {:ok, {published, previous_archive_ref}}
-         end) do
-      {:ok, {skill, previous_archive_ref}} ->
-        cleanup_replaced_blob(previous_archive_ref, archive_ref, blob_opts)
-        {:ok, skill}
-
-      {:error, reason} ->
-        cleanup_unreferenced_blob(archive_ref, blob_opts)
-        {:error, reason}
-    end
-  rescue
-    exception ->
-      cleanup_unreferenced_blob(archive_ref, blob_opts)
-      {:error, exception}
-  end
-
-  defp cleanup_replaced_blob(previous_archive_ref, archive_ref, blob_opts)
-       when is_binary(previous_archive_ref) and previous_archive_ref != archive_ref do
-    cleanup_unreferenced_blob(previous_archive_ref, blob_opts)
-  end
-
-  defp cleanup_replaced_blob(_previous_archive_ref, _archive_ref, _blob_opts), do: :ok
-
-  defp cleanup_unreferenced_blob(archive_ref, blob_opts) do
-    unless Publication.referenced_blob?(archive_ref) do
-      case Blob.delete(archive_ref, blob_opts) do
-        :ok ->
-          :ok
-
-        {:error, reason} ->
-          Logger.warning(
-            "Failed to cleanup skill archive blob #{archive_ref}: #{inspect(reason)}"
-          )
+      with {:ok, current} <- archive_owner(attrs),
+           {:ok, ref} <- Blob.attach(path, "sha256:" <> attrs.content_hash, blob_opts) do
+        if current.content_hash == attrs.content_hash and current.archive_ref == ref do
+          {:ok, current}
+        else
+          with {:ok, skill} <- Repo.insert_or_update(Skill.changeset(current, attrs)) do
+            case publication do
+              {:ok, bundle} -> Publication.commit(skill, bundle, ref, blob_opts)
+              {:error, reason} -> Publication.mark_invalid(skill, reason)
+            end
+          end
+        end
       end
+    end)
+  end
+
+  defp archive_owner(%{id: id, slug: slug}) do
+    import Ecto.Query
+
+    case Repo.all(from s in Skill, where: s.id == ^id or s.slug == ^slug, lock: "FOR UPDATE") do
+      [] -> {:ok, %Skill{}}
+      [%Skill{id: ^id, slug: ^slug, source_kind: "archive"} = skill] -> {:ok, skill}
+      _ -> {:error, {:slug_conflict, slug}}
     end
   end
-
-  defp upsert(attrs) do
-    case Repo.get_by(Skill, slug: attrs.slug) do
-      nil ->
-        %Skill{}
-        |> Skill.changeset(attrs)
-        |> Repo.insert()
-        |> with_previous_archive_ref(nil)
-
-      %Skill{} = skill ->
-        previous_archive_ref = skill.archive_ref
-
-        skill
-        |> Skill.changeset(attrs)
-        |> Repo.update()
-        |> with_previous_archive_ref(previous_archive_ref)
-    end
-  end
-
-  defp with_previous_archive_ref({:ok, %Skill{} = skill}, previous_archive_ref) do
-    {:ok, {skill, previous_archive_ref}}
-  end
-
-  defp with_previous_archive_ref({:error, reason}, _previous_archive_ref), do: {:error, reason}
-
-  defp lock_slug(slug) do
-    Ecto.Adapters.SQL.query!(Repo, "SELECT pg_advisory_xact_lock(hashtext($1))", [
-      "skill:" <> slug
-    ])
-
-    :ok
-  end
-
-  defp unwrap({:ok, value}), do: value
-  defp unwrap({:error, reason}), do: Repo.rollback(reason)
 end

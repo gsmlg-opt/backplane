@@ -432,7 +432,7 @@ defmodule Backplane.Skills.ApiRouterTest do
   end
 
   describe "DELETE /skills/:slug" do
-    test "deletes the skill and unreferenced archive blob", %{
+    test "deletes the skill and leaves its unreferenced archive for GC", %{
       blob_root: blob_root,
       tmp_dir: tmp_dir
     } do
@@ -445,7 +445,7 @@ defmodule Backplane.Skills.ApiRouterTest do
       assert conn.status == 200
       assert %{"ok" => true} = json_body(conn)
       assert {:error, :not_found} = Skills.get_by_slug("delete-skill")
-      refute Blob.exists?(skill.archive_ref, root: blob_root)
+      assert Blob.exists?(skill.archive_ref, root: blob_root)
     end
 
     test "keeps a shared archive blob when another committed skill references it", %{

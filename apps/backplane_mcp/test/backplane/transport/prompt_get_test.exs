@@ -4,14 +4,6 @@ defmodule Backplane.Transport.PromptGetTest do
   alias Backplane.Repo
   alias Backplane.Skills.{Registry, Skill}
 
-  setup do
-    if :ets.whereis(:backplane_skills) != :undefined do
-      :ets.delete_all_objects(:backplane_skills)
-    end
-
-    :ok
-  end
-
   test "stored skill content is unavailable through MCP prompts" do
     content = "# Prompt Skill\nUse this body as prompt content."
     hash = :crypto.hash(:sha256, content) |> Base.encode16(case: :lower)

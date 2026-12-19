@@ -3,160 +3,152 @@ defmodule Backplane.Plugins.Marketplaces do
   import Ecto.Query
   alias Backplane.{Plugins, Repo}
   alias Backplane.Plugins.{Channel, Marketplace, Plugin, Release, Source}
-  alias Backplane.Plugins.Marketplace.Entry
+  alias Backplane.Plugins.Marketplace.{Entry, Preview, Resolver}
 
   def list do
-    Marketplace
-    |> order_by(:slug)
-    |> Repo.all()
-    |> Repo.preload(:entries)
-    |> Enum.map(&with_release_ids/1)
+    markets = Repo.all(from m in Marketplace, order_by: m.slug)
+    pins = Resolver.pins_for(Enum.map(markets, & &1.id)) |> Enum.group_by(& &1.market_id)
+    Enum.map(markets, &with_pins(&1, Map.get(pins, &1.id, [])))
   end
-
-  def create(attrs), do: save(%Marketplace{}, attrs)
 
   def backplane!, do: get_by_slug!("backplane")
+  def get_by_slug!(slug), do: Marketplace |> Repo.get_by!(slug: slug) |> with_pins()
 
-  def get_by_slug!(slug) do
-    Marketplace
-    |> Repo.get_by!(slug: slug)
-    |> Repo.preload(:entries)
-    |> with_release_ids()
+  defp with_pins(market), do: with_pins(market, Resolver.pins_for([market.id]))
+
+  defp with_pins(market, pins) do
+    entries = Enum.map(pins, &%Entry{marketplace_id: market.id, release_id: &1.release_id})
+    %{market | release_ids: Enum.map(pins, & &1.release_id), entries: entries, pins: pins}
   end
 
-  def update(%Marketplace{} = market, attrs), do: save(market, attrs)
+  def choices, do: Resolver.choices(Resolver.options())
+  defdelegate release_states(release_ids), to: Resolver
 
-  @doc "Replace the choices offered by an editor while preserving pins it could not display."
-  def update_selection(%Marketplace{} = market, release_ids, editable_plugin_ids),
-    do: save(market, %{release_ids: release_ids}, editable_plugin_ids)
+  @doc "Capture the original pins and eligible exact versions for a server-side editor."
+  defdelegate editor(market), to: Preview
 
-  def delete(%Marketplace{slug: "backplane"}), do: {:error, :built_in}
-  def delete(%Marketplace{} = market), do: Repo.delete(market, allow_stale: true)
+  @doc "Preview the checked plugin_id => release_id map, preserving hidden pins."
+  defdelegate preview_selection(editor, selected), to: Preview, as: :selection
 
-  defp save(market, attrs, editable_plugin_ids \\ nil) do
+  @doc "Preview plugin availability, source edits or source deletion across affected markets."
+  defdelegate preview_change(action), to: Preview, as: :change
+
+  @doc "Recheck a server-held preview under locks, then commit only the reviewed change."
+  def apply_change(preview, opts \\ []) do
+    case Preview.apply_change(preview, Keyword.get(opts, :revoke, false)) do
+      {:ok, %Marketplace{} = saved} -> notify({:ok, with_pins(saved)}, preview.markets)
+      {:ok, _} = success -> notify(success, preview.markets)
+      error -> error
+    end
+  end
+
+  def create(attrs) do
+    changeset = Marketplace.changeset(%Marketplace{}, attrs)
+
+    with {:ok, market} <- Ecto.Changeset.apply_action(changeset, :validate),
+         {:ok, rows} <- selected_plugins(market.release_ids, changeset, nil),
+         {:ok, saved} <-
+           insert_market(changeset, Enum.map(rows, & &1.plugin_id), market.release_ids) do
+      notify({:ok, with_pins(saved)}, [saved.slug])
+    end
+  end
+
+  defp insert_market(changeset, ids, releases) do
     Repo.transact(fn ->
-      with {:ok, current} <- lock_current(market),
-           changeset = Marketplace.changeset(current, attrs),
-           {:ok, selected} <- Ecto.Changeset.apply_action(changeset, :validate),
-           :ok <- validate_releases(selected.release_ids, changeset, editable_plugin_ids),
-           {:ok, saved} <- Repo.insert_or_update(changeset) do
-        existing = from e in Entry, where: e.marketplace_id == ^saved.id
+      source_ids = from p in Plugin, where: p.id in ^ids, select: p.source_id
 
-        editable =
-          if editable_plugin_ids do
-            releases = from r in Release, where: r.plugin_id in ^editable_plugin_ids, select: r.id
-            where(existing, [e], e.release_id in subquery(releases))
-          else
-            existing
-          end
+      Repo.all(
+        from s in Source,
+          where: s.id in subquery(source_ids),
+          order_by: s.id,
+          lock: "FOR SHARE",
+          select: s.id
+      )
 
-        Repo.delete_all(editable)
-        entries = Enum.map(selected.release_ids, &%{marketplace_id: saved.id, release_id: &1})
-        Repo.insert_all(Entry, entries)
-        {:ok, saved |> Repo.preload(:entries, force: true) |> with_release_ids()}
+      Repo.all(
+        from p in Plugin, where: p.id in ^ids, order_by: p.id, lock: "FOR SHARE", select: p.id
+      )
+
+      with {:ok, _} <- selected_plugins(releases, changeset, nil),
+           {:ok, saved} <- Repo.insert(changeset) do
+        Repo.insert_all(Entry, Enum.map(releases, &%{marketplace_id: saved.id, release_id: &1}))
+        {:ok, saved}
       end
     end)
   end
 
-  defp lock_current(%Marketplace{id: nil} = market), do: {:ok, market}
+  def update(%Marketplace{} = market, attrs), do: save(market, attrs, :replace)
 
-  defp lock_current(market) do
-    case Repo.one(from m in Marketplace, where: m.id == ^market.id, lock: "FOR UPDATE") do
-      nil -> {:error, :not_found}
-      current -> {:ok, current |> Repo.preload(:entries) |> with_release_ids()}
+  @doc "Replace choices offered by an editor while preserving unedited and hidden pins."
+  def update_selection(%Marketplace{} = market, release_ids, editable_plugin_ids),
+    do: save(market, %{release_ids: release_ids}, editable_plugin_ids)
+
+  defp save(market, attrs, scope) do
+    market = if is_nil(market.pins), do: with_pins(market), else: market
+    changeset = Marketplace.changeset(market, attrs)
+
+    with {:ok, proposed} <- Ecto.Changeset.apply_action(changeset, :validate),
+         {:ok, rows} <- selected_plugins(proposed.release_ids, changeset, scope),
+         selected = Map.new(rows, &{&1.plugin_id, &1.release_id}),
+         {:ok, preview} <- Preview.selection(Preview.editor(market, rows), selected, scope) do
+      apply_change(preview)
     end
   end
 
-  defp with_release_ids(market),
-    do: %{market | release_ids: Enum.map(market.entries, & &1.release_id)}
-
-  # Both administration and distribution use the same availability boundary.
-  defp available_plugins do
-    from p in Plugin,
-      as: :plugin,
-      left_join: s in Source,
-      as: :source,
-      on: s.id == p.source_id,
-      where: p.enabled and (is_nil(p.source_id) or s.enabled)
-  end
-
-  def choices do
+  defp selected_plugins(ids, changeset, scope) when is_list(ids) do
     rows =
       Repo.all(
-        from [plugin: p] in available_plugins(),
-          left_join: r in Release,
-          on: r.plugin_id == p.id,
-          order_by: [p.identity, desc: r.inserted_at, asc: r.id],
-          select: {p, struct(r, [:id, :upstream_version, :artifact_digest, :published_at])}
-      )
-
-    rows
-    |> Enum.chunk_by(fn {p, _} -> p.id end)
-    |> Enum.map(fn [{plugin, _} | _] = group ->
-      {plugin, for({_, %Release{} = release} <- group, do: release)}
-    end)
-  end
-
-  defp available_releases do
-    from [plugin: p] in available_plugins(),
-      join: r in Release,
-      as: :release,
-      on: r.plugin_id == p.id
-  end
-
-  defp validate_releases(ids, changeset, editable_plugin_ids) when is_list(ids) do
-    releases = available_releases()
-
-    releases =
-      if editable_plugin_ids,
-        do: where(releases, [plugin: p], p.id in ^editable_plugin_ids),
-        else: releases
-
-    plugins =
-      Repo.all(
-        from [plugin: p, release: r] in releases,
-          where: r.id in ^ids,
-          order_by: p.id,
-          lock: fragment("FOR SHARE OF ?, ?", p, r),
-          select: r.plugin_id
+        from [release: r] in Resolver.available(Resolver.candidates()), where: r.id in ^ids
       )
 
     cond do
-      length(plugins) != length(ids) ->
+      length(rows) != length(ids) or
+          (is_list(scope) and Enum.any?(rows, &(&1.plugin_id not in scope))) ->
         invalid(changeset, "select distinct available releases")
 
-      length(Enum.uniq(plugins)) != length(ids) ->
+      length(Enum.uniq_by(rows, & &1.plugin_id)) != length(ids) ->
         invalid(changeset, "select one release per plugin")
 
       true ->
-        :ok
+        {:ok, rows}
     end
   end
 
-  defp validate_releases(_, changeset, _), do: invalid(changeset, "expected a list of releases")
+  defp selected_plugins(_, changeset, _), do: invalid(changeset, "expected a list of releases")
 
   defp invalid(changeset, message),
     do: {:error, Ecto.Changeset.add_error(changeset, :release_ids, message)}
 
-  # Rank the whole selection before applying an artifact digest or exact-release filter.
-  defp preferred_release_ids(query) do
-    from [plugin: p, source: s, release: r] in query,
-      distinct: r.manifest["name"],
-      order_by: [asc: coalesce(s.priority, 100), desc: is_nil(p.source_id), asc: p.identity],
-      select: r.id
+  def delete(%Marketplace{slug: "backplane"}), do: {:error, :built_in}
+
+  def delete(%Marketplace{} = market),
+    do: notify(Repo.delete(market, allow_stale: true), [market.slug])
+
+  # No archive build or cache eviction is on the critical path. All readers
+  # independently re-evaluate the current publication before returning bytes.
+  defp notify({:ok, _} = result, slugs) do
+    unless Repo.in_transaction?() or slugs == [] do
+      Backplane.PubSubBroadcaster.broadcast_marketplaces_changed(slugs)
+    end
+
+    result
   end
 
-  defp pinned_releases(slug) do
-    from [release: r] in available_releases(),
-      join: e in Entry,
-      on: e.release_id == r.id,
-      join: m in Marketplace,
-      on: m.id == e.marketplace_id,
-      where: m.slug == ^slug
+  defp notify(error, _slugs), do: error
+
+  defp pinned_releases(slug), do: from([market: m] in Resolver.pinned(), where: m.slug == ^slug)
+
+  @doc "Rank the complete market before applying release or digest filters."
+  def preferred_release_ids(slug, nil), do: Resolver.preferred_ids(pinned_releases(slug))
+
+  def preferred_release_ids(slug, market_id) do
+    pinned_releases(slug)
+    |> where([market: m], m.id == ^market_id)
+    |> Resolver.preferred_ids()
   end
 
   defp descriptors(query) do
-    winners = preferred_release_ids(query)
+    winners = Resolver.preferred_ids(query)
     fields = Release.__schema__(:fields) -- [:artifact, :raw_manifest]
 
     Repo.all(
@@ -180,7 +172,7 @@ defmodule Backplane.Plugins.Marketplaces do
   @doc "Select the preferred channel releases within an optional plugin scope for native export."
   def channel_releases(channel, plugin_ids) do
     query =
-      from [release: r] in available_releases(),
+      from [release: r] in Resolver.candidates(),
         join: c in Channel,
         on: c.release_id == r.id,
         where: c.name == ^channel
@@ -191,7 +183,7 @@ defmodule Backplane.Plugins.Marketplaces do
 
   @doc "Read a digest currently published by this marketplace, optionally requiring its exact pin."
   def artifact_by_digest(slug, digest, release_id \\ nil) do
-    winners = slug |> pinned_releases() |> preferred_release_ids()
+    winners = preferred_release_ids(slug, nil)
 
     query =
       from r in Release,

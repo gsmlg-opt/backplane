@@ -83,17 +83,8 @@ defmodule Backplane.Api.Router do
     plug(Backplane.Api.PluginAuthorization)
   end
 
-  # Git upload-pack is a POST, so marketplace anonymous reads include that method.
   pipeline :marketplace_auth do
-    plug(Backplane.Auth.ResourceAuthPlug,
-      resource: :mcp,
-      allow_client_bypass: true,
-      public_read: :marketplace,
-      public_read_methods: ~w(GET HEAD POST),
-      required_scope: {Backplane.Api.PluginAuthorization, :required_scope, []}
-    )
-
-    plug(Backplane.Api.PluginAuthorization)
+    plug(Backplane.Api.MarketplaceAuthorization)
   end
 
   scope "/plugin-protocol/v1", Backplane.Api do
@@ -118,6 +109,7 @@ defmodule Backplane.Api.Router do
     get("/installations", PluginController, :installations)
     post("/installations", PluginController, :set_desired)
     post("/installations/:id/report", PluginController, :report)
+    post("/revocations/:id/report", PluginController, :report_revocation)
   end
 
   scope "/marketplaces/:repository", Backplane.Api do

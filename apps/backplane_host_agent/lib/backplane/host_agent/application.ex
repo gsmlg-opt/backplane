@@ -27,8 +27,15 @@ defmodule Backplane.HostAgent.Application do
     ]
 
     case Application.get_env(:backplane_host_agent, :start_on_application, true) do
-      true -> api_children ++ [Backplane.HostAgent.Worker]
+      true -> api_children ++ [Backplane.HostAgent.Worker] ++ managed_plugins()
       false -> api_children
+    end
+  end
+
+  defp managed_plugins do
+    case Application.get_env(:backplane_host_agent, :managed_plugins) do
+      opts when is_list(opts) and opts != [] -> [{Backplane.HostAgent.PluginPoller, opts}]
+      _ -> []
     end
   end
 

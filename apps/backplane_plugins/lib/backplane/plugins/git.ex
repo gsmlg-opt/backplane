@@ -20,50 +20,59 @@ defmodule Backplane.Plugins.Git do
   @doc "Read multiple package subtrees from one fetched commit, retaining individual errors."
   def snapshots_with_metadata(url, ref, paths, opts \\ []) do
     with_snapshot(url, ref, opts, fn directory, commit, tree, env ->
-      with :ok <- prefetch_blobs(directory, tree, env, Keyword.put(opts, :path_prefixes, paths)) do
-        snapshots =
-          Map.new(paths, fn path ->
-            {path, read_tree(directory, tree, env, Keyword.put(opts, :path_prefix, path))}
-          end)
+      paths =
+        case opts[:paths_for_commit] do
+          nil -> paths
+          select -> select.(commit)
+        end
 
-        {:ok, commit, snapshots}
+      if paths == [] do
+        {:ok, commit, %{}}
+      else
+        with :ok <-
+               prefetch_blobs(directory, tree, env, Keyword.put(opts, :path_prefixes, paths)),
+             {:ok, snapshots} <- read_packages(directory, tree, env, paths, opts),
+             do: {:ok, commit, snapshots}
       end
     end)
   end
 
   defp with_snapshot(url, ref, opts, callback) do
     with :ok <- validate_url(url, opts), {:ok, env} <- credential_env(url, opts) do
-      temporary(fn directory ->
-        with {:ok, _} <- command(["init", "--quiet", directory], env),
-             {:ok, _} <- command(["-C", directory, "config", "remote.origin.url", url], env),
-             {:ok, _} <-
-               command(["-C", directory, "config", "remote.origin.promisor", "true"], env),
-             {:ok, _} <-
-               command(
-                 ["-C", directory, "config", "remote.origin.partialclonefilter", "blob:none"],
-                 env
-               ),
-             {:ok, _} <-
-               command(
-                 [
-                   "-C",
-                   directory,
-                   "fetch",
-                   "--quiet",
-                   "--filter=blob:none",
-                   "--depth=1",
-                   "--",
-                   "origin",
-                   ref
-                 ],
-                 env
-               ),
-             {:ok, commit} <- command(["-C", directory, "rev-parse", "FETCH_HEAD"], env),
-             commit <- String.trim(commit),
-             {:ok, tree} <- command(["-C", directory, "ls-tree", "-rz", commit], env) do
-          callback.(directory, commit, tree, env)
-        end
-      end)
+      temporary(
+        fn directory ->
+          with {:ok, _} <- command(["init", "--quiet", directory], env),
+               {:ok, _} <- command(["-C", directory, "config", "remote.origin.url", url], env),
+               {:ok, _} <-
+                 command(["-C", directory, "config", "remote.origin.promisor", "true"], env),
+               {:ok, _} <-
+                 command(
+                   ["-C", directory, "config", "remote.origin.partialclonefilter", "blob:none"],
+                   env
+                 ),
+               {:ok, _} <-
+                 command(
+                   [
+                     "-C",
+                     directory,
+                     "fetch",
+                     "--quiet",
+                     "--filter=blob:none",
+                     "--depth=1",
+                     "--",
+                     "origin",
+                     ref
+                   ],
+                   env
+                 ),
+               {:ok, commit} <- command(["-C", directory, "rev-parse", "FETCH_HEAD"], env),
+               commit <- String.trim(commit),
+               {:ok, tree} <- command(["-C", directory, "ls-tree", "-rz", commit], env) do
+            callback.(directory, commit, tree, env)
+          end
+        end,
+        opts
+      )
     end
   end
 
@@ -219,67 +228,79 @@ defmodule Backplane.Plugins.Git do
 
   defp valid_host?(_), do: false
 
-  def command(args, env \\ []) do
-    case System.cmd(
-           "git",
-           ["-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never" | args],
-           env: env,
-           stderr_to_stdout: true
-         ) do
-      {output, 0} -> {:ok, output}
-      {_output, status} -> {:error, {:git_failed, status}}
-    end
-  end
+  def command(args, env \\ [], opts \\ []), do: Backplane.Plugins.GitCommand.run(args, env, opts)
 
-  def temporary(callback) do
-    path = Path.join(System.tmp_dir!(), "backplane-plugin-git-" <> Ecto.UUID.generate())
-    File.mkdir_p!(path)
+  def temporary(callback, opts \\ []), do: Backplane.Plugins.GitCommand.temporary(callback, opts)
 
-    try do
-      callback.(path)
-    after
-      File.rm_rf!(path)
-    end
-  end
-
+  # Feed object IDs from ls-tree directly to cat-file. Read one bounded batch
+  # rather than spawning two processes for every file in a package.
   defp read_tree(directory, tree, env, opts) do
-    tree
-    |> String.split(<<0>>, trim: true)
-    |> Enum.reduce_while({:ok, %{}, %{}, 0}, fn entry, {:ok, files, modes, total} ->
-      [metadata, path] = String.split(entry, "\t", parts: 2)
+    entries =
+      for item <- String.split(tree, <<0>>, trim: true),
+          [metadata, path] = String.split(item, "\t", parts: 2),
+          included?(path, opts),
+          [mode, "blob", oid] <- [String.split(metadata, " ")],
+          mode in ["100644", "100755"],
+          do: {oid, path, if(mode == "100755", do: 0o755, else: 0o644)}
 
-      case {included?(path, opts), String.split(metadata, " ")} do
-        {false, _} ->
-          {:cont, {:ok, files, modes, total}}
+    count = length(entries)
+    limit = Keyword.get(opts, :max_total_bytes, 67_108_864)
+    batch = Path.join(directory, "objects")
 
-        {true, ["120000", "blob", _oid]} ->
-          {:cont, {:ok, files, modes, total}}
+    with true <- count <= Keyword.get(opts, :max_files, 10_000),
+         :ok <- File.write(batch, Enum.map(entries, fn {oid, _, _} -> [oid, "\n"] end)),
+         {:ok, data} <-
+           command(["-C", directory, "cat-file", "--batch"], env,
+             stdin_path: batch,
+             max_output_bytes: limit + count * 100
+           ) do
+      read_blobs(entries, data, limit, %{}, %{})
+    else
+      false -> {:error, :snapshot_too_large}
+      {:error, :git_output_too_large} -> {:error, :snapshot_too_large}
+      error -> error
+    end
+  end
 
-        {true, ["160000", "commit", _oid]} ->
-          {:cont, {:ok, files, modes, total}}
+  defp read_blobs([], "", _, files, modes), do: {:ok, files, modes}
+  defp read_blobs([], _, _, _, _), do: {:error, :invalid_git_entry}
 
-        {true, [mode, "blob", oid]} when mode in ["100644", "100755"] ->
-          with {:ok, size} <- command(["-C", directory, "cat-file", "-s", oid], env),
-               {size, ""} <- Integer.parse(String.trim(size)),
-               true <-
-                 total + size <= Keyword.get(opts, :max_total_bytes, 67_108_864) and
-                   map_size(files) < Keyword.get(opts, :max_files, 10_000),
-               {:ok, bytes} <- command(["-C", directory, "cat-file", "blob", oid], env) do
-            {:cont,
-             {:ok, Map.put(files, path, bytes),
-              Map.put(modes, path, if(mode == "100755", do: 0o755, else: 0o644)), total + size}}
-          else
-            false -> {:halt, {:error, :snapshot_too_large}}
-            {:error, _} = error -> {:halt, error}
-            _ -> {:halt, {:error, :invalid_git_entry}}
-          end
+  defp read_blobs([{oid, path, mode} | rest], data, left, files, modes) do
+    with [header, body] <- :binary.split(data, "\n"),
+         [^oid, "blob", size] <- :binary.split(header, " ", [:global]),
+         {size, ""} <- Integer.parse(size),
+         true <- size <= left,
+         <<bytes::binary-size(size), "\n", tail::binary>> <- body do
+      read_blobs(rest, tail, left - size, Map.put(files, path, bytes), Map.put(modes, path, mode))
+    else
+      false -> {:error, :snapshot_too_large}
+      _ -> {:error, :invalid_git_entry}
+    end
+  end
 
-        _ ->
-          {:halt, {:error, :unsupported_git_entry}}
-      end
+  defp read_packages(directory, tree, env, paths, opts) do
+    limit = Keyword.get(opts, :max_sync_bytes, 268_435_456)
+    max_files = Keyword.get(opts, :max_sync_files, 50_000)
+
+    Enum.reduce_while(paths, {%{}, 0, 0}, fn path, {packages, size, count} ->
+      result = read_tree(directory, tree, env, Keyword.put(opts, :path_prefix, path))
+
+      {size, count} =
+        case result do
+          {:ok, files, _} ->
+            bytes = Enum.reduce(files, size, fn {_, bytes}, n -> n + byte_size(bytes) end)
+            {bytes, count + map_size(files)}
+
+          _ ->
+            {size, count}
+        end
+
+      if size > limit or count > max_files,
+        do: {:halt, {:error, :sync_too_large}},
+        else: {:cont, {Map.put(packages, path, result), size, count}}
     end)
     |> case do
-      {:ok, files, modes, _total} -> {:ok, files, modes}
+      {packages, _, _} -> {:ok, packages}
       error -> error
     end
   end
@@ -301,7 +322,8 @@ defmodule Backplane.Plugins.Git do
       end)
       |> Enum.uniq()
 
-    with {:ok, objects} <-
+    with true <- length(wanted) <= Keyword.get(opts, :max_sync_files, 50_000),
+         {:ok, objects} <-
            command(
              ["-C", directory, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
              env
@@ -330,6 +352,9 @@ defmodule Backplane.Plugins.Git do
           error -> {:halt, error}
         end
       end)
+    else
+      false -> {:error, :sync_too_large}
+      error -> error
     end
   end
 

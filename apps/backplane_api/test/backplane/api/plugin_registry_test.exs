@@ -152,6 +152,23 @@ defmodule Backplane.Api.PluginRegistryTest do
 
     assert conn |> recycle() |> patch(path, %{priority: -1}) |> response(422)
 
+    attrs = %{
+      sync_paused: true,
+      repository_credentials: %{"https://example.org/org/lib.git" => "public-reference"}
+    }
+
+    assert %{"sync_paused" => true, "enabled" => true} =
+             paused =
+             conn |> recycle() |> patch(path, attrs) |> json_response(200)
+
+    refute Map.has_key?(paused, "repository_credentials")
+
+    assert %{"error" => %{"code" => "source_paused"}} =
+             conn |> recycle() |> post(path <> "/sync", %{}) |> json_response(409)
+
+    assert %{"sync_paused" => false} =
+             conn |> recycle() |> patch(path, %{sync_paused: false}) |> json_response(200)
+
     assert conn |> recycle() |> post(path <> "/sync", %{}) |> json_response(422) ==
              %{"error" => %{"code" => "source_sync_failed"}}
 
@@ -240,6 +257,172 @@ defmodule Backplane.Api.PluginRegistryTest do
     {:ok, download} = Client.download(client(), release["artifact_digest"])
     assert download.package.mcp_servers["echo"]
     assert download.files["scripts/server.py"] == source_files["scripts/server.py"]
+  end
+
+  test "offline revocation is capability gated, independently scoped and acknowledged after deletion",
+       %{conn: conn, tmp_dir: dir} do
+    {:ok, source} = Plugins.create_source(%{name: "upstream", url: "https://example.org/plugins"})
+
+    {:ok, release} =
+      Plugins.import_files(files(), %{
+        source_id: source.id,
+        identity: "source:#{source.id}/managed"
+      })
+
+    {:ok, _} = Plugins.publish_release(release.id)
+    scopes = ["plugin::read", "plugin::install"]
+    {:ok, owner, token} = Clients.issue_client(%{name: "owner", scopes: scopes})
+    {:ok, _, other} = Clients.issue_client(%{name: "other", scopes: scopes})
+    {:ok, _, reader} = Clients.issue_client(%{name: "reader", scopes: ["plugin::read"]})
+    target = "client:" <> owner.id
+    {:ok, assignment} = Plugins.set_desired(target, release.plugin_id, release.id)
+
+    endpoint =
+      start_supervised!(
+        {Gaoxy.HTTP, plug: {Backplane.Api.Endpoint, []}, ip: {127, 0, 0, 1}, port: 0}
+      )
+
+    %{local: {:ok, {_, port}}} = Gaoxy.info(endpoint, :http)
+
+    client =
+      Client.new(
+        base_url: "http://127.0.0.1:#{port}",
+        auth: token,
+        transport: &Backplane.HostAgent.PluginPoller.fetch/1
+      )
+
+    assert {:ok, [{_, {:ok, %{"confirmed_generation" => 1}}}]} =
+             AgentPlugins.reconcile(client, root: dir, target: target)
+
+    {:ok, _, manager} = Clients.issue_client(%{name: "manager", scopes: ["plugin::manage"]})
+    path = "/sources/" <> source.id
+    assert {:error, {:http_status, 403}} = Client.request(client, :delete, path, %{revoke: true})
+    assert {:ok, _} = Client.request(%{client | auth: manager}, :delete, path, %{revoke: true})
+    refute Plugins.get_installation(assignment.id)
+    assert {:error, {:http_status, 404}} = Client.download(client, release.artifact_digest)
+    assert {:ok, legacy} = Client.request(client, :get, "/installations")
+    refute Map.has_key?(legacy, "revocations")
+    assert {:ok, %{"revocations" => []}} = Client.managed_installations(%{client | auth: other})
+
+    assert {:ok, %{"data" => [], "revocations" => [retired]}} =
+             Client.managed_installations(client)
+
+    assert {:ok, %{"revocations" => [^retired]}} = Client.managed_installations(client)
+    assert retired["assignment_id"] == assignment.id
+    path = "/plugin-protocol/v1/revocations/#{assignment.id}/report"
+
+    attrs =
+      Map.merge(retired, %{
+        "status" => "disabled",
+        "actual_enabled" => false,
+        "actual_release_id" => release.id
+      })
+
+    assert auth(conn, reader) |> post(path, attrs) |> response(403)
+    assert auth(conn, other) |> post(path, attrs) |> response(403)
+    assert auth(conn, token) |> post(path, %{attrs | "generation" => 1}) |> response(409)
+    assert auth(conn, token) |> post(path, %{attrs | "actual_enabled" => true}) |> response(422)
+    assert auth(conn, token) |> post("/marketplaces/team" <> path, attrs) |> response(404)
+
+    guarded = %{
+      client
+      | transport: fn request ->
+          refute request.url =~ "/resolve"
+          refute request.url =~ "/artifacts/"
+          client.transport.(request)
+        end
+    }
+
+    assert {:ok, [{_, {:ok, %{"status" => "disabled"}}}]} =
+             AgentPlugins.reconcile(guarded, root: dir, target: target)
+
+    assert {:ok, %{enabled: false}} = AgentPlugins.status(release.plugin_id, root: dir)
+    assert {:ok, %{"revocations" => []}} = Client.managed_installations(client)
+    assert auth(conn, token) |> post(path, attrs) |> response(200)
+  end
+
+  test "old pending revocations cannot starve later pages and cursors retain target scope", %{
+    conn: conn
+  } do
+    {:ok, owner, token} = Clients.issue_client(%{name: "paged", scopes: ["plugin::read"]})
+    target = "client:" <> owner.id
+    now = DateTime.utc_now()
+
+    records =
+      for _ <- 1..101 do
+        %{
+          id: Ecto.UUID.generate(),
+          plugin_id: Ecto.UUID.generate(),
+          generation: 2,
+          target: target,
+          inserted_at: now,
+          updated_at: now
+        }
+      end
+
+    foreign = %{hd(records) | id: Ecto.UUID.generate(), target: "client:other"}
+    Backplane.Repo.insert_all(Plugins.Revocation, [foreign | records])
+    client = %{client() | auth: token}
+    path = "/plugin-protocol/v1/installations"
+
+    page =
+      auth(conn, token)
+      |> put_req_header("x-backplane-capabilities", "managed-installations-v1")
+      |> get(path)
+      |> json_response(200)
+
+    assert length(page["revocations"]) == 100
+    assert is_binary(page["next_revocation_cursor"])
+    assert {:ok, %{"revocations" => received}} = Client.managed_installations(client)
+    assert Enum.map(received, & &1["id"]) == Enum.sort(Enum.map(records, & &1.id))
+    assert length(Plugins.Installations.pending(target)) == 101
+
+    assert auth(conn, token)
+           |> put_req_header("x-backplane-capabilities", "managed-installations-v1")
+           |> put_req_header("x-backplane-revocation-cursor", "invalid")
+           |> get(path)
+           |> response(400)
+  end
+
+  test "offline retirement followed by a disabled replacement disables the old local copy first",
+       %{tmp_dir: dir} do
+    {:ok, owner, token} =
+      Clients.issue_client(%{name: "returning", scopes: ["plugin::read", "plugin::install"]})
+
+    target = "client:" <> owner.id
+    client = %{client() | auth: token}
+    {:ok, r} = Plugins.import_files(files())
+    {:ok, _} = Plugins.publish_release(r.id)
+    {:ok, original} = Plugins.set_desired(target, r.plugin_id, r.id)
+    assert {:ok, _} = AgentPlugins.reconcile(client, root: dir, target: target)
+    assert {:ok, %{enabled: true}} = AgentPlugins.status(r.plugin_id, root: dir)
+    {:ok, _} = Plugins.Installations.revoke(original.id, original.generation)
+    {:ok, replacement} = Plugins.set_desired(target, r.plugin_id, r.id, %{enabled: false})
+    refute replacement.id == original.id
+
+    guarded = %{
+      client
+      | transport: fn request ->
+          refute request.url =~ "/resolve"
+          refute request.url =~ "/artifacts/"
+          client.transport.(request)
+        end
+    }
+
+    assert {:ok,
+            [
+              {old, {:ok, %{"status" => "disabled"}}},
+              {new, {:ok, %{"confirmed_generation" => 1}}}
+            ]} =
+             AgentPlugins.reconcile(guarded, root: dir, target: target)
+
+    assert old == original.id
+    assert new == replacement.id
+
+    assert {:ok, %{enabled: false, assignment: %{"assignment_id" => ^new}}} =
+             AgentPlugins.status(r.plugin_id, root: dir)
+
+    assert [] = Plugins.Installations.pending(target)
   end
 
   defp client do

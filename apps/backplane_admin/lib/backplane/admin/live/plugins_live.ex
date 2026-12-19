@@ -25,6 +25,7 @@ defmodule Backplane.Admin.PluginsLive do
        sources: [],
        selected: nil,
        modal: nil,
+       preview: nil,
        form_error: nil,
        marketplace: nil,
        catalog_selection: MapSet.new(),
@@ -60,12 +61,32 @@ defmodule Backplane.Admin.PluginsLive do
        current_path: path,
        selected: selected,
        release_id: params["release_id"],
+       focus_source: params["source_id"],
        catalog_selection: MapSet.new(),
        list_filters: %{"q" => ""},
        list_page: PluginTablePage.page([])
      )
-     |> reload()}
+     |> reload()
+     |> focus_source()}
   end
+
+  defp focus_source(%{assigns: %{live_action: :upstreams, focus_source: id}} = socket)
+       when is_binary(id) do
+    rows = upstream_rows(socket.assigns.sources)
+
+    case Enum.find_index(rows, &(&1.source_id == id)) do
+      nil ->
+        socket
+
+      index ->
+        paginate(socket, %{
+          socket.assigns.list_page
+          | page: div(index, socket.assigns.list_page.page_size) + 1
+        })
+    end
+  end
+
+  defp focus_source(socket), do: socket
 
   @impl true
   def handle_event("table-page", %{"refresh" => "true"}, socket), do: {:noreply, reload(socket)}
@@ -134,32 +155,92 @@ defmodule Backplane.Admin.PluginsLive do
         %{assigns: %{live_action: :index}} = socket
       )
       when value in ["true", "false"] do
-    with [_ | _] = ids <- MapSet.to_list(socket.assigns.catalog_selection),
-         {:ok, count} <- Plugins.set_enabled(ids, value == "true") do
-      {:noreply,
-       socket
-       |> assign(catalog_selection: MapSet.new())
-       |> reload()
-       |> put_flash(:info, dgettext("admin", "%{count} plugins updated", count: count))}
-    else
-      [] ->
-        {:noreply, socket}
+    case MapSet.to_list(socket.assigns.catalog_selection) do
+      [] -> {:noreply, socket}
+      ids -> preview(socket, {:plugins, ids, value == "true"})
+    end
+  end
 
-      {:error, :source_disabled} ->
+  def handle_event(
+        "confirm-impact",
+        params,
+        %{assigns: %{preview: %{action: action} = preview}} = socket
+      ) do
+    revoke? = match?({:delete_source, _}, action) and params["revoke"] == "true"
+
+    case Marketplaces.apply_change(preview, revoke: revoke?) do
+      {:ok, result} ->
+        Backplane.Admin.MarketplacePreview.record(preview)
+
+        if revoke?,
+          do:
+            Backplane.Admin.Audit.record(
+              "plugin_source.revoke",
+              "plugin_source",
+              elem(action, 1).id
+            )
+
+        message =
+          case action do
+            {:plugins, _, _} ->
+              dgettext("admin", "%{count} plugins updated", count: result)
+
+            {:delete_source, _} ->
+              dgettext("admin", "Source and its plugins removed")
+
+            {:source, _, %{enabled: false}} ->
+              dgettext("admin", "Source and its plugins disabled")
+
+            {:source, _, %{enabled: true}} ->
+              dgettext("admin", "Source enabled. Enable its plugins in Catalog.")
+
+            _ ->
+              dgettext("admin", "Plugin source saved")
+          end
+
+        socket = socket |> reset_modal() |> assign(catalog_selection: MapSet.new())
+        finish(socket, {:ok, result}, message)
+
+      {:error, {:conflict, next}} ->
         {:noreply,
-         put_flash(
-           socket,
+         socket
+         |> assign(preview: next)
+         |> put_flash(
            :error,
-           dgettext("errors", "Enable the upstream before enabling its plugins.")
+           dgettext("errors", "The impact changed. Review the updated preview before confirming.")
          )}
 
       _ ->
         {:noreply,
-         put_flash(
-           socket,
+         socket
+         |> reset_modal()
+         |> reload()
+         |> put_flash(
            :error,
-           dgettext("errors", "The selected plugins could not be updated.")
+           dgettext(
+             "errors",
+             "The source or selected plugins changed. Review the current state and try again."
+           )
          )}
+    end
+  end
+
+  def handle_event("confirm-impact", _, socket), do: {:noreply, socket}
+
+  def handle_event("pause-source", %{"id" => id, "paused" => value}, socket)
+      when value in ["true", "false"] do
+    with %Source{} = source <- Plugins.get_source(id),
+         {:ok, updated} <- Plugins.update_source(source, %{sync_paused: value == "true"}) do
+      Backplane.Admin.Audit.record("plugin.sync_pause", "plugin_source", id)
+
+      message =
+        if updated.sync_paused,
+          do: dgettext("admin", "Sync paused. Published plugins remain available."),
+          else: dgettext("admin", "Sync resumed")
+
+      finish(socket, {:ok, updated}, message)
+    else
+      _ -> finish(socket, {:error, :not_found}, "")
     end
   end
 
@@ -190,9 +271,10 @@ defmodule Backplane.Admin.PluginsLive do
 
   def handle_event("toggle-preset", %{"id" => id}, socket) do
     with preset when not is_nil(preset) <- Enum.find(Presets.list(), &(&1.id == id)),
-         {:ok, source} <- Presets.open_source(preset, %{enabled: false}),
-         {:ok, source} <- disable_preset_source(source) do
-      finish(socket, {:ok, source}, dgettext("admin", "Source and its plugins disabled"))
+         {:ok, source} <- Presets.open_source(preset, %{enabled: false}) do
+      if source.enabled,
+        do: preview(socket, {:source, source, %{enabled: false}}),
+        else: finish(socket, {:ok, source}, dgettext("admin", "Source and its plugins disabled"))
     else
       _ ->
         {:noreply,
@@ -227,6 +309,13 @@ defmodule Backplane.Admin.PluginsLive do
 
         params = Map.new(fields, fn field -> {to_string(field), Map.get(source, field)} end)
 
+        params =
+          Map.put(
+            params,
+            "repository_credentials",
+            Formata.JSON.encode!(source.repository_credentials)
+          )
+
         {:noreply,
          assign(socket,
            modal: :source,
@@ -241,7 +330,7 @@ defmodule Backplane.Admin.PluginsLive do
     attrs =
       Map.take(
         attrs,
-        ~w(name url ref path kind credential_name outbound_proxy_id auto_publish interval_seconds priority)
+        ~w(name url ref path kind credential_name repository_credentials outbound_proxy_id auto_publish interval_seconds priority)
       )
 
     attrs =
@@ -251,11 +340,19 @@ defmodule Backplane.Admin.PluginsLive do
 
     result =
       case socket.assigns.editing_source do
-        %Source{} = source -> Plugins.update_source(source, attrs)
+        %Source{} = source -> Marketplaces.preview_change({:source, source, attrs})
         nil -> Plugins.create_source(attrs)
       end
 
     case result do
+      {:ok, %{action: _} = preview} ->
+        {:noreply,
+         assign(socket,
+           modal: :impact,
+           preview: preview,
+           source_form: to_form(attrs, as: :source)
+         )}
+
       {:ok, source} when is_nil(socket.assigns.editing_source) and source.kind == "marketplace" ->
         start_sync(socket |> reset_modal() |> reload(), source.id)
 
@@ -277,8 +374,21 @@ defmodule Backplane.Admin.PluginsLive do
              )
          )}
 
-      {:error, changeset} ->
-        {:noreply, assign(socket, source_form: to_form(changeset, as: :source))}
+      {:error, :stale_source} ->
+        {:noreply,
+         assign(socket,
+           source_form: to_form(attrs, as: :source),
+           form_error: dgettext("errors", "This source has changed. Reopen it before saving.")
+         )}
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        form = to_form(attrs, as: :source, errors: changeset.errors)
+
+        {:noreply,
+         assign(socket,
+           source_form: form,
+           form_error: dgettext("errors", "Check the source settings and credential references.")
+         )}
     end
   end
 
@@ -288,14 +398,7 @@ defmodule Backplane.Admin.PluginsLive do
         finish(socket, {:error, :not_found}, "")
 
       source ->
-        finish(
-          socket,
-          Plugins.update_source(source, %{enabled: not source.enabled}),
-          if(source.enabled,
-            do: dgettext("admin", "Source and its plugins disabled"),
-            else: dgettext("admin", "Source enabled. Enable its plugins in Catalog.")
-          )
-        )
+        preview(socket, {:source, source, %{enabled: not source.enabled}})
     end
   end
 
@@ -313,21 +416,48 @@ defmodule Backplane.Admin.PluginsLive do
              dgettext("errors", "Built-in upstreams cannot be deleted.")
            )}
         else
-          finish(
-            socket,
-            Plugins.delete_source(source),
-            dgettext("admin", "Source and its plugins removed")
-          )
+          preview(socket, {:delete_source, source})
         end
     end
   end
 
   def handle_event("sync-source", %{"id" => id}, socket), do: start_sync(socket, id)
 
-  defp disable_preset_source(%{enabled: true} = source),
-    do: Plugins.update_source(source, %{enabled: false})
+  defp preview(socket, action) do
+    case Marketplaces.preview_change(action) do
+      {:ok, preview} ->
+        {:noreply, socket |> reset_modal() |> assign(modal: :impact, preview: preview)}
 
-  defp disable_preset_source(source), do: {:ok, source}
+      {:error, :source_disabled} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           dgettext("errors", "Enable the upstream before enabling its plugins.")
+         )}
+
+      _ ->
+        finish(socket, {:error, :invalid}, "")
+    end
+  end
+
+  defp impact_title({:plugins, ids, true}),
+    do: dgettext("admin", "Enable %{count} plugins", count: length(ids))
+
+  defp impact_title({:plugins, ids, false}),
+    do: dgettext("admin", "Disable %{count} plugins", count: length(ids))
+
+  defp impact_title({:delete_source, source}),
+    do: dgettext("admin", "Delete %{name}, all its plugins and versions", name: source.name)
+
+  defp impact_title({:source, source, %{enabled: false}}),
+    do: dgettext("admin", "Disable %{name} and its plugins", name: source.name)
+
+  defp impact_title({:source, source, %{enabled: true}}),
+    do: dgettext("admin", "Enable %{name} without re-enabling its plugins", name: source.name)
+
+  defp impact_title({:source, source, _}),
+    do: dgettext("admin", "Save changes to %{name}", name: source.name)
 
   defp upstream_rows(sources) do
     {builtin, custom} =
@@ -388,6 +518,8 @@ defmodule Backplane.Admin.PluginsLive do
   defp upstream_schedule(%{enabled: false}),
     do: dgettext("admin", "Source and plugins disabled")
 
+  defp upstream_schedule(%{sync_paused: true}), do: dgettext("admin", "Sync paused")
+
   defp upstream_schedule(%{interval_seconds: seconds})
        when is_integer(seconds) and rem(seconds, 3_600) == 0 do
     dngettext(
@@ -416,6 +548,7 @@ defmodule Backplane.Admin.PluginsLive do
       status: source.status,
       priority: source.priority,
       enabled: source.enabled,
+      sync_paused: source.sync_paused,
       interval_seconds: source.interval_seconds,
       last_success_at: source.last_success_at,
       diagnostics: source.diagnostics
@@ -471,6 +604,7 @@ defmodule Backplane.Admin.PluginsLive do
   defp reset_modal(socket) do
     assign(socket,
       modal: nil,
+      preview: nil,
       form_error: nil,
       editing_source: nil,
       diagnostics_source: nil,
@@ -501,6 +635,7 @@ defmodule Backplane.Admin.PluginsLive do
     assign(socket,
       detail_name: manifest["name"] || plugin.name,
       description: manifest["description"],
+      builds: if(release, do: Backplane.Plugins.Builds.list(release.id), else: []),
       contents: if(release, do: PluginContents.read(release), else: :no_release),
       metadata: Enum.reject(metadata, fn {_label, value} -> value in [nil, ""] end)
     )
@@ -963,6 +1098,9 @@ defmodule Backplane.Admin.PluginsLive do
             </.dm_btn>
           </.dm_tooltip>
         </div>
+        <.dm_btn :if={@live_action == :craft} variant="outline" navigate={~p"/plugins/marketplace/backplane/edit"}>{dgettext("admin", "Review marketplace")}</.dm_btn>
+        <.dm_btn :if={@live_action == :upstreams} variant="outline" navigate={~p"/plugins/upstreams/history"}>{dgettext("admin", "Sources and sync history")}</.dm_btn>
+        <.dm_btn :if={@selected} variant="outline" navigate={~p"/plugins/installations?#{[plugin_id: @selected.id]}"}>{dgettext("admin", "Managed installations")}</.dm_btn>
         <.dm_btn :if={@live_action == :craft} id="add-plugin" type="button" variant="primary" navigate={~p"/plugins/craft/new"}>{dgettext("common", "Add")}</.dm_btn>
         <.dm_btn :if={@live_action == :upstreams} id="add-plugin-source" type="button" variant="primary" phx-click={JS.push("add-source") |> JS.push_focus()}>{dgettext("admin", "Add upstream")}</.dm_btn>
         <div :if={@live_action == :marketplace} class="flex flex-wrap items-center gap-2">
@@ -1050,6 +1188,7 @@ defmodule Backplane.Admin.PluginsLive do
         <% end %>
       </section>
 
+      <Backplane.Admin.Components.PluginBuilds.composition :if={@live_action == :show} builds={@builds} />
       <section :if={@live_action == :show} id="plugin-metadata" aria-labelledby="plugin-metadata-heading" class="min-w-0 space-y-2">
         <h2 id="plugin-metadata-heading" class="text-lg font-semibold">{dgettext("admin", "Metadata")}</h2>
         <dl class="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
@@ -1135,14 +1274,17 @@ defmodule Backplane.Admin.PluginsLive do
                 <.dm_tooltip :if={row.persisted} :let={attrs} content={dgettext("common", "Edit")} position="bottom">
                   <.dm_btn {attrs} id={"edit-source-#{row.source_id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"Edit #{row.name} source"} phx-click={JS.push("edit-source", value: %{id: row.source_id}) |> JS.push_focus()}><.dm_icon name="ui:edit" class="h-4 w-4" /></.dm_btn>
                 </.dm_tooltip>
+                <.dm_btn :if={row.persisted} type="button" size="xs" variant="outline" id={"pause-source-#{row.source_id}"} phx-click="pause-source" phx-value-id={row.source_id} phx-value-paused={to_string(!row.sync_paused)}>
+                  {if row.sync_paused, do: dgettext("admin", "Resume sync"), else: dgettext("admin", "Pause sync")}
+                </.dm_btn>
                 <.dm_tooltip :let={attrs} content={if row.enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
                   <.dm_btn {attrs} id={if row.persisted, do: "toggle-source-#{row.source_id}", else: "toggle-preset-#{row.preset_id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"#{if row.enabled, do: "Disable", else: "Enable"} #{row.name} source"} phx-click={if row.persisted, do: "toggle-source", else: "toggle-preset"} phx-value-id={row.source_id || row.preset_id}><.dm_icon name={if row.enabled, do: "ui:disable", else: "ui:enable"} class="h-4 w-4" /></.dm_btn>
                 </.dm_tooltip>
                 <.dm_tooltip :let={attrs} content={dgettext("admin", "Sync now")} position="bottom">
-                  <.dm_btn {attrs} id={if row.persisted, do: "sync-source-#{row.source_id}", else: "sync-preset-#{row.preset_id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"Sync #{row.name} source"} phx-click={if row.persisted, do: "sync-source", else: "sync-preset"} phx-value-id={row.source_id || row.preset_id} disabled={row.persisted and (not row.enabled or row.source_id in @busy)}><.dm_icon name="ui:sync" class={["h-4 w-4", row.persisted and row.source_id in @busy && "motion-safe:animate-spin"]} /></.dm_btn>
+                  <.dm_btn {attrs} id={if row.persisted, do: "sync-source-#{row.source_id}", else: "sync-preset-#{row.preset_id}"} type="button" size="xs" shape="circle" variant="outline" aria-label={"Sync #{row.name} source"} phx-click={if row.persisted, do: "sync-source", else: "sync-preset"} phx-value-id={row.source_id || row.preset_id} disabled={row.persisted and (not row.enabled or row.sync_paused or row.source_id in @busy)}><.dm_icon name="ui:sync" class={["h-4 w-4", row.persisted and row.source_id in @busy && "motion-safe:animate-spin"]} /></.dm_btn>
                 </.dm_tooltip>
                 <.dm_tooltip :if={row.persisted and not row.builtin} :let={attrs} content={dgettext("common", "Delete")} position="bottom">
-                  <.dm_btn {attrs} id={"delete-source-#{row.source_id}"} type="button" size="xs" shape="circle" variant="error" aria-label={"Delete #{row.name} source"} phx-click="delete-source" phx-value-id={row.source_id} confirm={"Delete #{row.name}, its plugins and all their versions?"}><.dm_icon name="ui:trash" class="h-4 w-4" /></.dm_btn>
+                  <.dm_btn {attrs} id={"delete-source-#{row.source_id}"} type="button" size="xs" shape="circle" variant="error" aria-label={"Delete #{row.name} source"} phx-click="delete-source" phx-value-id={row.source_id}><.dm_icon name="ui:trash" class="h-4 w-4" /></.dm_btn>
                 </.dm_tooltip>
               </div>
             </:col>
@@ -1151,6 +1293,24 @@ defmodule Backplane.Admin.PluginsLive do
         <.pagination id="sources-pagination" event="table-page" page={@list_page.page} page_size={@list_page.page_size} total={@list_page.total} />
       </div>
 
+      <.dm_modal :if={@modal == :impact} id="availability-impact" size="lg" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
+        <:title>{impact_title(@preview.action)}</:title>
+        <:body>
+        <p :if={match?({:delete_source, _}, @preview.action)} class="mb-3 text-error">
+          {dgettext("admin", "Deletion is permanent. Choose Delete and revoke to request that managed targets disable their copies on reconnect. External copies and running sessions may remain.")}
+        </p>
+        <Backplane.Admin.MarketplacePreview.impact preview={@preview} />
+        </:body>
+        <:footer>
+          <.dm_btn type="button" variant="ghost" phx-click="cancel">{dgettext("common", "Cancel")}</.dm_btn>
+          <.dm_btn id="confirm-impact" type="button" variant="primary" phx-click="confirm-impact" phx-disable-with={dgettext("admin", "Saving...")}>
+            {if match?({:delete_source, _}, @preview.action), do: dgettext("admin", "Delete only"), else: dgettext("common", "Confirm")}
+          </.dm_btn>
+          <.dm_btn :if={match?({:delete_source, _}, @preview.action) and @preview.assignments != []} id="confirm-and-revoke" type="button" variant="error" phx-click="confirm-impact" phx-value-revoke="true" phx-disable-with={dgettext("admin", "Saving...")}>
+            {dgettext("admin", "Delete and revoke")}
+          </.dm_btn>
+        </:footer>
+      </.dm_modal>
       <.source_diagnostics_modal :if={@modal == :diagnostics and @diagnostics_source} source={@diagnostics_source} />
 
       <.dm_modal :if={@modal == :source} id="plugin-modal" size="xl" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
@@ -1165,6 +1325,7 @@ defmodule Backplane.Admin.PluginsLive do
             <.dm_input field={@source_form[:path]} label={dgettext("admin", "Marketplace manifest path (optional)")} helper={dgettext("admin", "Leave empty to discover the marketplace manifest. For a plugin repository, enter its plugin directory.")} />
             <.dm_select field={@source_form[:kind]} label={dgettext("admin", "Source type")} value={@source_form[:kind].value || "marketplace"} options={[{"marketplace", dgettext("admin", "Plugin marketplace")}, {"plugin", dgettext("admin", "Single plugin repository / subdirectory")}]} />
             <.dm_select field={@source_form[:credential_name]} label={dgettext("admin", "Vault credential (optional)")} prompt={dgettext("admin", "Public repository")} options={@credentials} />
+            <.dm_input field={@source_form[:repository_credentials]} label={dgettext("admin", "Repository credentials (JSON)")} helper={dgettext("admin", "Map exact HTTPS repository URLs to Vault credential names. Leave empty for anonymous child repositories. Never enter tokens.")} />
             <.dm_input field={@source_form[:priority]} type="number" label={dgettext("admin", "Source priority")} helper={dgettext("admin", "Lower numbers win when selected plugins share a name. Local plugins have priority 100 and win ties.")} value={@source_form[:priority].value || 100} min="0" required />
             <.dm_input field={@source_form[:interval_seconds]} type="number" label={dgettext("admin", "Sync interval (seconds, minimum 1 hour)")} value={@source_form[:interval_seconds].value || 3600} min="3600" />
             <.dm_checkbox field={@source_form[:auto_publish]} label={dgettext("admin", "Automatically publish valid synchronized candidates")} checked={@source_form[:auto_publish].value in [true, "true"]} />

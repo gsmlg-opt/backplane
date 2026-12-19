@@ -6,12 +6,12 @@ defmodule Backplane.Plugins.DiscoveryTest do
 
   defmodule CountingGit do
     def snapshot_with_metadata(url, ref, opts) do
-      send(self(), {:snapshot, Keyword.get(opts, :paths)})
+      send(Keyword.fetch!(opts, :observer), {:snapshot, Keyword.get(opts, :paths)})
       Backplane.Plugins.Git.snapshot_with_metadata(url, ref, opts)
     end
 
     def snapshots_with_metadata(url, ref, paths, opts) do
-      send(self(), {:batch, ref, paths})
+      send(Keyword.fetch!(opts, :observer), {:batch, ref, paths})
       Backplane.Plugins.Git.snapshots_with_metadata(url, ref, paths, opts)
     end
   end
@@ -44,7 +44,11 @@ defmodule Backplane.Plugins.DiscoveryTest do
   test "each sync pins the catalog revision and imports all entries including later additions",
        %{source: source, directory: directory, commit: commit} do
     assert {:ok, %{releases: first, diagnostics: []}} =
-             Plugins.sync_source(source.id, allow_local: true, adapter: CountingGit)
+             Plugins.sync_source(source.id,
+               allow_local: true,
+               adapter: CountingGit,
+               observer: self()
+             )
 
     assert_received {:snapshot,
                      [
@@ -74,6 +78,38 @@ defmodule Backplane.Plugins.DiscoveryTest do
 
     assert Enum.map(releases, & &1.manifest["name"]) == ["one", "two", "three"]
     assert Enum.all?(releases, &(&1.source_commit == newer))
+  end
+
+  test "the same commit reuses only successfully validated entries and reapplies publication",
+       %{source: source, commit: commit} do
+    opts = [allow_local: true, adapter: CountingGit, observer: self()]
+    assert {:ok, %{releases: first}} = Plugins.sync_source(source.id, opts)
+    assert_received {:batch, ^commit, _}
+
+    original = hd(first)
+    alternate_files = %{"plugin.json" => original.raw_manifest, "assets/marker" => "alternate"}
+
+    {:ok, alternate} =
+      Plugins.import_files(alternate_files, %{
+        identity: "source:#{source.id}/one",
+        source_id: source.id,
+        source_commit: "alternate"
+      })
+
+    assert {:ok, _} = Plugins.publish_release(alternate.id)
+    assert {:ok, before} = Plugins.resolve(original.plugin_id)
+    assert before.release_id == alternate.id
+
+    assert {:ok, %{releases: second}} = Plugins.sync_source(source.id, opts)
+    refute_received {:batch, ^commit, _}
+    assert Enum.map(first, & &1.id) == Enum.map(second, & &1.id)
+    assert {:ok, selected} = Plugins.resolve(original.plugin_id)
+    assert selected.release_id == original.id
+
+    {:ok, _} = Plugins.update_source(source, %{name: "changed"})
+    assert {:ok, %{releases: third}} = Plugins.sync_source(source.id, opts)
+    assert_received {:batch, ^commit, _}
+    assert Enum.map(first, & &1.id) == Enum.map(third, & &1.id)
   end
 
   test "the agents index takes precedence and a Claude marketplace is discovered as a fallback",

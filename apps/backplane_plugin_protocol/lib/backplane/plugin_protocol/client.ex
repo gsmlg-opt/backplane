@@ -26,6 +26,42 @@ defmodule Backplane.PluginProtocol.Client do
   def catalog(client, opts \\ []), do: json_request(client, "/catalog", opts)
   def resolve(client, params \\ []), do: json_request(client, "/resolve", params)
 
+  @doc "Opt into generation receipts and authenticated, independent revocation delivery."
+  def managed_installations(client) do
+    headers = [{"x-backplane-capabilities", "managed-installations-v1"} | client.headers]
+    managed_page(%{client | headers: headers}, nil, [])
+  end
+
+  defp managed_page(client, cursor, previous) do
+    headers =
+      if cursor,
+        do: [{"x-backplane-revocation-cursor", cursor} | client.headers],
+        else: client.headers
+
+    with {:ok, page} <- request(%{client | headers: headers}, :get, "/installations") do
+      case {page["next_revocation_cursor"], page["revocations"]} do
+        {nil, nil} when is_nil(cursor) ->
+          {:ok, page}
+
+        {nil, rows} when is_list(rows) ->
+          {:ok, Map.put(page, "revocations", Enum.reverse(previous, rows))}
+
+        {next, rows}
+        when is_binary(next) and byte_size(next) == 36 and is_list(rows) and
+               (is_nil(cursor) or next > cursor) ->
+          if Regex.match?(~r/\A[0-9a-f-]{36}\z/, next) and
+               match?(%{"id" => ^next}, List.last(rows)) do
+            managed_page(client, next, Enum.reverse(rows, previous))
+          else
+            {:error, :invalid_cursor}
+          end
+
+        _ ->
+          {:error, :invalid_cursor}
+      end
+    end
+  end
+
   @doc "Downloads, verifies SHA-256, safely unpacks and loads the exact artifact."
   def download(client, digest, opts \\ []) do
     with true <- is_binary(digest) and Regex.match?(~r/\A[0-9a-f]{64}\z/, digest),

@@ -182,6 +182,53 @@ defmodule Backplane.HostAgent.InstallerTest do
   end
 
   @tag :tmp_dir
+  test "bundle limits apply to the whole transfer and cleanup survives a killed installer", %{
+    tmp_dir: tmp
+  } do
+    archive = skill_archive(tmp, "repo-review", "# Skill")
+    skill = archive_skill(archive)
+    config = archive_config(tmp, Path.join(tmp, "target"), archive)
+
+    assert {:error, :bundle_too_large} =
+             Installer.install(
+               skill,
+               Map.merge(config, %{bundle_chunk_size: 8, bundle_byte_limit: 10})
+             )
+
+    assert File.ls!(config.work_dir) == []
+
+    huge = fn _, _, _, _ -> {:ok, %{"chunk_count" => 100_000_000}} end
+    assert {:error, :bundle_too_large} = Installer.install(skill, %{config | bundle_fun: huge})
+
+    blocked = fn _, _, _, _ -> Process.sleep(:infinity) end
+
+    assert {:error, :bundle_timeout} =
+             Installer.install(
+               skill,
+               Map.merge(config, %{bundle_timeout_ms: 50, bundle_fun: blocked})
+             )
+
+    assert File.ls!(config.work_dir) == []
+
+    parent = self()
+
+    wait = fn _, _, _, _ ->
+      send(parent, :downloading)
+      Process.sleep(:infinity)
+    end
+
+    pid = spawn(fn -> Installer.install(skill, %{config | bundle_fun: wait}) end)
+    assert_receive :downloading, 2_000
+    assert [_] = File.ls!(config.work_dir)
+    Process.exit(pid, :kill)
+
+    assert Enum.any?(1..100, fn _ ->
+             Process.sleep(10)
+             File.ls!(config.work_dir) == []
+           end)
+  end
+
+  @tag :tmp_dir
   test "does not install archive with mismatched checksum", %{tmp_dir: tmp_dir} do
     archive = skill_archive(tmp_dir, "repo-review", "# Repo Review")
     target = Path.join(tmp_dir, "target")

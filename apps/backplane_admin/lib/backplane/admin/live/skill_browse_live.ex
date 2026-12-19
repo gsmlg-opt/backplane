@@ -901,6 +901,8 @@ defmodule Backplane.Admin.SkillBrowseLive do
         </div>
       </header>
 
+      <.live_component :if={@selected_skill} module={Backplane.Admin.Components.PluginSkillUsage} id="skill-usage" skill={@selected_skill} />
+
       <p :if={@preview == nil} role="status" class="text-sm text-on-surface-variant">
         {dgettext("admin", "Loading skill…")}
       </p>

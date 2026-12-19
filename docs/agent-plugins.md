@@ -1,5 +1,7 @@
 # Agent Plugins：发布、同步、安装与会话执行
 
+管理已有 Skill、检查打包版本或升级服务时，请先看[版本管理与升级指南](skill-plugin-management.md)。
+
 ## 在 Backplane 发布自己的插件市场
 
 **Plugins → Marketplace**（`/plugins/marketplace`）列出本实例市场当前提供的插件、固定版本和来源。点击插件名可以查看该固定版本包含的组件。点击 **Connect a client** 查看 Git 地址及客户端接入说明。
@@ -13,9 +15,9 @@
 
 ## 管理插件和版本
 
-在 **Plugins → Catalog**（`/plugins`）可以看到本地创建和上游同步的插件，每页 25 项。**Plugin** 列显示插件名，**Source** 列显示上游来源名或本地发布者。逐行勾选，或用表头复选框选中或清空当前页。翻页保留已勾选的插件。点击 **Enable selected** 或 **Disable selected**，即可批量启用或停用各页已勾选的插件。停用后，全局 registry 和各市场停止提供该插件。停用期间配置页隐藏该插件，发布其他选择会保留其原有市场版本。重新启用后按原有 channel 或市场选择恢复分发。
+在 **Plugins → Catalog**（`/plugins`）可以看到本地创建和上游同步的插件，默认每页 20 项。**Plugin** 列显示插件名，**Source** 列显示上游来源名或本地发布者。逐行勾选，或用表头复选框选中或清空当前页。翻页保留已勾选的插件。点击 **Enable selected** 或 **Disable selected**，即可批量启用或停用各页已勾选的插件。停用后，全局 registry 和各市场停止提供该插件。停用期间配置页隐藏该插件，发布其他选择会保留其原有市场版本。重新启用后按原有 channel 或市场选择恢复分发。
 
-在 **Plugins → Upstreams** 可配置来源优先级，默认 100，数字越小越优先。同优先级下先选本地插件，再按插件 identity 排序。排序使用所选版本 manifest 中的名称。优先来源失效后，市场会自动提供下一个已勾选且可用的同名版本。停用来源会停用其全部插件；重新启用来源后，可在 Catalog 逐个或批量启用。删除来源会删除其插件、版本、市场选择、channel 和服务端安装记录。
+在 **Plugins → Upstreams** 可配置来源优先级，默认 100，数字越小越优先。同优先级下先选本地插件，再按插件 identity 排序。排序使用所选版本 manifest 中的名称。优先来源失效后，市场会自动提供下一个已勾选且可用的同名版本。停用来源会停用其全部插件；重新启用来源后，可在 Catalog 逐个或批量启用。删除来源会删除其插件、版本、市场选择、channel 和服务端安装记录。**Delete only** 保留客户端副本。要让已配置的托管客户端在重连后停用旧副本，请在预览页明确选择 **Delete and revoke**。
 
 点击插件名进入详情。**Contents** 按类型列出包里的技能、MCP 服务、Hooks 等组件，只显示有内容的类别。**Metadata** 显示来源、版本、作者和许可证等信息。详情默认展示 `stable` 指向的包；尚无 `stable` 时展示最近导入的包。
 
@@ -23,7 +25,7 @@
 
 在 **Plugins → Craft**（`/plugins/craft`）点击 **Add** 进入独立创建页（`/plugins/craft/new`）。按名称勾选所需的 Skill，可多选；每个新选的 Skill 都固定到其当前 revision。可按需加入主 MCP Hub 或已启用的命名 MCP 端点，也可直接导入完整的插件归档。新插件自动使用本地发布者 `local`。需要限定工具前缀时，先在 **System → Endpoints** 配置命名端点。高级配置支持自定义 manifest 和 MCP JSON，托管 MCP 地址使用公共 API origin，认证信息由客户端提供。
 
-点击已有本地插件的 **New version** 进入 `/plugins/craft/:id/versions/new`。表单读取当时最新版本的包和 MCP 配置，保留原先勾选的 Skill 及其固定 revision。保存后基于打开表单时的 release 生成同一插件的新候选版本。要让 agent 获取新版本，在对应 Marketplace 重新选定并发布。
+点击已有本地插件的 **New version** 进入 `/plugins/craft/:id/versions/new`。先选择基础 release。同一 release 有多条构建记录时，还要选择具体的 build。默认保留包内已有的 Skill 和 MCP 配置。对需要升级的路径勾选 **Update**，点击 **Compare** 检查文件和权限变化，再用 **Create candidate** 保存候选版本。要让市场用户获取新版本，在对应 Marketplace 选择新版本，核对预览后发布。[查看构建记录和版本选择规则](plugin-builds.md)
 
 ## 将市场配置给 agent
 
@@ -140,8 +142,8 @@ manifest 越界拒绝插件，skill/MCP 越界仅影响对应组件，其他资�
 
 Git 来源先把 ref 解析为 commit。同步市场时，从该 commit 读取索引和索引引用的本地目录，跨仓库条目各自固定 commit。每个版本的 provenance 同时记录市场 commit 和插件仓库。一个条目导入失败时会按索引位置记录诊断，其他有效条目继续导入。来源重新同步会保留已有版本；从上游索引移除插件也不会删除已导入的版本。已有来源升级后会在下次同步时读取整个市场。
 
-`Scheduler` 每 30 秒检查到期来源，每个来源配置自己的间隔，最短 60 秒；停用来源不参与定时同步。
-手动同步仍可使用。HTTPS Git 来源可引用 vault 凭证；Git 命令关闭交互认证和 hooks，
+`Scheduler` 每 30 秒检查到期来源，每个来源的同步间隔至少 3600 秒。暂停同步会阻止手动和定时同步，保留已有分发。停用来源还会停用已有插件。
+HTTPS Git 来源可引用 vault 凭证，其他仓库须单独授权。详见[插件来源同步与运维](plugin-sync.md)。Git 命令关闭交互认证和 hooks，
 错误记录不包含原始输出或凭证。导入不会启动 MCP 或修改全局 gateway ToolRegistry。
 
 ## API 与认证

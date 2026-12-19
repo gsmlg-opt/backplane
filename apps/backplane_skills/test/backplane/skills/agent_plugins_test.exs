@@ -41,6 +41,20 @@ defmodule Backplane.Skills.AgentPluginsTest do
              AgentPlugins.list(entry())
   end
 
+  test "memory integration preserves an explicit false and never reroutes an online host" do
+    HTTP.Test.stub(__MODULE__, fn request ->
+      rpc = request.body |> IO.iodata_to_binary() |> Formata.JSON.decode!()
+      assert rpc["params"]["arguments"]["force"] == false
+      HTTP.Test.json(mcp_result(plugin_status("hermes", false)))
+    end)
+
+    params = %{"plugin" => "memory", "runtime" => "hermes", "force" => false}
+    assert {:ok, _} = AgentPlugins.install(entry(), params)
+
+    assert {:error, :not_connected} =
+             AgentPlugins.install(Map.put(entry(), :status, :online), params)
+  end
+
   test "installs and removes plugin through host-agent local MCP" do
     HTTP.Test.stub(__MODULE__, fn request ->
       rpc = request.body |> IO.iodata_to_binary() |> Formata.JSON.decode!()

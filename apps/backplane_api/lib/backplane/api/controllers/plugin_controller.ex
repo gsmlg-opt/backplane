@@ -2,6 +2,7 @@ defmodule Backplane.Api.PluginController do
   @moduledoc "Backplane registry APIs; Agent Plugins 1.0 specifies the package format."
   use Backplane.Api, :controller
   alias Backplane.Plugins
+  alias Backplane.Plugins.Installations
 
   def plugins(conn, _params),
     do:
@@ -164,7 +165,7 @@ defmodule Backplane.Api.PluginController do
     case Plugins.create_source(
            Map.take(
              params,
-             ~w(name url ref path kind credential_name auto_publish enabled priority interval_seconds)
+             ~w(name url ref path kind credential_name repository_credentials outbound_proxy_id sync_paused auto_publish enabled priority interval_seconds)
            )
          ) do
       {:ok, source} -> json(conn |> put_status(201), source_json(source))
@@ -181,7 +182,7 @@ defmodule Backplane.Api.PluginController do
         attrs =
           Map.take(
             params,
-            ~w(name url ref path kind credential_name auto_publish enabled priority interval_seconds)
+            ~w(name url ref path kind credential_name repository_credentials outbound_proxy_id sync_paused auto_publish enabled priority interval_seconds)
           )
 
         case Plugins.update_source(source, attrs) do
@@ -191,13 +192,13 @@ defmodule Backplane.Api.PluginController do
     end
   end
 
-  def delete_source(conn, %{"id" => id}) do
+  def delete_source(conn, %{"id" => id} = params) do
     case Plugins.get_source(id) do
       nil ->
         error(conn, 404, "not_found")
 
       source ->
-        case Plugins.delete_source(source) do
+        case Plugins.delete_source(source, revoke: params["revoke"] in [true, "true"]) do
           {:ok, _} -> send_resp(conn, 204, "")
           _ -> error(conn, 422, "source_delete_failed")
         end
@@ -220,17 +221,41 @@ defmodule Backplane.Api.PluginController do
   end
 
   defp source_error(conn, :not_found), do: error(conn, 404, "not_found")
+  defp source_error(conn, :source_paused), do: error(conn, 409, "source_paused")
+
+  defp source_error(conn, :sync_busy),
+    do: error(put_resp_header(conn, "retry-after", "30"), 429, "sync_busy")
+
   defp source_error(conn, _reason), do: error(conn, 422, "source_sync_failed")
 
   def installations(conn, _params) do
-    opts =
-      case target(conn) do
-        :operator -> []
-        target -> [target: target]
-      end
+    case {target(conn), get_req_header(conn, "x-backplane-capabilities")} do
+      {client, ["managed-installations-v1"]} when is_binary(client) ->
+        cursor = List.first(get_req_header(conn, "x-backplane-revocation-cursor"))
 
-    json(conn, %{data: Enum.map(Plugins.list_installations(opts), &installation_json/1)})
+        case Installations.pending(client, cursor) do
+          {:ok, rows, next} ->
+            # Fetch assignments after all retirements so no retired instance can
+            # also be enabled by the same poll.
+            json(conn, %{
+              data: if(next, do: [], else: desired(target: client)),
+              revocations: Enum.map(rows, &revocation_json/1),
+              next_revocation_cursor: next
+            })
+
+          {:error, :invalid_cursor} ->
+            error(conn, 400, "invalid_cursor")
+        end
+
+      {:operator, _} ->
+        json(conn, %{data: desired([])})
+
+      {client, _} ->
+        json(conn, %{data: desired(target: client)})
+    end
   end
+
+  defp desired(opts), do: Enum.map(Plugins.list_installations(opts), &installation_json/1)
 
   def set_desired(
         conn,
@@ -246,24 +271,26 @@ defmodule Backplane.Api.PluginController do
   def set_desired(conn, _params), do: error(conn, 400, "invalid_installation")
 
   def report(conn, %{"id" => id} = params) do
-    installed = Plugins.get_installation(id)
-
-    cond do
-      is_nil(installed) ->
-        error(conn, 404, "not_found")
-
-      target(conn) not in [:operator, installed.target] ->
-        error(conn, 403, "wrong_installation_target")
-
-      true ->
-        attrs = Map.take(params, ~w(actual_release_id status actual_enabled components))
-
-        case Plugins.report_installation(id, attrs) do
-          {:ok, updated} -> json(conn, installation_json(updated))
-          _ -> error(conn, 422, "invalid_report")
-        end
+    case Installations.report(id, params, target(conn)) do
+      {:ok, updated} -> json(conn, installation_json(updated))
+      {:error, reason} -> report_error(conn, reason)
     end
   end
+
+  def report_revocation(conn, %{"id" => id} = params) do
+    with client when is_binary(client) <- target(conn),
+         {:ok, updated} <- Installations.acknowledge(id, params, client) do
+      json(conn, revocation_json(updated))
+    else
+      :operator -> report_error(conn, :wrong_target)
+      {:error, reason} -> report_error(conn, reason)
+    end
+  end
+
+  defp report_error(conn, :not_found), do: error(conn, 404, "not_found")
+  defp report_error(conn, :wrong_target), do: error(conn, 403, "wrong_installation_target")
+  defp report_error(conn, :stale_assignment), do: error(conn, 409, "stale_assignment")
+  defp report_error(conn, _), do: error(conn, 422, "invalid_report")
 
   defp target(%{assigns: %{resource_auth: %{kind: :open}}}), do: :operator
   defp target(%{assigns: %{resource_auth: %{client_id: id}}}), do: "client:" <> id
@@ -316,13 +343,20 @@ defmodule Backplane.Api.PluginController do
     do:
       Map.take(
         source,
-        ~w(id name url ref path kind auto_publish enabled priority interval_seconds status source_commit diagnostics last_attempt_at last_success_at)a
+        ~w(id name url ref path kind auto_publish enabled sync_paused priority interval_seconds next_retry_at failure_count status source_commit diagnostics last_attempt_at last_success_at)a
       )
 
-  defp installation_json(installed),
-    do:
-      Map.take(
-        installed,
-        ~w(id target plugin_id desired_release_id actual_release_id enabled actual_enabled status components reported_at)a
-      )
+  defp installation_json(installed) do
+    installed
+    |> Map.take(
+      ~w(id target plugin_id desired_release_id actual_release_id enabled actual_enabled status components diagnostics reported_at generation reported_generation confirmed_generation)a
+    )
+    |> Map.put(:assignment_id, installed.id)
+  end
+
+  defp revocation_json(revocation) do
+    revocation
+    |> Map.take(~w(id target plugin_id generation status)a)
+    |> Map.put(:assignment_id, revocation.id)
+  end
 end
