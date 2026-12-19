@@ -185,6 +185,49 @@ defmodule Backplane.HostAgent.ConfigTest do
     refute sample =~ "# http_port"
   end
 
+  test "generated configs keep capture enabled and require an opt-in for host snapshots" do
+    for {format, sample} <- [
+          {:yaml, Config.sample_yaml()},
+          {:toml, Config.sample_toml()}
+        ] do
+      assert {:ok, document} = Formata.decode(sample, format)
+      assert document["capture"]["enabled"] == true
+      assert document["capture"]["collectors"]["enabled"] == false
+
+      assert {:ok, config} = Config.from_document(document, "agent.#{format}")
+      assert config.capture.enabled
+      refute config.capture.collectors.enabled
+    end
+  end
+
+  test "collector opt-in is independent of capture and invalid values stay disabled" do
+    for capture_enabled <- [false, true],
+        collectors <- [nil, %{}, %{"enabled" => false}, %{"enabled" => "invalid"}] do
+      document = %{
+        "agent" => %{"host_id" => "collector-default"},
+        "capture" => %{"enabled" => capture_enabled, "collectors" => collectors}
+      }
+
+      assert {:ok, config} = Config.from_document(document, "agent.yaml")
+      assert config.capture.enabled == capture_enabled
+      refute config.capture.collectors.enabled
+    end
+
+    for capture_enabled <- [false, true], enabled <- [true, "true"] do
+      document = %{
+        "agent" => %{"host_id" => "collector-opt-in"},
+        "capture" => %{
+          "enabled" => capture_enabled,
+          "collectors" => %{"enabled" => enabled}
+        }
+      }
+
+      assert {:ok, config} = Config.from_document(document, "agent.yaml")
+      assert config.capture.enabled == capture_enabled
+      assert config.capture.collectors.enabled
+    end
+  end
+
   @tag :tmp_dir
   test "defaults memory config from work_dir when HTTP memory API is enabled", %{tmp_dir: tmp_dir} do
     work_dir = Path.join(tmp_dir, "work")
@@ -223,6 +266,8 @@ defmodule Backplane.HostAgent.ConfigTest do
              compaction_batch_size: 100
            }
 
+    refute config.capture.collectors.enabled
+
     assert config.telemetry == %{
              enabled: true,
              dir: Path.join(work_dir, "telemetry"),
@@ -251,7 +296,7 @@ defmodule Backplane.HostAgent.ConfigTest do
     assert {:ok, %{capture: %{collectors: defaults}}} = Config.load(config_path)
 
     assert defaults == %{
-             enabled: true,
+             enabled: false,
              interval_ms: 900_000,
              initial_delay_ms: 60_000,
              state_path: Path.join(work_dir, "memory/collector_state.json"),
@@ -271,6 +316,7 @@ defmodule Backplane.HostAgent.ConfigTest do
       enabled: true
       db_path: #{tmp_dir}/spool/capture.db
       collectors:
+        enabled: true
         interval_ms: 1000
         initial_delay_ms: 5
         git:

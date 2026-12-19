@@ -124,6 +124,7 @@ defmodule Backplane.HostAgent.Memory.Local do
     end
   end
 
+  @doc "Searches recallable records; include_inactive also includes legacy collector snapshots."
   @spec search(GenServer.server(), String.t(), map()) :: [map()]
   def search(store, query, filters \\ %{}) do
     terms =
@@ -143,7 +144,7 @@ defmodule Backplane.HostAgent.Memory.Local do
     limit = clamp(filters["limit"], 10, 50)
 
     where =
-      Enum.join(term_sql ++ filter_sql ++ status_clause(filters["include_inactive"]), " AND ")
+      Enum.join(term_sql ++ filter_sql ++ recall_clauses(filters["include_inactive"]), " AND ")
 
     rows =
       select_rows(
@@ -529,8 +530,11 @@ defmodule Backplane.HostAgent.Memory.Local do
     |> Enum.unzip()
   end
 
-  defp status_clause(true), do: []
-  defp status_clause(_), do: ["status = 'active'"]
+  # Keep legacy snapshots available through get/sync and explicit audit searches.
+  defp recall_clauses(true), do: []
+
+  defp recall_clauses(_),
+    do: ["status = 'active'", "(writer IS NULL OR writer != 'host_collector')"]
 
   defp where_sql(""), do: ""
   defp where_sql(where), do: "WHERE " <> where

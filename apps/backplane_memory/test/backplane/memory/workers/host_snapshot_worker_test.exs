@@ -1,29 +1,29 @@
 defmodule Backplane.Memory.Workers.HostSnapshotWorkerTest do
   use Backplane.Memory.DataCase, async: false
 
-  import ExUnit.CaptureLog
   import Backplane.Memory.IngestFixtures
 
-  alias Backplane.Memory.{Ingest, Records}
+  alias Backplane.Memory.Events.{Event, Store}
+  alias Backplane.Memory.HostSnapshots.State
+  alias Backplane.Memory.Workers.{DistillWorker, EmbedRecordsWorker, HostSnapshotWorker}
+  alias Backplane.Memory.{Ingest, Record, Records}
 
-  defp unique(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
-
-  defp snapshot_event(host, payload, key \\ nil) do
-    occurred_at = DateTime.utc_now() |> DateTime.add(-60) |> DateTime.to_iso8601()
-
+  defp snapshot(host, n) do
     valid_event(%{
-      "event_id" => Ecto.UUID.generate(),
       "host_id" => host,
       "agent_id" => "host-collector",
       "client_id" => "host_collector",
       "integration" => "host_collector",
       "event_type" => "host.snapshot.collected",
-      "occurred_at" => occurred_at,
-      "idempotency_key" => key || unique("host_collector:launchd"),
-      "payload" => payload
+      "idempotency_key" => "host_collector:host:local:#{n}",
+      "payload" => %{
+        "collector" => "host",
+        "unit" => "local",
+        "complete" => true,
+        "items" => [%{"hostname" => host, "listening" => [%{"port" => 4000 + n}]}]
+      }
     })
-    |> Map.delete("session_id")
-    |> Map.delete("sequence")
+    |> Map.drop(["session_id", "sequence"])
   end
 
   defp ingest(host, events) do
@@ -37,106 +37,89 @@ defmodule Backplane.Memory.Workers.HostSnapshotWorkerTest do
     results
   end
 
-  defp launchd_payload(labels) do
-    %{
-      "collector" => "launchd",
-      "unit" => "local",
-      "complete" => true,
-      "items" => Enum.map(labels, &%{"label" => &1})
-    }
-  end
-
-  defp host_facts(host),
-    do: Enum.filter(Records.list(%{"host_id" => host}), &(&1.writer == "host_collector"))
-
-  test "accepted snapshot is applied by the worker as host_collector facts" do
-    Styx.Testing.with_testing_mode(:manual, fn ->
-      host = unique("snap-host")
-      event = snapshot_event(host, launchd_payload(["com.example.a"]))
-
-      assert [%{"status" => "accepted"}] = ingest(host, [event])
-      assert host_facts(host) == []
-
-      assert %{success: successes, failure: 0} = Styx.drain_queue(queue: :memory)
-      assert successes >= 1
-
-      assert [%{property: "launchd_job", content: content}] = host_facts(host)
-      assert content =~ "com.example.a"
-    end)
-  end
-
-  test "a duplicate upload is reported duplicate and enqueues nothing new" do
-    Styx.Testing.with_testing_mode(:manual, fn ->
-      host = unique("dup-host")
-      key = unique("host_collector:launchd:local")
-      event = snapshot_event(host, launchd_payload(["com.example.a"]), key)
-
-      assert [%{"status" => "accepted"}] = ingest(host, [event])
-      Styx.drain_queue(queue: :memory)
-
-      assert [%{"status" => "duplicate"}] = ingest(host, [event])
-      assert %{success: 0, failure: 0} = Styx.drain_queue(queue: :memory)
-      assert [_one] = host_facts(host)
-    end)
-  end
-
-  test "an invalid payload cancels the job, logs a warning and writes no records" do
-    Styx.Testing.with_testing_mode(:manual, fn ->
-      host = unique("bad-host")
-      event = snapshot_event(host, %{"collector" => "nope", "unit" => "local"})
-
-      assert [%{"status" => "accepted"}] = ingest(host, [event])
-
-      log = capture_log(fn -> Styx.drain_queue(queue: :memory) end)
-
-      assert log =~ "unknown_collector"
-      assert host_facts(host) == []
-    end)
-  end
-
-  test "an invalid host_label or unscanned value cancels the job" do
-    for {field, value, reason} <- [
-          {"host_label", " ", "invalid_host_label"},
-          {"unscanned", "/srv", "invalid_unscanned"}
-        ] do
-      Styx.Testing.with_testing_mode(:manual, fn ->
-        host = unique("bad-host")
-        event = snapshot_event(host, Map.put(launchd_payload(["a.job"]), field, value))
-
-        assert [%{"status" => "accepted"}] = ingest(host, [event])
-
-        log = capture_log(fn -> Styx.drain_queue(queue: :memory) end)
-
-        assert log =~ "rejected: #{reason}"
-        assert host_facts(host) == []
-      end)
+  defp assert_no_promotion(host) do
+    for worker <- [HostSnapshotWorker, EmbedRecordsWorker, DistillWorker] do
+      Styx.Testing.refute_enqueued(repo(), worker: worker)
     end
+
+    refute repo().exists?(from(r in Record, where: r.host_id == ^host))
+    refute repo().exists?(from(s in State, where: s.host_id == ^host))
   end
 
-  test "a single-event append also enqueues the worker" do
+  test "changed snapshots and offline replays persist only as events with stable ACKs" do
     Styx.Testing.with_testing_mode(:manual, fn ->
-      host = unique("single-host")
+      host = Ecto.UUID.generate()
+      events = Enum.map(1..100, &snapshot(host, &1))
+      accepted = ingest(host, events)
 
-      assert {:ok, _event} =
-               Backplane.Memory.Events.Store.append(%{
+      assert length(accepted) == 100
+      assert Enum.all?(accepted, &(&1["status"] == "accepted"))
+      assert Enum.map(accepted, & &1["event_id"]) == Enum.map(events, & &1["event_id"])
+
+      assert ingest(host, Enum.reverse(events)) ==
+               Enum.map(Enum.reverse(accepted), &Map.put(&1, "status", "duplicate"))
+
+      assert repo().aggregate(from(e in Event, where: e.host_id == ^host), :count) == 100
+      assert_no_promotion(host)
+    end)
+  end
+
+  test "snapshots preserve per-event ACKs alongside regular session events and invalid inputs" do
+    Styx.Testing.with_testing_mode(:manual, fn ->
+      host = Ecto.UUID.generate()
+      regular = valid_event(%{"host_id" => host})
+      invalid = Map.put(snapshot(host, 2), "payload_hash", "bad")
+
+      assert [
+               %{"status" => "accepted", "server_event_id" => id},
+               %{"status" => "rejected", "retryable" => false},
+               %{"status" => "accepted", "server_event_id" => regular_id}
+             ] = ingest(host, [snapshot(host, 1), invalid, regular])
+
+      assert repo().get!(Event, id).event_type == "host.snapshot.collected"
+      assert repo().get!(Event, regular_id).session_id == regular["session_id"]
+      assert_no_promotion(host)
+    end)
+  end
+
+  test "single-event appends do not enqueue jobs and previously queued retries are inert" do
+    Styx.Testing.with_testing_mode(:manual, fn ->
+      host = Ecto.UUID.generate()
+
+      assert {:ok, event} =
+               Store.append(%{
                  stream_id: "host_collector:#{host}",
                  event_type: "host.snapshot.collected",
                  host_id: host,
                  agent_id: "host-collector",
                  integration: "host_collector",
-                 payload: launchd_payload(["com.example.single"]),
-                 occurred_at: DateTime.add(DateTime.utc_now(), -60)
+                 payload: snapshot(host, 1)["payload"],
+                 occurred_at: DateTime.utc_now()
                })
 
-      assert %{success: 1, failure: 0} = Styx.drain_queue(queue: :memory)
-      assert [%{property: "launchd_job"}] = host_facts(host)
-    end)
-  end
+      assert_no_promotion(host)
 
-  test "perform/1 ignores a missing event" do
-    assert :ok =
-             Backplane.Memory.Workers.HostSnapshotWorker.perform(%Styx.Job{
-               args: %{"event_id" => Ecto.UUID.generate()}
-             })
+      {:ok, memory} =
+        Records.remember(%{
+          "kind" => "fact",
+          "writer" => "user",
+          "host_id" => host,
+          "subjects" => [%{"type" => "host", "key" => host}],
+          "observed_at" => DateTime.add(event.occurred_at, -60),
+          "property" => "listening_ports",
+          "content" => "Obtain the port from configuration"
+        })
+
+      # Simulate a job persisted by a pre-upgrade gateway, then retries after upgrade.
+      assert {:ok, _} = %{"event_id" => event.id} |> HostSnapshotWorker.new() |> Styx.insert()
+      assert %{success: 1, failure: 0} = Styx.drain_queue(queue: :memory)
+
+      for id <- [event.id, Ecto.UUID.generate()] do
+        assert :ok = HostSnapshotWorker.perform(%Styx.Job{args: %{"event_id" => id}})
+      end
+
+      assert [^memory] = repo().all(from(r in Record, where: r.host_id == ^host))
+      assert {:cancel, :invalid_arguments} = HostSnapshotWorker.perform(%Styx.Job{args: %{}})
+    end)
   end
 end

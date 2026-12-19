@@ -35,6 +35,29 @@ defmodule Backplane.Memory.Records.SearchTest do
     r
   end
 
+  defp legacy_collector!(content, extra \\ %{}) do
+    host = "legacy-host-#{System.unique_integer([:positive])}"
+
+    attrs =
+      Map.merge(
+        %{
+          kind: "fact",
+          content: content,
+          writer: "host_collector",
+          integration: "host_collector",
+          host_id: host,
+          subjects: [%{"type" => "host", "key" => host}],
+          subject_keys: ["host:" <> host],
+          property: "host_snapshot",
+          observed_at: DateTime.utc_now()
+        },
+        extra
+      )
+
+    # Historical rows predate the write ban; never create them through remember/1.
+    repo().insert!(struct!(Record, attrs))
+  end
+
   defp ids(records), do: Enum.map(records, & &1.id)
 
   defp register!(provider, model) do
@@ -83,6 +106,159 @@ defmodule Backplane.Memory.Records.SearchTest do
     Application.delete_env(:backplane_memory, :embed_model)
     Application.delete_env(:backplane_memory, :embedding_http_options)
     assert Records.search("zzqq", %{}) == []
+  end
+
+  describe "historical host collectors" do
+    test "full-text recall excludes collectors before applying its limit" do
+      memory =
+        remember!("durable service memory", %{
+          "observed_at" => DateTime.add(DateTime.utc_now(), -3600, :second)
+        })
+
+      collector = legacy_collector!("durable service snapshot")
+
+      assert [memory.id] == ids(Records.search("durable service", %{"limit" => 1}))
+      assert repo().get!(Record, collector.id).status == "active"
+    end
+
+    test "page totals and offsets exclude collectors before pagination" do
+      older =
+        remember!("service knowledge", %{
+          "observed_at" => DateTime.add(DateTime.utc_now(), -7200, :second)
+        })
+
+      remember!("service knowledge", %{
+        "observed_at" => DateTime.add(DateTime.utc_now(), -3600, :second)
+      })
+
+      for n <- 1..3, do: legacy_collector!("service snapshot #{n}")
+
+      for query <- ["", "service"] do
+        assert %{records: [record], page: 2, total: 2} = Records.page(query, %{}, 2, 1, [])
+        assert record.id == older.id
+      end
+    end
+
+    test "explicit management filters preserve access and existing status semantics" do
+      memory = remember!("service knowledge")
+      collector = legacy_collector!("service snapshot")
+
+      forgotten =
+        legacy_collector!("service history", %{
+          status: "forgotten",
+          forgotten_reason: "kept for audit",
+          forgotten_at: DateTime.utc_now()
+        })
+
+      cases = [
+        {%{}, [memory.id]},
+        {%{"include_inactive" => false}, [memory.id]},
+        {%{"status" => nil}, [memory.id]},
+        {%{"writer" => "agent"}, [memory.id]},
+        {%{"writer" => "host_collector"}, [collector.id]},
+        {%{"writer" => ["agent", "host_collector"]}, [memory.id, collector.id]},
+        {%{"status" => "active"}, [memory.id, collector.id]},
+        {%{"status" => ["active"]}, [memory.id, collector.id]},
+        {%{"include_inactive" => true}, [memory.id, collector.id, forgotten.id]},
+        {%{"writer" => "host_collector", "status" => "forgotten"}, []},
+        {%{"include_inactive" => true, "writer" => "host_collector", "status" => "forgotten"},
+         [forgotten.id]}
+      ]
+
+      for {filters, expected} <- cases do
+        assert Enum.sort(ids(Records.search("service", filters))) == Enum.sort(expected)
+
+        assert %{records: records, total: total} = Records.page("service", filters, 1, 20, [])
+        assert Enum.sort(ids(records)) == Enum.sort(expected)
+        assert total == length(expected)
+      end
+    end
+
+    test "neither hybrid leg lets collectors fill its candidate window" do
+      semantic = remember!("semantic knowledge axis:7")
+      configure(&EmbeddingStub.plug/1)
+      assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+
+      Application.delete_env(:backplane_memory, :embed_model)
+
+      textual =
+        remember!("durable knowledge", %{
+          "observed_at" => DateTime.add(DateTime.utc_now(), -3600, :second)
+        })
+
+      configure(&EmbeddingStub.plug/1)
+      profile = Profile.current()
+
+      # Both legs take 50 candidates. These newer exact text matches are also
+      # nearer to the query vector than the eligible semantic-only record.
+      for n <- 1..51 do
+        legacy_collector!("durable host snapshot #{n}", %{
+          embedding: Pgvector.new(EmbeddingStub.vector(0)),
+          embedding_key: profile.key
+        })
+      end
+
+      assert [semantic.id] == ids(Records.search("zzqq", %{"limit" => 1}))
+      assert [textual.id] == ids(Records.search("durable", %{"limit" => 1}))
+
+      assert [%Record{writer: "host_collector"}] =
+               Records.search("zzqq", %{"writer" => "host_collector", "limit" => 1})
+    end
+
+    test "pending collectors neither consume the embedding batch nor call the provider" do
+      earlier = DateTime.add(DateTime.utc_now(), -3600, :second)
+
+      for n <- 1..51 do
+        legacy_collector!("old snapshot #{n}", %{inserted_at: earlier})
+      end
+
+      memory = remember!("knowledge to embed")
+
+      configure(fn request ->
+        params = Formata.JSON.decode!(IO.iodata_to_binary(request.body))
+        assert params["input"] == ["knowledge to embed"]
+        EmbeddingStub.plug(request)
+      end)
+
+      assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+      assert {Profile.current().key, 2560} == stored(memory)
+
+      assert repo().aggregate(
+               from(r in Record, where: r.writer == "host_collector" and not is_nil(r.embedding)),
+               :count,
+               :id
+             ) == 0
+
+      owner = self()
+
+      HTTP.Test.stub(EmbeddingStub, fn request ->
+        send(owner, :collector_embedding_request)
+        EmbeddingStub.plug(request)
+      end)
+
+      assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+      refute_received :collector_embedding_request
+    end
+
+    test "an in-flight response cannot update a record that is now a host collector" do
+      memory = remember!("in-flight knowledge")
+
+      repo().update_all(from(r in Record, where: r.id == ^memory.id),
+        set: [embedding_key: "legacy-profile", embedding: Pgvector.new([1.0, 0.5])]
+      )
+
+      configure(fn request ->
+        repo().update_all(from(r in Record, where: r.id == ^memory.id),
+          set: [writer: "host_collector", integration: "host_collector"]
+        )
+
+        EmbeddingStub.plug(request)
+      end)
+
+      assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+      assert {"legacy-profile", 2} == stored(memory)
+      assert repo().get!(Record, memory.id).writer == "host_collector"
+    end
   end
 
   describe "ranking" do
