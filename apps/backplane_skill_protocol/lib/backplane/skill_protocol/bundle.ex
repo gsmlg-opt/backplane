@@ -598,7 +598,7 @@ defmodule Backplane.SkillProtocol.Bundle do
           {:error, _reason} -> source_changed(:inventory_changed)
         end
       else
-        with true <- link_stat.type == :regular,
+        with :regular <- link_stat.type,
              :ok <-
                maximum(
                  link_stat.size,
@@ -620,9 +620,10 @@ defmodule Backplane.SkillProtocol.Bundle do
           {:ok, [{relative, bytes} | entries], [proof | evidence], count + 1,
            total + byte_size(bytes)}
         else
-          false -> error(:invalid_bundle, "bundle source contains unsupported filesystem entry")
+          false -> source_changed(:file_changed)
           {:error, %Error{} = error} -> {:error, error}
           {:error, _reason} -> source_changed(:file_changed)
+          _type -> error(:invalid_bundle, "bundle source contains unsupported filesystem entry")
         end
       end
     else

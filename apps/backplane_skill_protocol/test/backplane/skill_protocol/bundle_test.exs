@@ -285,6 +285,72 @@ defmodule Backplane.SkillProtocol.BundleTest do
     end
   end
 
+  test "pack reports same-size changes during a file read and releases staging", %{
+    tmp_dir: tmp_dir
+  } do
+    root = Path.join(tmp_dir, "packed-skill")
+    path = Path.join(root, "SKILL.md")
+    archive = Path.join(tmp_dir, "packed.tar.gz")
+    File.mkdir_p!(root)
+    content = skill_md("packed-skill")
+    timestamp = {{2020, 1, 1}, {0, 0, 0}}
+
+    for change <- [:mtime, :inode] do
+      File.write!(path, content <> "before")
+      File.touch!(path, timestamp)
+      checks = :atomics.new(1, [])
+
+      cancelled? = fn ->
+        # The first chunk check runs with SKILL.md open, after its initial lstat.
+        if :atomics.add_get(checks, 1, 1) == 3 do
+          case change do
+            :mtime ->
+              File.write!(path, content <> "edited")
+              File.touch!(path, {{2021, 1, 1}, {0, 0, 0}})
+
+            :inode ->
+              replacement = Path.join(tmp_dir, "replacement")
+              File.write!(replacement, content <> "edited")
+              File.touch!(replacement, timestamp)
+              File.rename!(replacement, path)
+          end
+        end
+
+        false
+      end
+
+      assert {:error,
+              %Error{
+                code: :source_changed,
+                phase: :bundle,
+                retryable: true,
+                context: %{change: :file_changed}
+              }} = Bundle.pack(root, archive, cancelled?: cancelled?)
+
+      assert File.read!(path) == content <> "edited"
+      refute File.exists?(archive)
+      assert pack_stages(tmp_dir, archive) == []
+    end
+  end
+
+  test "pack rejects a non-regular entry without suggesting a retry", %{tmp_dir: tmp_dir} do
+    root = Path.join(tmp_dir, "packed-skill")
+    archive = Path.join(tmp_dir, "packed.tar.gz")
+    File.mkdir_p!(root)
+    File.write!(Path.join(root, "SKILL.md"), skill_md("packed-skill"))
+    {_, 0} = System.cmd("mkfifo", [Path.join(root, "pipe")])
+
+    assert {:error,
+            %Error{
+              code: :invalid_bundle,
+              message: "bundle source contains unsupported filesystem entry",
+              retryable: false
+            }} = Bundle.pack(root, archive)
+
+    refute File.exists?(archive)
+    assert pack_stages(tmp_dir, archive) == []
+  end
+
   test "pack cancellation during collection removes staging and does not publish", %{
     tmp_dir: tmp_dir
   } do
