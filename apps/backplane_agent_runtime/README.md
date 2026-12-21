@@ -166,6 +166,25 @@ Terminal runs can remove exactly delivered receipt subsets with the
 Kernel command through the existing Store CAS boundary. It preserves the terminal
 outcome and execution evidence; a lost acknowledgement requires reloading the run.
 
+## Plugin server selection
+
+Pass an allowlist of exact server names from `mcp.json` when opening a plugin
+session. Each run can select different servers from the same installation.
+
+```elixir
+alias Backplane.AgentRuntime.Plugins.Session
+
+{:ok, session} =
+  Session.start_link(installation: installed, run_id: run_id, mcp_servers: ["echo"])
+```
+
+Omitting `:mcp_servers` activates every discovered server. An empty list starts
+none. Duplicate names select a server once and unknown names have no effect.
+Supply the option at most once as a list of nonempty strings. Invalid selections
+return `{:error, :invalid_plugin_session}` before activation. The full installation
+is still verified and all skills, resources and package diagnostics are retained.
+Excluded servers have no tools, activation errors or cleanup obligations.
+
 ## Plugin connection cleanup
 
 `Plugins.Session` activates an immutable installation for one run. Adapter start,

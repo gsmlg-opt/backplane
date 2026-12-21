@@ -117,6 +117,26 @@ defmodule Backplane.AgentRuntime.PluginSessionCleanupTest do
     session
   end
 
+  test "only distinct selected declarations acquire activation and cleanup obligations", %{
+    installation: installation
+  } do
+    session =
+      start(installation, [{"kept", "healthy"}, {"skipped", "bad-catalog"}],
+        mcp_servers: ["kept", "kept", "SKIPPED", "absent"]
+      )
+
+    assert_receive {:started, "kept", pid, ^session, activation}
+    assert Session.snapshot(session).diagnostics == []
+    assert {:ok, %{components: components, outcome: :confirmed}} = Session.close(session)
+    assert Map.keys(components) == ["kept"]
+    assert components["kept"].activation_id == activation
+    assert_receive {:stop, "healthy", _}
+    refute Process.alive?(pid)
+    assert :ok = Session.stop(session)
+    refute_received {:started, _, _, _, _}
+    refute_received {:stop, _, _}
+  end
+
   test "registry retains failed cleanup across two real Agent connections and repeated observation",
        %{installation: installation} do
     session = start(installation, [{"failed", "failed"}, {"healthy", "healthy"}])

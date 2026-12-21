@@ -101,6 +101,127 @@ defmodule Backplane.AgentRuntime.PluginSessionTest do
     assert_receive {:DOWN, ^ref, :process, ^transport, _reason}, 1_000
   end
 
+  test "verified sessions activate and retire only their selected server", %{installed: installed} do
+    installed = verified_pair(installed)
+
+    for {run_id, selected, excluded} <- [{"root", "echo", "other"}, {"child", "other", "echo"}] do
+      assert {:ok, session} =
+               Session.start_link(
+                 installation: installed,
+                 run_id: run_id,
+                 mcp_servers: [selected]
+               )
+
+      snapshot = Session.snapshot(session)
+      assert snapshot.components == %{selected => %{status: :ready, tools: 1}}
+      refute Enum.any?(snapshot.diagnostics, &(&1.code == :mcp_unavailable))
+      assert {:ok, %{accepted: [tool]}} = Session.catalog(session, run_id)
+      assert String.ends_with?(tool, "_#{selected}::echo")
+
+      assert {:error, :not_found} =
+               Session.call_tool(
+                 session,
+                 run_id,
+                 String.replace(tool, "_#{selected}::", "_#{excluded}::"),
+                 %{}
+               )
+
+      assert {:ok, %{"content" => [%{"text" => "BACKPLANE_PLUGIN_V1: hello"}]}} =
+               Session.call_tool(session, run_id, tool, %{"text" => "hello"})
+
+      registry = Backplane.AgentRuntime.PluginRegistry
+      assert [] = Registry.lookup(registry, {{session, excluded}, :transport})
+      assert [{transport, _}] = Registry.lookup(registry, {{session, selected}, :transport})
+      ref = Process.monitor(transport)
+      assert {:ok, %{outcome: :confirmed, components: components}} = Session.close(session)
+      assert [^selected] = Map.keys(components)
+      component = components[selected]
+      assert component.outcome == :confirmed
+      assert MCP.confirmed_close?(component.cleanup, component.activation_id)
+      assert :ok = Session.stop(session)
+      assert_receive {:DOWN, ^ref, :process, ^transport, _}, 1_000
+    end
+  end
+
+  test "empty selection keeps verified skills and the full package without starting MCP", %{
+    installed: installed
+  } do
+    installed = verified_pair(installed)
+
+    assert {:ok, session} =
+             Session.start_link(
+               installation: installed,
+               run_id: "skills",
+               mcp_servers: [],
+               mcp_adapter: Adapter,
+               env: %{"TEST_OWNER" => self()}
+             )
+
+    assert Session.snapshot(session).components == %{}
+    assert {:ok, %{accepted: []}} = Session.catalog(session, "skills")
+    assert {:ok, _} = Session.load_skill(session, "skills", "skills/plugin-hello/SKILL.md")
+    assert {:ok, bytes} = Session.resource(session, "skills", "mcp.json")
+    assert %{"mcpServers" => %{"echo" => _, "other" => _}} = JSON.decode!(bytes)
+    assert {:ok, %{outcome: :confirmed, components: components}} = Session.close(session)
+    assert components == %{}
+    assert :ok = Session.stop(session)
+    refute_received {:plugin_started, _, _, _}
+  end
+
+  test "changes to an excluded server still invalidate the full installation", %{
+    installed: installed
+  } do
+    Process.flag(:trap_exit, true)
+    installed = verified_pair(installed)
+    path = Path.join(installed.root, "mcp.json")
+    config = JSON.decode!(File.read!(path))
+    changed = put_in(config, ["mcpServers", "other", "command"], "changed")
+    File.write!(path, JSON.encode!(changed))
+
+    for selection <- [[], ["echo"]] do
+      assert {:error, {:plugin_load_failed, :installed_content_changed}} =
+               Session.start_link(
+                 installation: installed,
+                 run_id: "tampered",
+                 mcp_servers: selection
+               )
+    end
+  end
+
+  test "malformed selections never fall back to starting all servers", %{installed: installed} do
+    for selection <- [nil, :all, true, "echo", [:echo], [""], ["echo", 1]] do
+      assert {:error, :invalid_plugin_session} =
+               Session.start_link(
+                 installation: installed,
+                 run_id: "invalid",
+                 mcp_servers: selection,
+                 mcp_adapter: Adapter,
+                 env: %{"TEST_OWNER" => self()}
+               )
+    end
+
+    assert {:error, :invalid_plugin_session} =
+             Session.start_link(
+               installation: installed,
+               run_id: "ambiguous",
+               mcp_servers: ["echo"],
+               mcp_servers: []
+             )
+
+    refute_received {:plugin_started, _, _, _}
+  end
+
+  defp verified_pair(installed) do
+    path = Path.join(installed.root, "mcp.json")
+    config = JSON.decode!(File.read!(path))
+    pair = put_in(config, ["mcpServers", "other"], config["mcpServers"]["echo"])
+    File.write!(path, JSON.encode!(pair))
+    {:ok, snapshot} = Archive.read_directory_with_metadata(installed.root)
+    {:ok, bytes} = Archive.pack(snapshot.files, modes: snapshot.modes)
+    digest = Archive.digest(bytes)
+    Map.merge(installed, %{artifact_digest: digest, content_digest: digest})
+  end
+
   test "one unavailable MCP preserves skills and the other MCP", %{installed: installed} do
     path = Path.join(installed.root, "mcp.json")
     config = JSON.decode!(File.read!(path))

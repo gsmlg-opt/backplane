@@ -13,8 +13,17 @@ defmodule Backplane.AgentRuntime.Plugins.Session do
   alias Backplane.PluginProtocol
   alias Backplane.AgentRuntime.Codex.PathGuard
 
+  @doc """
+  Starts a session for `:installation` and `:run_id`.
+
+  Omit `:mcp_servers` to activate all discovered servers, or pass a list of
+  exact server names to activate only those present in the package. An empty
+  list keeps skills and resources available without starting any MCP server.
+  Selection never changes installation verification or package diagnostics.
+  """
   def start_link(opts) do
-    with {:ok, session} <- GenServer.start_link(__MODULE__, opts) do
+    with {:ok, selection} <- server_selection(opts),
+         {:ok, session} <- GenServer.start_link(__MODULE__, {opts, selection}) do
       # Timers in the live coordinator bound activation and failed-catalog cleanup.
       :ready = GenServer.call(session, :await_activation, :infinity)
       {:ok, session}
@@ -58,8 +67,23 @@ defmodule Backplane.AgentRuntime.Plugins.Session do
     end
   end
 
+  defp server_selection(opts) do
+    case Keyword.get_values(opts, :mcp_servers) do
+      [] ->
+        {:ok, :all}
+
+      [names] when is_list(names) ->
+        if Enum.all?(names, &(is_binary(&1) and &1 != "")),
+          do: {:ok, names},
+          else: {:error, :invalid_plugin_session}
+
+      _ ->
+        {:error, :invalid_plugin_session}
+    end
+  end
+
   @impl true
-  def init(opts) do
+  def init({opts, selection}) do
     Process.flag(:trap_exit, true)
     installation = Keyword.fetch!(opts, :installation)
     root_input = Path.expand(Map.fetch!(installation, :root))
@@ -84,8 +108,14 @@ defmodule Backplane.AgentRuntime.Plugins.Session do
         Keyword.get(opts, :env, %{})
         |> Map.merge(%{"PLUGIN_ROOT" => root, "PLUGIN_DATA" => data_dir})
 
+      servers =
+        case selection do
+          :all -> package.mcp_servers
+          names -> Map.take(package.mcp_servers, names)
+        end
+
       components =
-        Map.new(package.mcp_servers, fn {name, _} ->
+        Map.new(servers, fn {name, _} ->
           {name,
            %{
              status: :starting,
@@ -142,8 +172,9 @@ defmodule Backplane.AgentRuntime.Plugins.Session do
   @impl true
   def handle_continue(:activate, state) do
     state =
-      Enum.reduce(state.package.mcp_servers, state, fn {name, config}, acc ->
-        activation = acc.components[name].activation_id
+      Enum.reduce(state.components, state, fn {name, component}, acc ->
+        config = Map.fetch!(acc.package.mcp_servers, name)
+        activation = component.activation_id
         owner = self()
 
         opts =
