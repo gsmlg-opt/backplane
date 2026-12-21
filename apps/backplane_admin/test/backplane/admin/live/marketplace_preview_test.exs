@@ -37,6 +37,43 @@ defmodule Backplane.Admin.MarketplacePreviewTest do
     view |> form("#plugin-marketplace-form", %{}) |> render_submit()
   end
 
+  test "checking a plugin follows new imports until a specific release is selected", %{conn: conn} do
+    first = candidate("first", "one")
+    view = edit(conn)
+    selector = "#marketplace-release-#{first.plugin_id} option[value='latest'][selected]"
+    checked = %{"marketplace" => %{"enabled_plugins" => [first.plugin_id]}}
+    render_change(view, "change-marketplace", checked)
+    assert has_element?(view, selector, "Latest (automatic)")
+    second = candidate("first", "two")
+    submit(view)
+    assert has_element?(view, "#marketplace-conflict")
+    view |> element("#marketplace-refresh-preview") |> render_click()
+    assert has_element?(view, selector, String.slice(second.artifact_digest, 0, 12))
+    assert has_element?(view, "#marketplace-impact-pins", "Latest (automatic)")
+    assert {:ok, _, _} = view |> submit() |> follow_redirect(conn, "/plugins/marketplace")
+
+    third = candidate("first", "three")
+    assert Marketplaces.backplane!().release_ids == [third.id]
+    view = edit(conn)
+    assert has_element?(view, selector, String.slice(third.artifact_digest, 0, 12))
+    select(view, [third])
+    assert has_element?(view, "#marketplace-impact", "Update policy change")
+    assert {:ok, _, _} = view |> submit() |> follow_redirect(conn, "/plugins/marketplace")
+
+    fourth = candidate("first", "four")
+    assert Marketplaces.backplane!().release_ids == [third.id]
+    view = edit(conn)
+
+    render_change(
+      view,
+      "change-marketplace",
+      put_in(checked, ["marketplace", "versions"], %{first.plugin_id => "latest"})
+    )
+
+    assert {:ok, _, _} = view |> submit() |> follow_redirect(conn, "/plugins/marketplace")
+    assert Marketplaces.backplane!().release_ids == [fourth.id]
+  end
+
   test "two editors merge disjoint changes and see marketplace-only candidates", %{conn: conn} do
     a = candidate("first", "one")
     b = candidate("other", "two")

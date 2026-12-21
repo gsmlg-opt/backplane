@@ -17,7 +17,15 @@ defmodule Backplane.Plugins.Marketplaces do
   defp with_pins(market), do: with_pins(market, Resolver.pins_for([market.id]))
 
   defp with_pins(market, pins) do
-    entries = Enum.map(pins, &%Entry{marketplace_id: market.id, release_id: &1.release_id})
+    entries =
+      for pin <- pins do
+        %Entry{
+          marketplace_id: market.id,
+          release_id: pin.release_id,
+          follow_latest: pin.follow_latest
+        }
+      end
+
     %{market | release_ids: Enum.map(pins, & &1.release_id), entries: entries, pins: pins}
   end
 
@@ -26,8 +34,9 @@ defmodule Backplane.Plugins.Marketplaces do
 
   @doc "Capture the original pins and eligible exact versions for a server-side editor."
   defdelegate editor(market), to: Preview
+  defdelegate selection_option(editor, id, value), to: Preview, as: :option
 
-  @doc "Preview the checked plugin_id => release_id map, preserving hidden pins."
+  @doc "Preview checked plugin IDs mapped to a release ID or `latest`, preserving hidden pins."
   defdelegate preview_selection(editor, selected), to: Preview, as: :selection
 
   @doc "Preview plugin availability, source edits or source deletion across affected markets."

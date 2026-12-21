@@ -1328,7 +1328,7 @@ defmodule Backplane.Admin.PluginsLive do
             <.dm_input field={@source_form[:repository_credentials]} label={dgettext("admin", "Repository credentials (JSON)")} helper={dgettext("admin", "Map exact HTTPS repository URLs to Vault credential names. Leave empty for anonymous child repositories. Never enter tokens.")} />
             <.dm_input field={@source_form[:priority]} type="number" label={dgettext("admin", "Source priority")} helper={dgettext("admin", "Lower numbers win when selected plugins share a name. Local plugins have priority 100 and win ties.")} value={@source_form[:priority].value || 100} min="0" required />
             <.dm_input field={@source_form[:interval_seconds]} type="number" label={dgettext("admin", "Sync interval (seconds, minimum 1 hour)")} value={@source_form[:interval_seconds].value || 3600} min="3600" />
-            <.dm_checkbox field={@source_form[:auto_publish]} label={dgettext("admin", "Automatically publish valid synchronized candidates")} checked={@source_form[:auto_publish].value in [true, "true"]} />
+            <.dm_checkbox field={@source_form[:auto_publish]} label={dgettext("admin", "Automatically publish valid synchronized candidates to the global channel")} checked={@source_form[:auto_publish].value in [true, "true"]} />
             <div class="flex gap-2">
               <.dm_btn type="submit" variant="primary" phx-disable-with={dgettext("common", "Saving...")}>{dgettext("admin", "Save source")}</.dm_btn>
               <.dm_btn type="button" variant="ghost" command="close" commandfor="plugin-modal">{dgettext("common", "Cancel")}</.dm_btn>

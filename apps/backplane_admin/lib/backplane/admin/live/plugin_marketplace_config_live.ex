@@ -28,14 +28,14 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
           Map.delete(pins, id)
 
         {id, release}, pins ->
-          if match?(%{plugin_id: ^id}, editor.options[release]),
+          if Marketplaces.selection_option(editor, id, release),
             do: Map.put(pins, id, release),
             else: pins
       end)
 
     fields = %{
       "enabled_plugins" => Map.keys(selected),
-      "versions" => Map.merge(default_versions(editor.choices), selected)
+      "versions" => Map.merge(Map.new(editor.latest, fn {id, _} -> {id, "latest"} end), selected)
     }
 
     {:ok, preview} = Marketplaces.preview_selection(editor, selected)
@@ -71,7 +71,7 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
 
   def handle_event("marketplace-page", %{"refresh" => "true"}, socket) do
     {:selection, _, delta, _} = socket.assigns.preview.action
-    edits = Map.new(delta, &{&1.plugin_id, &1.to})
+    edits = Map.new(delta, &{&1.plugin_id, if(&1.follow_latest, do: "latest", else: &1.to)})
     {:noreply, socket |> load(edits) |> paginate(socket.assigns.paging)}
   end
 
@@ -115,10 +115,6 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
 
   def handle_event(event, _, socket) when event in ["change-marketplace", "save-marketplace"],
     do: {:noreply, assign(socket, error: selection_error())}
-
-  defp default_versions(choices) do
-    for {plugin, [latest | _]} <- choices, into: %{}, do: {plugin.id, latest.id}
-  end
 
   defp paginate(socket, request) do
     query = socket.assigns.search |> String.trim() |> search_text()
@@ -208,6 +204,11 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
   defp selection_error,
     do: dgettext("errors", "Select a valid version for each checked plugin.")
 
+  defp version_options([latest | _] = releases) do
+    automatic = dgettext("admin", "Latest (automatic)") <> " · " <> version_label(latest)
+    [{"latest", automatic} | Enum.map(releases, &{&1.id, version_label(&1)})]
+  end
+
   defp version_label(release) do
     version = release.upstream_version || dgettext("admin", "Unversioned")
 
@@ -246,7 +247,7 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
     <div class="w-full min-w-0 space-y-6">
       <header>
         <h1 class="break-words text-3xl font-bold">{dgettext("admin", "Configure %{name} marketplace", name: "backplane")}</h1>
-        <p class="text-sm text-on-surface-variant">{dgettext("admin", "Select the plugin versions to publish through this marketplace.")}</p>
+        <p class="text-sm text-on-surface-variant">{dgettext("admin", "Selected plugins follow the latest import, including candidates. Choose a specific version to keep it fixed.")}</p>
       </header>
       <p :if={@choices == []} class="text-sm">{dgettext("admin", "No plugins are available for this marketplace.")} <.dm_link navigate={~p"/plugins"}>{dgettext("admin", "Open catalog")}</.dm_link></p>
       <div :if={@choices != []} class="min-w-0 overflow-x-auto" role="region" aria-label={dgettext("admin", "Marketplace plugins")} tabindex="0">
@@ -257,7 +258,7 @@ defmodule Backplane.Admin.PluginMarketplaceConfigLive do
           </:col>
           <:col :let={{plugin, _}} label={dgettext("admin", "Source")} filter_field="source" filter_options={source_options(@choices, @source_names)}>{source_name(plugin, @source_names)}</:col>
           <:col :let={{plugin, releases}} label={dgettext("admin", "Version")}>
-            <.dm_select :if={releases != []} id={"marketplace-release-#{plugin.id}"} name={"marketplace[versions][#{plugin.id}]"} {%{form: "plugin-marketplace-form"}} aria-label={dgettext("admin", "Marketplace version for %{name}", name: plugin.name)} select_class="w-full min-w-0" options={Enum.map(releases, &{&1.id, version_label(&1)})} value={@form[:versions].value[plugin.id]} disabled={plugin.id not in @form[:enabled_plugins].value} />
+            <.dm_select :if={releases != []} id={"marketplace-release-#{plugin.id}"} name={"marketplace[versions][#{plugin.id}]"} {%{form: "plugin-marketplace-form"}} aria-label={dgettext("admin", "Marketplace version for %{name}", name: plugin.name)} select_class="w-full min-w-0" options={version_options(releases)} value={@form[:versions].value[plugin.id]} disabled={plugin.id not in @form[:enabled_plugins].value} />
             <span :if={releases == []} class="text-sm">{dgettext("admin", "No versions available.")} <.dm_link navigate={~p"/plugins/#{plugin.id}"}>{dgettext("admin", "View plugin")}</.dm_link></span>
           </:col>
         </.admin_data_grid>

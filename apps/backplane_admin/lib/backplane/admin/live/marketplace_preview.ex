@@ -106,9 +106,16 @@ defmodule Backplane.Admin.MarketplacePreview do
   defp change_label(:removed), do: dgettext("admin", "Removed")
   defp change_label(:source_changed), do: dgettext("admin", "Source switch")
   defp change_label(:version_changed), do: dgettext("admin", "Version change")
+  defp change_label(:mode_changed), do: dgettext("admin", "Update policy change")
 
   def release_label(pin) do
     version = pin.version || dgettext("admin", "Unversioned")
-    "#{pin.source} · #{version} · #{String.slice(pin.digest, 0, 12)}"
+
+    policy =
+      if pin.follow_latest,
+        do: dgettext("admin", "Latest (automatic)"),
+        else: dgettext("admin", "Fixed")
+
+    "#{pin.source} · #{version} · #{String.slice(pin.digest, 0, 12)} · #{policy}"
   end
 end

@@ -10,30 +10,47 @@ defmodule Backplane.Plugins.Marketplace.Preview do
     editor = editor(market, Resolver.options())
     # A source could be disabled between loading the market and its options.
     # Never present an unavailable version as an editable selection.
-    selected = Map.filter(editor.selected, fn {_id, rid} -> Map.has_key?(editor.options, rid) end)
+    selected = Map.filter(editor.selected, fn {id, value} -> option(editor, id, value) != nil end)
     %{editor | selected: selected}
   end
 
   def editor(market, rows) do
+    choices = Resolver.choices(rows)
+
     %{
       market: market,
-      choices: Resolver.choices(rows),
+      choices: choices,
+      latest: for({plugin, [latest | _]} <- choices, into: %{}, do: {plugin.id, latest.id}),
       options: Map.new(for row <- rows, row.release_id, do: {row.release_id, row}),
       source_names: Map.new(rows, &{&1.source_id, &1.source}) |> Map.delete(nil),
-      selected:
-        Map.new(Enum.filter(market.pins, &Resolver.available?/1), &{&1.plugin_id, &1.release_id})
+      selected: market.pins |> Enum.filter(&Resolver.available?/1) |> selections()
     }
+  end
+
+  defp selections(pins) do
+    Map.new(pins, &{&1.plugin_id, if(&1.follow_latest, do: "latest", else: &1.release_id)})
+  end
+
+  def option(editor, id, "latest"), do: editor.options[editor.latest[id]]
+
+  def option(editor, id, value) do
+    case editor.options[value] do
+      %{plugin_id: ^id} = row -> row
+      _ -> nil
+    end
   end
 
   # Nil denotes an unselected plugin on either side. Unchanged selections
   # never become writes, even when a client resubmits an entire page.
   def selection(editor, selected, scope \\ :visible) do
-    %{market: market, options: options} = editor
+    market = editor.market
+    releases = Map.new(market.pins, &{&1.plugin_id, &1.release_id})
+    options = Map.new(selected, fn {id, value} -> {id, option(editor, id, value)} end)
 
     original =
       case scope do
         :visible -> editor.selected
-        :replace -> Map.new(market.pins, &{&1.plugin_id, &1.release_id})
+        :replace -> selections(market.pins)
         ids when is_list(ids) -> Map.take(editor.selected, ids)
       end
 
@@ -41,10 +58,16 @@ defmodule Backplane.Plugins.Marketplace.Preview do
 
     delta =
       for id <- ids, original[id] != selected[id] do
-        %{plugin_id: id, from: original[id], to: selected[id]}
+        %{
+          plugin_id: id,
+          from: releases[id],
+          from_latest: original[id] == "latest",
+          to: options[id][:release_id],
+          follow_latest: selected[id] == "latest"
+        }
       end
 
-    if Enum.all?(selected, fn {id, rid} -> match?(%{plugin_id: ^id}, options[rid]) end) do
+    if Enum.all?(options, fn {_id, row} -> row != nil end) do
       whole? = scope == :replace or selected == %{}
       action = {:selection, market.id, delta, whole?}
       {:ok, publication(action, market, options)}
@@ -59,9 +82,9 @@ defmodule Backplane.Plugins.Marketplace.Preview do
 
     added =
       for item <- delta,
-          row = options[item.to],
-          row.plugin_id == item.plugin_id,
-          do: Map.merge(row, %{market_id: id, slug: market.slug})
+          row = options[item.plugin_id],
+          do:
+            Map.merge(row, %{market_id: id, slug: market.slug, follow_latest: item.follow_latest})
 
     names = MapSet.new(added ++ removed, & &1.name)
     scope = Enum.filter(market.pins, &(whole? or MapSet.member?(names, &1.name)))
@@ -204,6 +227,7 @@ defmodule Backplane.Plugins.Marketplace.Preview do
       :market_id,
       :plugin_id,
       :release_id,
+      :follow_latest,
       :identity,
       :name,
       :source_id,
@@ -243,6 +267,10 @@ defmodule Backplane.Plugins.Marketplace.Preview do
   defp kind(_, nil), do: :removed
   defp kind(%{plugin_id: p}, %{plugin_id: q}) when p != q, do: :source_changed
   defp kind(%{release_id: r}, %{release_id: s}) when r != s, do: :version_changed
+
+  defp kind(%{follow_latest: before}, %{follow_latest: after_mode}) when before != after_mode,
+    do: :mode_changed
+
   defp kind(_, _), do: nil
 
   def apply_change(preview, revoke?) when is_boolean(revoke?) do
@@ -260,9 +288,13 @@ defmodule Backplane.Plugins.Marketplace.Preview do
   # A refreshed conflict is informational. It cannot itself authorize a stale
   # delta whose expected old pin is gone or whose new version is unavailable.
   defp valid_delta?(%{action: {:selection, _, delta, _}, current: current, pins: pins}) do
-    from = Map.new(current, &{&1.plugin_id, &1.release_id})
-    to = Map.new(pins, &{&1.plugin_id, &1.release_id})
-    Enum.all?(delta, &(&1.from == from[&1.plugin_id] and &1.to == to[&1.plugin_id]))
+    from = Map.new(current, &{&1.plugin_id, {&1.release_id, &1.follow_latest}})
+    to = Map.new(pins, &{&1.plugin_id, {&1.release_id, &1.follow_latest}})
+
+    Enum.all?(delta, fn item ->
+      {item.from, item.from_latest} == Map.get(from, item.plugin_id, {nil, false}) and
+        {item.to, item.follow_latest} == Map.get(to, item.plugin_id, {nil, false})
+    end)
   end
 
   defp valid_delta?(_), do: true
@@ -315,12 +347,7 @@ defmodule Backplane.Plugins.Marketplace.Preview do
 
       market ->
         market = %{market | pins: Resolver.pins_for([id])}
-        wanted = Enum.flat_map(delta, fn item -> List.wrap(item.to) end)
-
-        options =
-          from([release: r] in Resolver.available(Resolver.candidates()), where: r.id in ^wanted)
-          |> Repo.all()
-          |> Map.new(&{&1.release_id, &1})
+        options = Map.new(Resolver.selection_options(delta), &{&1.plugin_id, &1})
 
         {:ok, publication(action, market, options)}
     end
@@ -329,9 +356,20 @@ defmodule Backplane.Plugins.Marketplace.Preview do
   defp refresh(action), do: change(action)
 
   defp commit({:selection, id, delta, _}, _) do
-    removed = for item <- delta, item.from, do: item.from
-    added = for item <- delta, item.to, do: %{marketplace_id: id, release_id: item.to}
-    Repo.delete_all(from e in Entry, where: e.marketplace_id == ^id and e.release_id in ^removed)
+    removed = for item <- delta, item.from, do: item.plugin_id
+
+    added =
+      for item <- delta, item.to do
+        %{marketplace_id: id, release_id: item.to, follow_latest: item.follow_latest}
+      end
+
+    Repo.delete_all(
+      from entry in Entry,
+        join: release in Release,
+        on: release.id == entry.release_id,
+        where: entry.marketplace_id == ^id and release.plugin_id in ^removed
+    )
+
     Repo.insert_all(Entry, added)
     {:ok, Repo.get!(Marketplace, id)}
   end

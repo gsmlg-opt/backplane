@@ -52,12 +52,35 @@ defmodule Backplane.Plugins.Marketplace.Resolver do
 
   def pinned do
     from [release: r] in candidates(),
-      join: e in Entry,
+      join: e in subquery(effective_entries()),
       on: e.release_id == r.id,
       join: m in Marketplace,
       as: :market,
       on: m.id == e.marketplace_id,
-      select_merge: %{market_id: m.id, slug: m.slug}
+      select_merge: %{market_id: m.id, slug: m.slug, follow_latest: e.follow_latest}
+  end
+
+  defp effective_entries do
+    latest =
+      from release in Release,
+        as: :release,
+        where:
+          parent_as(:entry).follow_latest and release.plugin_id == parent_as(:anchor).plugin_id,
+        limit: 1,
+        select: %{id: release.id}
+
+    from entry in Entry,
+      as: :entry,
+      join: anchor in Release,
+      as: :anchor,
+      on: anchor.id == entry.release_id,
+      left_lateral_join: newest in subquery(latest_first(latest)),
+      on: true,
+      select: %{
+        marketplace_id: entry.marketplace_id,
+        release_id: type(coalesce(newest.id, entry.release_id), Ecto.UUID),
+        follow_latest: entry.follow_latest
+      }
   end
 
   def pins_for(market_ids) do
@@ -67,7 +90,11 @@ defmodule Backplane.Plugins.Marketplace.Resolver do
   def release_states([]), do: []
 
   def release_states(ids) do
-    markets = from e in Entry, where: e.release_id in ^ids, select: e.marketplace_id
+    markets =
+      from entry in subquery(effective_entries()),
+        where: entry.release_id in ^ids,
+        select: entry.marketplace_id
+
     wanted = MapSet.new(ids)
 
     from([market: m] in pinned(), where: m.id in subquery(markets))
@@ -78,10 +105,25 @@ defmodule Backplane.Plugins.Marketplace.Resolver do
   end
 
   def options do
-    Repo.all(
-      from [plugin: p, release: r] in available(candidates()),
-        order_by: [p.identity, desc: r.inserted_at, asc: r.id]
+    from([plugin: plugin] in available(candidates()), order_by: plugin.identity)
+    |> latest_first()
+    |> Repo.all()
+  end
+
+  def selection_options(delta) do
+    latest = for item <- delta, item.follow_latest, do: item.plugin_id
+    exact = for item <- delta, item.to, not item.follow_latest, do: item.to
+
+    from([release: release] in available(candidates()),
+      where: release.plugin_id in ^latest or release.id in ^exact,
+      distinct: release.plugin_id
     )
+    |> latest_first()
+    |> Repo.all()
+  end
+
+  defp latest_first(query) do
+    from [release: release] in query, order_by: [desc: release.inserted_at, asc: release.id]
   end
 
   def choices(rows) do

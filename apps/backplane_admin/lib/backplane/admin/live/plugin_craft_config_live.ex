@@ -422,6 +422,7 @@ defmodule Backplane.Admin.PluginCraftConfigLive do
       <header>
         <h1 class="break-words text-3xl font-bold">{heading(@draft, @mode)}</h1>
         <p class="text-sm text-on-surface-variant">{if @bases != [], do: dgettext("admin", "Choose the starting package and build. Changing the base resets the form."), else: dgettext("admin", "Combine skill revisions and MCP endpoints, or import a complete plugin archive.")}</p>
+        <p :if={@bases != []} class="text-sm text-on-surface-variant">{dgettext("admin", "Marketplaces that follow the latest version will offer a new candidate immediately.")}</p>
       </header>
       <.form :if={@bases != []} for={%{}} id="craft-base-form" phx-change="choose-base" phx-submit="choose-base" class="min-w-0">
         <.dm_select id="craft-base" name="base" value={base_key(@draft)} label={dgettext("admin", "Base version, release and build")} options={base_options(@bases)} prompt={if is_nil(@draft), do: dgettext("admin", "Choose a build")} select_class="w-full min-w-0 max-w-full" />

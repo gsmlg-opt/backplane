@@ -11,6 +11,7 @@ defmodule Backplane.Plugins.Marketplace do
     schema "plugin_marketplace_entries" do
       field :marketplace_id, Ecto.UUID, primary_key: true
       field :release_id, Ecto.UUID, primary_key: true
+      field :follow_latest, :boolean, default: false
     end
   end
 

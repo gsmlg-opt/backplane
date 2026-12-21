@@ -3,6 +3,7 @@ defmodule Backplane.Plugins.MarketplacePreviewTest do
 
   alias Backplane.Plugins
   alias Backplane.Plugins.{Installations, Marketplaces}
+  alias Backplane.Plugins.MarketplaceGit.Selection
   alias Backplane.PubSubBroadcaster
 
   defp candidate(name, bytes, attrs \\ %{}) do
@@ -33,6 +34,95 @@ defmodule Backplane.Plugins.MarketplacePreviewTest do
       Marketplaces.update(Marketplaces.backplane!(), %{release_ids: [remote.id, local.id]})
 
     {upstream, local, remote, market}
+  end
+
+  test "automatic selection advances catalog, artifacts and Git without moving exact releases or channels" do
+    first = candidate("one", "first")
+    {:ok, _} = Plugins.publish_release(first.id)
+    {:ok, _} = Marketplaces.create(%{slug: "fixed", release_ids: [first.id]})
+    editor = Marketplaces.editor(Marketplaces.backplane!())
+    {:ok, preview} = Marketplaces.preview_selection(editor, %{first.plugin_id => "latest"})
+    assert {:ok, saved} = Marketplaces.apply_change(preview)
+    assert [%{follow_latest: true}] = saved.entries
+    assert {:ok, old_key, [old]} = Selection.current("backplane")
+    assert old.release_id == first.id
+
+    second = candidate("one", "second")
+    assert candidate("one", "first").id == first.id
+    candidate("unselected", "third")
+
+    assert {:ok, [%{release_id: latest_id, published_at: nil}]} =
+             Marketplaces.catalog("backplane")
+
+    assert latest_id == second.id
+    assert {:ok, new_key, [new]} = Selection.current("backplane")
+    refute new_key == old_key
+    assert new.release_id == latest_id
+    assert [%{slug: "backplane", state: :active}] = Marketplaces.release_states([latest_id])
+    assert [%{slug: "fixed", state: :active}] = Marketplaces.release_states([first.id])
+    assert Marketplaces.get_by_slug!("fixed").release_ids == [first.id]
+    assert {:ok, %{release_id: stable}} = Plugins.resolve(first.plugin_id)
+    assert stable == first.id
+
+    assert {:error, :not_found} =
+             Marketplaces.artifact_by_digest("backplane", first.artifact_digest, first.id)
+
+    assert {:ok, bytes} =
+             Marketplaces.artifact_by_digest("backplane", second.artifact_digest, latest_id)
+
+    assert bytes == second.artifact
+    assert {:ok, cleared} = Marketplaces.update(Marketplaces.backplane!(), %{release_ids: []})
+    assert cleared.entries == []
+  end
+
+  test "automatic previews recheck the latest release and detect policy-only conflicts" do
+    first = candidate("one", "first")
+    editor = Marketplaces.editor(Marketplaces.backplane!())
+    selected = %{first.plugin_id => "latest"}
+
+    assert {:error, :invalid_selection} =
+             Marketplaces.preview_selection(editor, %{Ecto.UUID.generate() => "latest"})
+
+    {:ok, preview} = Marketplaces.preview_selection(editor, selected)
+    second = candidate("one", "second")
+    assert {:error, {:conflict, refreshed}} = Marketplaces.apply_change(preview)
+    assert [%{release_id: new_id}] = refreshed.pins
+    assert new_id == second.id
+    assert {:error, {:conflict, _}} = Marketplaces.apply_change(refreshed)
+
+    editor = Marketplaces.editor(Marketplaces.backplane!())
+    {:ok, automatic} = Marketplaces.preview_selection(editor, selected)
+    {:ok, market} = Marketplaces.apply_change(automatic)
+    editor = Marketplaces.editor(market)
+    assert editor.selected == selected
+    {:ok, remove} = Marketplaces.preview_selection(editor, %{})
+    {:ok, fix} = Marketplaces.preview_selection(editor, %{second.plugin_id => second.id})
+    assert [%{kind: :mode_changed}] = fix.changes
+    assert {:ok, _} = Marketplaces.apply_change(fix)
+    assert {:error, {:conflict, stale}} = Marketplaces.apply_change(remove)
+    assert {:error, {:conflict, _}} = Marketplaces.apply_change(stale)
+    candidate("one", "third")
+    assert Marketplaces.backplane!().release_ids == [second.id]
+  end
+
+  test "disabled automatic selections stay hidden and resume with the latest candidate" do
+    first = candidate("one", "first")
+    editor = Marketplaces.editor(Marketplaces.backplane!())
+    {:ok, preview} = Marketplaces.preview_selection(editor, %{first.plugin_id => "latest"})
+    {:ok, _} = Marketplaces.apply_change(preview)
+    {:ok, _} = Plugins.set_enabled(first.plugin_id, false)
+    next = candidate("one", "second")
+    assert {:ok, []} = Marketplaces.catalog("backplane")
+    assert [%{state: :disabled}] = Marketplaces.release_states([next.id])
+    editor = Marketplaces.editor(Marketplaces.backplane!())
+    assert editor.selected == %{}
+
+    assert {:error, :invalid_selection} =
+             Marketplaces.preview_selection(editor, %{first.plugin_id => "latest"})
+
+    {:ok, _} = Plugins.set_enabled(first.plugin_id, true)
+    assert {:ok, [%{release_id: id}]} = Marketplaces.catalog("backplane")
+    assert id == next.id
   end
 
   test "stale editors merge unrelated edits and reject the same selection, including a stale empty submission" do

@@ -4,18 +4,18 @@
 
 ## 在 Backplane 发布自己的插件市场
 
-**Plugins → Marketplace**（`/plugins/marketplace`）列出本实例市场当前提供的插件、固定版本和来源。点击插件名可以查看该固定版本包含的组件。点击 **Connect a client** 查看 Git 地址及客户端接入说明。
+**Plugins → Marketplace**（`/plugins/marketplace`）列出本实例市场当前提供的插件、实际版本和来源。点击插件名可以查看该版本包含的组件。点击 **Connect a client** 查看 Git 地址及客户端接入说明。
 
 1. 本实例已内置名为 `backplane` 的市场。点击 **Configure marketplace** 进入独立配置页（`/plugins/marketplace/backplane/edit`），可直接编辑当前已发布的插件选择。
-2. 表格列出 Catalog 中已启用的插件，默认每页 20 项。搜索会更新结果总数并回到第一页。**Plugin** 表头复选框只勾选或清空当前结果页中具备版本的插件，翻页或切换搜索会保留其他勾选项和版本选择。新勾选项默认使用最近创建的版本，编辑时保留市场原来固定的版本。不同来源的同名插件可以同时固定版本；市场按来源优先级提供其中一个。
+2. 表格列出 Catalog 中已启用的插件，默认每页 20 项。搜索会更新结果总数并回到第一页。**Plugin** 表头复选框只勾选或清空当前结果页中具备版本的插件，翻页或切换搜索会保留其他勾选项和版本选择。新勾选项默认 **Latest (automatic)**，跟随该插件最近导入的版本，包括候选版本，不按版本号大小排序。选择具体版本则固定到该版本。不同来源的同名插件可以同时勾选；市场按来源优先级提供其中一个。
 3. 点击 **Publish changes** 后，agent 即可从该市场获取已勾选且在 Catalog 启用的插件。取消勾选并保存可移除单项，清空勾选可发布空市场。**Cancel** 返回市场首页并丢弃未保存的修改。
-4. 将对应的市场端点配置给 agent。上游同步或全局 channel 更新后，市场仍提供这里固定的版本。要升级，回到配置页选择新版本并保存。
+4. 将对应的市场端点配置给 agent。自动跟随的插件在同步或创建新版本后直接更新，无需再次发布市场。全局 channel 不决定市场版本，客户端已有安装也不会因此自动升级。
 
 市场的 catalog 和 resolve 返回所选版本的 `release_id` 和该市场的 `artifact_url`。`published_at` 表示全局发布时间，只在本市场发布的候选版本在此字段返回 `null`。
 
 ## 管理插件和版本
 
-在 **Plugins → Catalog**（`/plugins`）可以看到本地创建和上游同步的插件，默认每页 20 项。**Plugin** 列显示插件名，**Source** 列显示上游来源名或本地发布者。逐行勾选，或用表头复选框选中或清空当前页。翻页保留已勾选的插件。点击 **Enable selected** 或 **Disable selected**，即可批量启用或停用各页已勾选的插件。停用后，全局 registry 和各市场停止提供该插件。停用期间配置页隐藏该插件，发布其他选择会保留其原有市场版本。重新启用后按原有 channel 或市场选择恢复分发。
+在 **Plugins → Catalog**（`/plugins`）可以看到本地创建和上游同步的插件，默认每页 20 项。**Plugin** 列显示插件名，**Source** 列显示上游来源名或本地发布者。逐行勾选，或用表头复选框选中或清空当前页。翻页保留已勾选的插件。点击 **Enable selected** 或 **Disable selected**，即可批量启用或停用各页已勾选的插件。停用后，全局 registry 和各市场停止提供该插件。停用期间无法编辑该插件，发布其他选择会保留其原有市场更新策略。重新启用后，自动跟随项使用最新导入的版本，固定项仍使用原版本。
 
 在 **Plugins → Upstreams** 可配置来源优先级，默认 100，数字越小越优先。同优先级下先选本地插件，再按插件 identity 排序。排序使用所选版本 manifest 中的名称。优先来源失效后，市场会自动提供下一个已勾选且可用的同名版本。停用来源会停用其全部插件；重新启用来源后，可在 Catalog 逐个或批量启用。删除来源会删除其插件、版本、市场选择、channel 和服务端安装记录。**Delete only** 保留客户端副本。要让已配置的托管客户端在重连后停用旧副本，请在预览页明确选择 **Delete and revoke**。
 
@@ -25,7 +25,7 @@
 
 在 **Plugins → Craft**（`/plugins/craft`）点击 **Add** 进入独立创建页（`/plugins/craft/new`）。按名称勾选所需的 Skill，可多选；每个新选的 Skill 都固定到其当前 revision。可按需加入主 MCP Hub 或已启用的命名 MCP 端点，也可直接导入完整的插件归档。新插件自动使用本地发布者 `local`。需要限定工具前缀时，先在 **System → Endpoints** 配置命名端点。高级配置支持自定义 manifest 和 MCP JSON，托管 MCP 地址使用公共 API origin，认证信息由客户端提供。
 
-点击已有本地插件的 **New version** 进入 `/plugins/craft/:id/versions/new`。先选择基础 release。同一 release 有多条构建记录时，还要选择具体的 build。默认保留包内已有的 Skill 和 MCP 配置。对需要升级的路径勾选 **Update**，点击 **Compare** 检查文件和权限变化，再用 **Create candidate** 保存候选版本。要让市场用户获取新版本，在对应 Marketplace 选择新版本，核对预览后发布。[查看构建记录和版本选择规则](plugin-builds.md)
+点击已有本地插件的 **New version** 进入 `/plugins/craft/:id/versions/new`。先选择基础 release。同一 release 有多条构建记录时，还要选择具体的 build。默认保留包内已有的 Skill 和 MCP 配置。对需要升级的路径勾选 **Update**，点击 **Compare** 检查文件和权限变化，再用 **Create candidate** 保存候选版本。若要先测试再分发，请在创建候选版本前将对应市场的选择固定到原版本。[查看构建记录和版本选择规则](plugin-builds.md)
 
 ## 将市场配置给 agent
 
@@ -41,7 +41,7 @@
 | Sigma | 读取 `.sigma-plugin/marketplace.json`。 |
 | Synapsis | 读取 `.synapsis-plugin/marketplace.json`。 |
 
-这些索引都只包含该市场当前固定且可用的版本。原先带 `.git` 的地址，以及 Codex、Cursor 的旧地址，都重定向到 `/marketplaces/backplane`。旧客户端配置如按 URL 限定认证请求头，需将凭据作用域更新到新地址。
+这些索引都只包含该市场当前选中且可用的版本。原先带 `.git` 的地址，以及 Codex、Cursor 的旧地址，都重定向到 `/marketplaces/backplane`。旧客户端配置如按 URL 限定认证请求头，需将凭据作用域更新到新地址。
 
 在 **System → Config** 打开 Marketplace 的匿名读取后，这个 Git 地址不需要凭证，正式环境同样生效。Skills 和 Plugins 也各有一个匿名读取开关。写入和插件管理接口仍然需要认证。需要认证时，使用具备 `plugin::read` 的 bearer。Codex 和 Git 可通过临时环境变量向指定仓库发送凭证。先将完整 Git 仓库 URL 赋给 `MARKETPLACE_URL`，从自己的凭证管理器载入 `BACKPLANE_TOKEN`，再在同一子 shell 中运行添加或升级命令。
 

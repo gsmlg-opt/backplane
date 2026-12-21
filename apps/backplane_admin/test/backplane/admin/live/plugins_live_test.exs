@@ -732,8 +732,8 @@ defmodule Backplane.Admin.PluginsLiveTest do
 
     assert has_element?(
              view,
-             "#marketplace-release-#{candidate.plugin_id} option[value='#{candidate.id}'][selected]",
-             "Candidate"
+             "#marketplace-release-#{candidate.plugin_id} option[value='latest'][selected]",
+             "Latest (automatic)"
            )
 
     assert {:ok, _, _} =
@@ -832,7 +832,8 @@ defmodule Backplane.Admin.PluginsLiveTest do
 
     assert has_element?(
              view,
-             "#marketplace-release-#{first.plugin_id} option[value='#{first.id}'][selected]"
+             "#marketplace-release-#{first.plugin_id} option[value='latest'][selected]",
+             String.slice(first.artifact_digest, 0, 12)
            )
   end
 
@@ -1030,13 +1031,14 @@ defmodule Backplane.Admin.PluginsLiveTest do
 
     assert has_element?(
              view,
-             "#marketplace-release-#{first.plugin_id} option[value='#{candidate.id}'][selected]",
+             "#marketplace-release-#{first.plugin_id} option[value='latest'][selected]",
              "Candidate"
            )
 
     assert has_element?(
              view,
-             "#marketplace-release-#{imported.plugin_id} option[value='#{imported.id}'][selected]"
+             "#marketplace-release-#{imported.plugin_id} option[value='latest'][selected]",
+             String.slice(imported.artifact_digest, 0, 12)
            )
 
     assert has_element?(
