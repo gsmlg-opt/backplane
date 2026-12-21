@@ -7,10 +7,11 @@ defmodule Backplane.AiProtocol.Codec.Anthropic do
   request and pass them unchanged to `decode_response/4` or `stream_new/1`.
   The context is an immutable request-scoped value, never a global registry.
 
-  Legal names retain their spelling. Other canonical names use `bp_` followed by
-  the first 60 lowercase hexadecimal SHA-256 digits; all declarations and history
-  are collision-checked together. Custom input is exactly `{"input": string}`;
-  decoding and replay preserve the original string without whitespace changes.
+  Legal names retain their spelling. Namespaced tools use readable aliases such
+  as `memory__get` for `memory::get` when legal and unique across declarations
+  and history. Other names use a collision-checked `bp_` digest.
+  Custom input is exactly `{"input": string}`. Decoding and replay preserve
+  the original string without whitespace changes.
   Original descriptions remain a verbatim prefix; a metadata section appends the
   canonical identity, input kind, custom format and all tool extensions as JSON.
   `extensions["codex::output_schema"]` can carry a Codex output schema. Formats,

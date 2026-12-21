@@ -30,7 +30,7 @@ defmodule Backplane.AiProtocol.AnthropicProjectionTest do
     names = Enum.map(body["tools"], & &1["name"])
     assert Enum.all?(names, &Regex.match?(~r/\A[a-zA-Z0-9_-]{1,64}\z/, &1))
     assert length(Enum.uniq(names)) == length(@tools)
-    assert hd(names) == "apply_patch"
+    assert names == ["apply_patch", "history__search_contents", "collaboration__send_message"]
     [custom | _] = body["tools"]
 
     assert custom["input_schema"] == %{
@@ -83,6 +83,7 @@ defmodule Backplane.AiProtocol.AnthropicProjectionTest do
 
       assert {:ok, replay_body} = Codec.encode_request(:anthropic, replay, opts)
       assert hd(replay_body["messages"])["content"] == content
+      assert {:ok, %{body: ^replay_body}} = Anthropic.prepare_request(replay)
 
       assert get_in(Enum.at(replay_body["messages"], 1), ["content", Access.at(0), "is_error"]) ==
                true
@@ -116,21 +117,99 @@ defmodule Backplane.AiProtocol.AnthropicProjectionTest do
     assert hd(decoded.output).tool_call.raw_arguments == {:custom, @raw}
   end
 
-  test "deterministic aliases are independent of declaration order and collisions fail" do
-    {:ok, %{body: forward}} = Anthropic.prepare_request(request())
-    {:ok, %{body: reverse}} = Anthropic.prepare_request(request(Enum.reverse(@tools)))
+  test "memory aliases are readable and only exact wire identities decode" do
+    tools = [%{name: "memory::get"}, %{name: "memories::read"}]
+    {:ok, %{body: body, codec_options: opts}} = Anthropic.prepare_request(request(tools))
+    assert [%{"name" => "memory__get"} = get, %{"name" => "memories__read"}] = body["tools"]
+    assert get["description"] =~ ~s("canonical_name":"memory::get")
 
-    assert Enum.map(forward["tools"], & &1["name"]) ==
-             Enum.reverse(Enum.map(reverse["tools"], & &1["name"]))
+    for unknown <- ["memory_get", "memories::read", "MEMORY__get"] do
+      call = tool_use("x", unknown, %{})
 
-    collision = Enum.at(forward["tools"], 1)["name"]
-    assert {:error, %Error{}} = Anthropic.prepare_request(request(@tools ++ [%{name: collision}]))
+      assert {:error, %Error{kind: :incompatible}} =
+               Codec.decode_response(:anthropic, 200, [], response([call]), opts)
+
+      start = sse(%{"type" => "content_block_start", "index" => 0, "content_block" => call})
+
+      assert {:error, %Error{kind: :incompatible}, _} =
+               Codec.stream_feed(:anthropic, Codec.stream_new(:anthropic, opts), start)
+    end
+  end
+
+  test "native and projected collisions resolve independently of declaration order" do
+    names = ["memory::get", "memory__get", "a_::b", "a::_b", "memories::read"]
+    tools = Enum.map(names, &%{name: &1})
+    {:ok, %{body: forward, codec_options: opts}} = Anthropic.prepare_request(request(tools))
+
+    assert {:ok, %{body: reverse, codec_options: ^opts}} =
+             Anthropic.prepare_request(request(Enum.reverse(tools)))
+
+    assert forward["tools"] == Enum.reverse(reverse["tools"])
+    wires = Enum.map(forward["tools"], & &1["name"])
+    assert [get, "memory__get", first, second, "memories__read"] = wires
+    assert Enum.all?([get, first, second], &Regex.match?(~r/\Abp_[0-9a-f]{60}\z/, &1))
+    assert Enum.uniq(wires) == wires
+
+    calls = Enum.with_index(wires, fn wire, i -> tool_use("call-#{i}", wire, %{}) end)
+    assert {:ok, decoded} = Codec.decode_response(:anthropic, 200, [], response(calls), opts)
+    assert Enum.map(decoded.output, & &1.tool_call.name) == names
+
+    assert {:error, %Error{kind: :incompatible}} =
+             Anthropic.prepare_request(request(tools ++ [%{name: get}]))
+  end
+
+  test "a native name in replayed history reserves its spelling for forced and streamed calls" do
+    {:ok, request} =
+      Request.new(%{
+        model: "claude-test",
+        tools: [%{name: "memory::get"}],
+        settings: %{"tool_choice" => %{"type" => "tool", "name" => "memory::get"}},
+        input: [
+          %{
+            role: :assistant,
+            content: [
+              %{
+                type: :tool_call,
+                tool_call: %{id: "old", name: "memory__get", raw_arguments: {:structured, %{}}}
+              }
+            ]
+          }
+        ]
+      })
+
+    assert {:ok, %{body: body, codec_options: opts}} =
+             Anthropic.prepare_request(request, stream: true)
+
+    assert [%{"name" => "memory__get"}] = hd(body["messages"])["content"]
+    assert [%{"name" => "bp_" <> _ = wire}] = body["tools"]
+    assert body["tool_choice"]["name"] == wire
+
+    start = %{
+      "type" => "content_block_start",
+      "index" => 0,
+      "content_block" => tool_use("new", wire, %{})
+    }
+
+    assert {:ok, _, [%{type: :tool_call_start, name: "memory::get"}]} =
+             Codec.stream_feed(:anthropic, Codec.stream_new(:anthropic, opts), sse(start))
+  end
+
+  test "names at the limit stay readable and unrepresentable names remain collision checked" do
+    at_limit = "ns::" <> String.duplicate("a", 60)
     long = String.duplicate("a", 100)
 
-    assert {:ok, %{body: mapped}} =
-             Anthropic.prepare_request(request([%{name: long}, %{name: "tool.with.dots"}]))
+    tools = [
+      %{name: at_limit},
+      %{name: at_limit <> "b"},
+      %{name: long},
+      %{name: "tool.with.dots"}
+    ]
 
+    assert {:ok, %{body: mapped}} = Anthropic.prepare_request(request(tools))
+    assert hd(mapped["tools"])["name"] == "ns__" <> String.duplicate("a", 60)
     assert Enum.all?(mapped["tools"], &Regex.match?(~r/\A[a-zA-Z0-9_-]{1,64}\z/, &1["name"]))
+    collision = Enum.at(mapped["tools"], 1)["name"]
+    assert {:error, %Error{}} = Anthropic.prepare_request(request(tools ++ [%{name: collision}]))
     assert {:error, %Error{}} = Codec.encode_request(:anthropic, request([%{name: long}]))
   end
 
@@ -324,7 +403,8 @@ defmodule Backplane.AiProtocol.AnthropicProjectionTest do
                 retry_hint: :retryable,
                 message: "Anthropic tool arguments are not complete JSON",
                 details: %{}
-              } = error, failed_state} =
+              } = error,
+              failed_state} =
                Codec.stream_feed(
                  :anthropic,
                  state,

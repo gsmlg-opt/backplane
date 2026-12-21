@@ -189,10 +189,20 @@ defmodule Backplane.AiProtocol.Codec.Anthropic.ToolProjection do
   end
 
   defp build(identities) do
+    # Count each canonical name once, even when it also occurs in replayed history.
+    candidates =
+      for {name, _kind} <- identities,
+          is_binary(name) and byte_size(name) <= 64,
+          into: %{},
+          do: {name, String.replace(name, "::", "__")}
+
+    counts = Enum.frequencies(Map.values(candidates))
+
     Enum.reduce_while(identities, {:ok, %__MODULE__{by_name: %{}, by_wire: %{}}}, fn
       {name, kind}, {:ok, projection} when kind in [:function, :custom] ->
         with {:ok, _} <- ToolDefinition.new(%{name: name}),
-             {:ok, updated} <- add(projection, name, kind) do
+             wire = wire_name(name, candidates[name], counts),
+             {:ok, updated} <- add(projection, name, kind, wire) do
           {:cont, {:ok, updated}}
         else
           error -> {:halt, error}
@@ -203,8 +213,7 @@ defmodule Backplane.AiProtocol.Codec.Anthropic.ToolProjection do
     end)
   end
 
-  defp add(projection, name, kind) do
-    wire = wire_name(name)
+  defp add(projection, name, kind, wire) do
     identity = %{name: name, wire_name: wire, input_kind: kind}
 
     case {Map.get(projection.by_name, name), Map.get(projection.by_wire, wire)} do
@@ -227,9 +236,9 @@ defmodule Backplane.AiProtocol.Codec.Anthropic.ToolProjection do
     end
   end
 
-  defp wire_name(name) do
-    if legal_name?(name) do
-      name
+  defp wire_name(name, candidate, counts) do
+    if legal_name?(candidate) and (candidate == name or counts[candidate] == 1) do
+      candidate
     else
       digest = :crypto.hash(:sha256, name) |> Base.encode16(case: :lower)
       "bp_" <> binary_part(digest, 0, 60)

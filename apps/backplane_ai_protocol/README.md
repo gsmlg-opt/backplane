@@ -676,13 +676,17 @@ reusing a context with changed tool identities. Preparation covers active tools
 and historical tool calls, including calls whose definition is no longer active;
 a name cannot change between function and custom input across that history.
 
-Legal Anthropic names (`[a-zA-Z0-9_-]{1,64}`) remain unchanged. Other canonical
-names use `bp_` plus the first 60 lowercase hexadecimal SHA-256 digits. Preparation
-checks every canonical identity, including history and already-legal names, for
-wire-name collisions and rejects conflicts before submission. Forced `tool_choice`
-names use the same mapping and must select an active declaration; a historical
-call alone does not make a tool selectable. Responses with an undeclared alias, malformed
-projection, or incompatible custom input fail explicitly rather than guessing.
+Legal Anthropic names (`[a-zA-Z0-9_-]{1,64}`) remain unchanged. Namespaced tools
+replace `::` with `__`, so `memory::get` becomes `memory__get`. If that spelling
+is illegal, too long, already a native name, or shared by distinct projected
+names, the affected non-native names use `bp_` plus the first 60 lowercase
+hexadecimal SHA-256 digits of each canonical name. The same fallback applies to
+other illegal names. Preparation considers declarations and history together,
+independent of order, and rejects any remaining collision before submission.
+Forced `tool_choice` names use the same mapping and must select an active
+declaration. A historical call alone does not make a tool selectable. Responses
+with an undeclared alias, malformed projection, or incompatible custom input
+fail explicitly.
 
 A custom/freeform tool becomes a JSON function with exactly one required string
 field, `input`, and `additionalProperties: false`. A `tool_use` input must contain
