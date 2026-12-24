@@ -50,7 +50,10 @@ defmodule BackplaneAdmin.MixProject do
       {:phoenix_ecto, "~> 4.6"},
       {:phoenix_live_view, "~> 1.0"},
       {:phoenix_live_dashboard, "~> 0.8"},
-      {:duskmoon_phoenix, "2.7.1"},
+      {:duskmoon_phoenix, "~> 2.7"},
+      {:mdex, "~> 0.16"},
+      {:mdex_native, "~> 0.5"},
+      {:mdex_gfm, "~> 0.2"},
       {:phoenix_session_process, "~> 1.0"},
       {:gettext, "~> 1.0"},
       {:gaoxy_http, "~> 0.15"},
@@ -58,8 +61,8 @@ defmodule BackplaneAdmin.MixProject do
       {:duskmoon_bundler_runtime, "~> 10.1"},
       {:duskmoon_bundler, "~> 10.1", runtime: Mix.env() != :prod},
       {:phoenix_live_reload, "~> 1.5", only: :dev},
-      {:floki, ">= 0.30.0"},
-      {:lazy_html, ">= 0.1.0"}
+      {:floki, "~> 0.30"},
+      {:lazy_html, "~> 0.1"}
     ]
   end
 

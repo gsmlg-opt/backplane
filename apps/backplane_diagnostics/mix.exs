@@ -18,7 +18,7 @@ defmodule BackplaneDiagnostics.MixProject do
         {:backplane_system, in_umbrella: true},
         {:backplane_data_case, in_umbrella: true, only: :test},
         {:ecto_sql, "~> 3.10"},
-        {:formata, "~> 0.4.0", only: :test},
+        {:formata, "~> 0.4", only: :test},
         {:postgrex, "~> 0.19"}
       ]
     ]

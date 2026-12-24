@@ -70,7 +70,7 @@ defmodule Backplane.McpProtocol.MixProject do
       {:mimic, "~> 2.0", only: :test},
       {:gaoxy_http, "~> 0.15", only: :test},
       {:styler, "~> 1.4", only: [:dev, :test], runtime: false},
-      {:ex_doc, ">= 0.0.0", only: [:dev, :test], runtime: false},
+      {:ex_doc, "~> 0.40", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.3", only: [:dev, :test], runtime: false}
     ]

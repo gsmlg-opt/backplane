@@ -42,7 +42,7 @@ Test suite may also cover domain unit tests; publication does not rerun that sui
    test reports are not core assets.
 5. Publish Skill Protocol first, then Plugin Protocol, then MCP Protocol, followed
    by the remaining SDKs in parallel. Plugin Protocol requires Skill Protocol
-   `~> 1.10.133`; publishing and generating its documentation use an independent
+   `~> 1.10`. Publishing and generating its documentation use an independent
    package directory so resolution exercises the published Skill SDK. Each package
    must match its preflight artifact. A pre-existing matching version is reused; different
    content fails without overwriting. Package and documentation availability are

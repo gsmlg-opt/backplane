@@ -41,11 +41,11 @@ defmodule BackplaneSkillProtocol.MixProject do
     [
       {:file_system, "~> 1.0"},
       {:http_fetch, "~> 1.0"},
-      {:http_web_socket, "~> 1.0.0"},
+      {:http_web_socket, "~> 1.0"},
       {:http_test, "~> 1.0", only: :test},
       {:telemetry, "~> 1.2"},
       {:formata, "~> 0.4"},
-      {:ex_doc, ">= 0.0.0", only: :dev, runtime: false}
+      {:ex_doc, "~> 0.40", only: :dev, runtime: false}
     ]
   end
 

@@ -235,7 +235,7 @@ Read [DESIGN.md](DESIGN.md) before implementing or changing admin UI. It defines
 project conventions for navigation, modal forms, default enablement, table icon
 actions, responsive layout, accessibility, and UI verification.
 
-Both web apps use [Duskmoon Web](https://github.com/duskmoon-dev/duskmoon-web). Pin `duskmoon_phoenix` on Hex and npm and the imported `@duskmoon-dev/*` packages to the same Web release. Duskmoon Bundler has its own release cycle.
+Both web apps use [Duskmoon Web](https://github.com/duskmoon-dev/duskmoon-web). Use `~> X.Y` for stable Hex requirements. Keep the resolved `duskmoon_phoenix` and `duskmoon_icons` versions in `mix.lock` aligned with the same Web release on npm, including imported `@duskmoon-dev/*` packages. Duskmoon Bundler has its own release cycle.
 
 Use `DuskmoonPhoenix.Component` for native HEEx components, `duskmoon_phoenix/hooks` for LiveView hooks, and `@duskmoon-dev/core/plugin` for Tailwind CSS. Register individual Elements only where a component needs them, such as `@duskmoon-dev/el-alert/register` in Admin. Consult the `duskmoon-phoenix` skill for current component and asset entry points.
 

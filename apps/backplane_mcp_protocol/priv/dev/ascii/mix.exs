@@ -32,21 +32,21 @@ defmodule Ascii.MixProject do
   # Type `mix help deps` for examples and options.
   defp deps do
     [
-      {:phoenix, "~> 1.8.0"},
+      {:phoenix, "~> 1.8"},
       {:phoenix_ecto, "~> 4.5"},
       {:ecto_sql, "~> 3.10"},
-      {:ecto_sqlite3, ">= 0.0.0"},
+      {:ecto_sqlite3, "~> 0.27"},
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:phoenix_live_view, "~> 1.0"},
-      {:floki, ">= 0.30.0", only: :test},
+      {:floki, "~> 0.30", only: :test},
       {:esbuild, "~> 0.8", runtime: Mix.env() == :dev},
-      {:tailwind, "~> 0.5.0", runtime: Mix.env() == :dev},
-      {:duskmoon_icons, "2.7.1"},
+      {:tailwind, "~> 0.5", runtime: Mix.env() == :dev},
+      {:duskmoon_icons, "~> 2.7"},
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:formata, "~> 0.4"},
-      {:dns_cluster, "~> 0.3.0"},
+      {:dns_cluster, "~> 0.3"},
       {:gaoxy_http, "~> 0.15"},
       {:websock_adapter, "~> 0.15", hex: :gaoxy_websock_adapter, override: true},
       {:backplane_mcp_protocol, path: "../../../"}

@@ -698,7 +698,8 @@ end)
 ```
 
 The helper preserves the public MCP success/error for the adapter to convert. It
-requires `backplane_mcp_protocol ~> 1.10.51` in this release. It registers the admitted operation
+uses `backplane_mcp_protocol ~> 1.10`. Consumers with an existing lockfile need
+at least 1.10.51 for this API. It registers the admitted operation
 before starting and binds cancellation to that registration, the original MCP
 logical request and live client incarnation. A confirmed cleanup records exact
 local request retirement, actual effect Task termination, and Session/Registry

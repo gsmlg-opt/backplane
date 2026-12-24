@@ -45,7 +45,7 @@ defmodule BackplaneLlama.MixProject do
       {:styx, "~> 0.2"},
       {:http_fetch, "~> 1.0"},
       {:formata, "~> 0.4"},
-      {:http_web_socket, "~> 1.0.0-rc.21"},
+      {:http_web_socket, "~> 1.0"},
       {:telemetry_poller, "~> 1.1"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},

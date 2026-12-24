@@ -30,9 +30,9 @@ defmodule Backplane.AgentRuntime.MixProject do
       {:formata, "~> 0.4"},
       {:decimal, "~> 3.0"},
       # The Code Mode build task assembles and boots the engine in a separate VM.
-      {:duskmoon_quickbeam, "~> 10.1.15", runtime: false},
+      {:duskmoon_quickbeam, "~> 10.1", runtime: false},
       # QuickBEAM's Hex dependency graph includes ExDoc in production builds.
-      {:ex_doc, ">= 0.0.0", runtime: false}
+      {:ex_doc, "~> 0.40", runtime: false}
     ]
   end
 
@@ -44,8 +44,8 @@ defmodule Backplane.AgentRuntime.MixProject do
     end
   end
 
-  defp protocol_requirement(:backplane_mcp_protocol), do: "~> 1.10.51"
-  defp protocol_requirement(:backplane_plugin_protocol), do: "~> 1.10.32"
+  defp protocol_requirement(:backplane_mcp_protocol), do: "~> 1.10"
+  defp protocol_requirement(:backplane_plugin_protocol), do: "~> 1.10"
 
   defp umbrella_paths do
     if File.dir?(Path.expand("../../apps", __DIR__)) do

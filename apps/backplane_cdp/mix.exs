@@ -20,7 +20,7 @@ defmodule Backplane.CDP.MixProject do
         {:formata, "~> 0.4"},
         {:gaoxy_http, "~> 0.15", only: :test},
         {:plug, "~> 1.16", only: :test},
-        {:ex_doc, ">= 0.0.0", only: :dev, runtime: false}
+        {:ex_doc, "~> 0.40", only: :dev, runtime: false}
       ]
     ] ++ umbrella_paths()
   end

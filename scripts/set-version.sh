@@ -101,13 +101,14 @@ for file in "${plugin_json[@]}"; do
 done
 
 if [[ "$update_mcp_examples" == "true" ]]; then
+  requirement="$(cut -d. -f1,2 <<< "$version")"
   for file in "${examples[@]}"; do
     sed -i.bak -E \
-      "s/(backplane_mcp_protocol, \"~> )[^\"]+/\1$version/" \
+      "s/(backplane_mcp_protocol, \"~> )[^\"]+/\1$requirement/" \
       "$file"
     rm -f "$file.bak"
 
-    if ! grep -Fq "backplane_mcp_protocol, \"~> $version\"" "$file"; then
+    if ! grep -Fq "backplane_mcp_protocol, \"~> $requirement\"" "$file"; then
       echo "No backplane_mcp_protocol install version updated in $file" >&2
       exit 1
     fi

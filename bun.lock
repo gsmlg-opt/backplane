@@ -4,17 +4,17 @@
   "workspaces": {
     "": {
       "dependencies": {
-        "ws": "8.23.3",
+        "ws": "8.23.4",
       },
     },
     "apps/backplane_admin": {
       "name": "backplane_admin",
       "dependencies": {
-        "@duskmoon-dev/components": "2.7.1",
-        "@duskmoon-dev/core": "2.7.1",
-        "@duskmoon-dev/data-grid-core": "2.7.1",
-        "@duskmoon-dev/el-alert": "2.7.1",
-        "duskmoon_phoenix": "2.7.1",
+        "@duskmoon-dev/components": "2.7.3",
+        "@duskmoon-dev/core": "2.7.3",
+        "@duskmoon-dev/data-grid-core": "2.7.3",
+        "@duskmoon-dev/el-alert": "2.7.3",
+        "duskmoon_phoenix": "2.7.3",
         "react": "19.3.1",
         "react-dom": "19.3.1",
         "tailwindcss": "4.3.5",
@@ -23,24 +23,24 @@
     "apps/backplane_api": {
       "name": "backplane_api",
       "dependencies": {
-        "@duskmoon-dev/core": "2.7.1",
-        "duskmoon_phoenix": "2.7.1",
+        "@duskmoon-dev/core": "2.7.3",
+        "duskmoon_phoenix": "2.7.3",
         "tailwindcss": "4.3.5",
       },
     },
   },
   "packages": {
-    "@duskmoon-dev/components": ["@duskmoon-dev/components@2.7.1", "", { "dependencies": { "@duskmoon-dev/data-grid-core": "2.7.1", "@duskmoon-dev/icons": "2.7.1", "@tanstack/react-table": "8.21.3", "@tanstack/react-virtual": "3.14.28", "ajv": "^8.20.0", "ajv-formats": "^3.0.1", "clsx": "^2.1.1", "react-markdown": "^10.1.0", "remark-breaks": "^4.0.0", "remark-gfm": "^4.0.1" }, "peerDependencies": { "@duskmoon-dev/core": "2.7.1", "@lexical/history": "0.53.0", "@lexical/plain-text": "0.53.0", "lexical": "0.53.0", "react": ">=19.0.0", "react-dom": ">=19.0.0" }, "optionalPeers": ["@lexical/history", "@lexical/plain-text", "lexical"] }, "sha512-HXtBRMHz1lVpZ0lyk/1r4NTPiCDve6J7svOjP0KxOTjPtMC0C9De6bdieFhjxBdQPY8laLfdqxYsh+55JY+r2Q=="],
+    "@duskmoon-dev/components": ["@duskmoon-dev/components@2.7.3", "", { "dependencies": { "@duskmoon-dev/data-grid-core": "2.7.3", "@duskmoon-dev/icons": "2.7.3", "@tanstack/react-table": "8.21.3", "@tanstack/react-virtual": "3.14.28", "ajv": "^8.20.0", "ajv-formats": "^3.0.1", "clsx": "^2.1.1", "react-markdown": "^10.1.0", "remark-breaks": "^4.0.0", "remark-gfm": "^4.0.1" }, "peerDependencies": { "@duskmoon-dev/core": "2.7.3", "@lexical/history": "0.53.0", "@lexical/plain-text": "0.53.0", "lexical": "0.53.0", "react": ">=19.0.0", "react-dom": ">=19.0.0" }, "optionalPeers": ["@lexical/history", "@lexical/plain-text", "lexical"] }, "sha512-KDATs7gva/UVI09mfz7xyfILEfH3AphxTtXLBEr0m1/zekpwh23ZVjXMPyfjcD1aLCcSrYxg/O0WVdY8m9XMLw=="],
 
-    "@duskmoon-dev/core": ["@duskmoon-dev/core@2.7.1", "", { "dependencies": { "@duskmoon-dev/icons": "2.7.1" }, "peerDependencies": { "tailwindcss": "^4.0.0" } }, "sha512-6iYfioetwK7iL/v5wcpqAzvTGOjmMlKasAW2HlTZaxl9ynh3cm9MLaXWMRCcMwUJl7fSTMLB+W0qjCi15wU+Ng=="],
+    "@duskmoon-dev/core": ["@duskmoon-dev/core@2.7.3", "", { "dependencies": { "@duskmoon-dev/icons": "2.7.3" }, "peerDependencies": { "tailwindcss": "^4.0.0" } }, "sha512-YMmxKvsjEWREEXRjMD0mY8bIV52YfuvzOr0WA1eRnA8BnI6qeLB6+kqHm8PPxOW1z9ec9/MiH3uIVPZ615Zwog=="],
 
-    "@duskmoon-dev/data-grid-core": ["@duskmoon-dev/data-grid-core@2.7.1", "", { "dependencies": { "@tanstack/table-core": "8.21.3", "@tanstack/virtual-core": "3.19.13" } }, "sha512-lTf77P4hW898R/a6amg7dTp0lJzjWSoH0hQtkaYcEIha+rTnl2jt9HK1K7u0YZYziP2m61vZIc7dzl7JuJbzWw=="],
+    "@duskmoon-dev/data-grid-core": ["@duskmoon-dev/data-grid-core@2.7.3", "", { "dependencies": { "@tanstack/table-core": "8.21.3", "@tanstack/virtual-core": "3.19.13" } }, "sha512-rKSOrwVtd7aQg1MVY9+nt7IwpQbZE398vlY9jaChzGZVVVWaP6xjqic8kQSKdE0sO84yoxKVZaZKeY3pVyC7ng=="],
 
-    "@duskmoon-dev/el-alert": ["@duskmoon-dev/el-alert@2.7.1", "", { "dependencies": { "@duskmoon-dev/core": "2.7.1", "@duskmoon-dev/el-base": "2.7.1" } }, "sha512-XtjWeKigi0zVoCmGEhS9hu8jQ2TCZc+tWFSD+CNHO1ZDyBbLxCJFIviYifUpEpwRKawJaIOoZ7O2f0PBmJjb1Q=="],
+    "@duskmoon-dev/el-alert": ["@duskmoon-dev/el-alert@2.7.3", "", { "dependencies": { "@duskmoon-dev/core": "2.7.3", "@duskmoon-dev/el-base": "2.7.3" } }, "sha512-Nw0g4nS44v1nUULyFf/flk9ADYt5gqJEhUyBkYsOvCeM2eOsozPte+poiA/XWaJrp67uqRHgUPtIXNHXRkMCOg=="],
 
-    "@duskmoon-dev/el-base": ["@duskmoon-dev/el-base@2.7.1", "", {}, "sha512-j804HXDrSYUv7U8x37BEviNnuCi/Ge2XWdd2DVsNhQMl5dDMOgrak+50c22B9rMOOuhUdwQfmwOFCc3/9iW/Og=="],
+    "@duskmoon-dev/el-base": ["@duskmoon-dev/el-base@2.7.3", "", {}, "sha512-3KOie0QaOI8SaFQuURqsqS89cIT02RftY+chPBmnu6t286UfIZGrAX5SGdUeDC6WcDBbpF4zHCM5ImmvLksjcA=="],
 
-    "@duskmoon-dev/icons": ["@duskmoon-dev/icons@2.7.1", "", {}, "sha512-Gks34DIPYXtrtGTwEX4esqzq4wcD8/VwkYAONVaDhWRfhOcQc4ZPJEICsfGrE0Y592KmVVkFzQtWUmFH6AufLg=="],
+    "@duskmoon-dev/icons": ["@duskmoon-dev/icons@2.7.3", "", {}, "sha512-4U8dfMUHlDMV6dbKKH9ZHjbDxhGDTs8umDUQ82G5uEf8BbsqgQpKP1ZhcnNHT9z250L/82iUo+HWqy7IInMr7Q=="],
 
     "@tanstack/react-table": ["@tanstack/react-table@8.21.3", "", { "dependencies": { "@tanstack/table-core": "8.21.3" }, "peerDependencies": { "react": ">=16.8", "react-dom": ">=16.8" } }, "sha512-5nNMTSETP4ykGegmVkhjcS8tTLW6Vl4axfEGQN3v0zdHYbK4UfoqfPChclTrJ4EoK9QynqAu9oUf8VEmrpZ5Ww=="],
 
@@ -102,7 +102,7 @@
 
     "devlop": ["devlop@1.1.0", "", { "dependencies": { "dequal": "^2.0.0" } }, "sha512-RWmIqhcFf1lRYBvNmr7qTNuyCt/7/ns2jbpp1+PalgE/rDQcBT0fioSMUpJ93irlUhC5hrg4cYqe6U+0ImW0rA=="],
 
-    "duskmoon_phoenix": ["duskmoon_phoenix@2.7.1", "", { "dependencies": { "@duskmoon-dev/core": "2.7.1" }, "peerDependencies": { "@duskmoon-dev/components": "2.7.1", "@duskmoon-dev/css-art": "2.7.1", "@duskmoon-dev/data-grid-core": "2.7.1", "@duskmoon-dev/visualization": "2.7.1", "@lexical/history": "0.53.0", "@lexical/plain-text": "0.53.0", "lexical": "0.53.0", "react": "^19.0.0", "react-dom": "^19.0.0", "tailwindcss": "^4.3.2" }, "optionalPeers": ["@duskmoon-dev/components", "@duskmoon-dev/css-art", "@duskmoon-dev/data-grid-core", "@duskmoon-dev/visualization", "@lexical/history", "@lexical/plain-text", "lexical", "react", "react-dom", "tailwindcss"] }, "sha512-H27nST4Dk2GsdTEBiFV+Bu1dTaKQ+JgtwZZgUUVxWL4sXIPhf5T8qXImi3NhZEzn0t95aKkVlpElIjQYV22JxA=="],
+    "duskmoon_phoenix": ["duskmoon_phoenix@2.7.3", "", { "dependencies": { "@duskmoon-dev/core": "2.7.3" }, "peerDependencies": { "@duskmoon-dev/components": "2.7.3", "@duskmoon-dev/css-art": "2.7.3", "@duskmoon-dev/data-grid-core": "2.7.3", "@duskmoon-dev/visualization": "2.7.3", "@lexical/history": "0.53.0", "@lexical/plain-text": "0.53.0", "lexical": "0.53.0", "react": "^19.0.0", "react-dom": "^19.0.0", "tailwindcss": "^4.3.2" }, "optionalPeers": ["@duskmoon-dev/components", "@duskmoon-dev/css-art", "@duskmoon-dev/data-grid-core", "@duskmoon-dev/visualization", "@lexical/history", "@lexical/plain-text", "lexical", "react", "react-dom", "tailwindcss"] }, "sha512-N72N0S2QWBoZX+wBQ3TkLr0MOa+OmMklpn+yoI58oYgCEMW5NM0KqtrwywxrpDtmQxwEiTZVPwgQQpFMu2QDyQ=="],
 
     "escape-string-regexp": ["escape-string-regexp@5.0.0", "", {}, "sha512-/veY75JbMK4j1yjvuUxuVsiS/hr/4iHs9FTT6cgTexxdE0Ly/glccBAkloH/DofkjRbZU3bnoj38mOmhkZ0lHw=="],
 
@@ -282,7 +282,7 @@
 
     "vfile-message": ["vfile-message@4.0.4", "", { "dependencies": { "@types/unist": "^3.0.0", "unist-util-stringify-position": "^4.0.0" } }, "sha512-66ycRswIkNmHH9PHku7ADtv5RVwgIrOcuv3J8Svz6h4qgGRrKVa+9/neuKyJZUXyOpYwLTvS+whZ4R2urHHgQg=="],
 
-    "ws": ["ws@8.23.3", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-ezVYJPCegmCKBHT601xMRCmEkPIfkpOPwDjbAtrqG2JTYl5BlJgC5EUDoHRCq81oSMoqA0Tr0S4pns1xtL+PSg=="],
+    "ws": ["ws@8.23.4", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw=="],
 
     "zwitch": ["zwitch@2.0.4", "", {}, "sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A=="],
 

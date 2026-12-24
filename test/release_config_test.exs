@@ -15,6 +15,21 @@ defmodule Backplane.ReleaseConfigTest do
     end
   end
 
+  test "both web apps use the same Duskmoon Web release for Hex components, icons and npm" do
+    version = to_string(Application.spec(:duskmoon_phoenix, :vsn))
+    assert to_string(Application.spec(:duskmoon_icons, :vsn)) == version
+
+    for app <- ~w(backplane_admin backplane_api) do
+      path = "apps/#{app}/package.json"
+      %{"dependencies" => deps} = path |> File.read!() |> JSON.decode!()
+      assert deps["duskmoon_phoenix"] == version, path
+
+      for {"@duskmoon-dev/" <> package, requirement} <- deps do
+        assert requirement == version, "#{path} must use @duskmoon-dev/#{package} #{version}"
+      end
+    end
+  end
+
   test "version script preserves unified versioning by default and with explicit all" do
     for selection <- [[], ["all"]] do
       directory = version_fixture()
@@ -30,7 +45,7 @@ defmodule Backplane.ReleaseConfigTest do
             assert contents =~ ~r/@version\s+"9\.8\.7"/
 
           true ->
-            assert contents =~ ~s({:backplane_mcp_protocol, "~> 9.8.7"})
+            assert contents =~ ~s({:backplane_mcp_protocol, "~> 9.8"})
         end
       end
 
@@ -987,9 +1002,9 @@ defmodule Backplane.ReleaseConfigTest do
     assert version_snapshot("integrations/memory") == sources
   end
 
-  test "published backplane_mcp_protocol install examples use the package version" do
+  test "published backplane_mcp_protocol install examples use the package major and minor" do
     package_mix = File.read!("apps/backplane_mcp_protocol/mix.exs")
-    [_, version] = Regex.run(~r/@version "([^"]+)"/, package_mix)
+    [_, version] = Regex.run(~r/@version "(\d+\.\d+)\./, package_mix)
     dependency = ~s({:backplane_mcp_protocol, "~> #{version}"})
 
     for path <- [
@@ -1000,7 +1015,7 @@ defmodule Backplane.ReleaseConfigTest do
       contents = File.read!(path)
 
       assert contents =~ dependency,
-             "#{path} must recommend the active Hex package version #{version}"
+             "#{path} must recommend the active Hex requirement ~> #{version}"
     end
   end
 
@@ -1036,8 +1051,8 @@ defmodule Backplane.ReleaseConfigTest do
 
     assert package_mix =~ ~s({:formata, "~> 0.4"})
     refute package_mix =~ ":backplane_json_schema"
-    assert package_mix =~ ~r/\{:duskmoon_quickbeam, "~> [^"]+", runtime: false\}/
-    assert package_mix =~ ~s({:ex_doc, ">= 0.0.0", runtime: false})
+    assert package_mix =~ ~s({:duskmoon_quickbeam, "~> 10.1", runtime: false})
+    assert package_mix =~ ~s({:ex_doc, "~> 0.40", runtime: false})
     assert package_mix =~ "main: \"readme\""
 
     for guide <- ~w(README.md EMBEDDING.md PERSISTENCE.md SCHEMAS.md CHANGELOG.md) do
@@ -1052,7 +1067,7 @@ defmodule Backplane.ReleaseConfigTest do
         ] do
       package_mix = File.read!(path)
 
-      assert package_mix =~ "{:ex_doc, \">= 0.0.0\", only: :dev, runtime: false}"
+      assert package_mix =~ ~s({:ex_doc, "~> 0.40", only: :dev, runtime: false})
       assert package_mix =~ "build_path: \"../../_build\""
       assert package_mix =~ "config_path: \"../../config/config.exs\""
       assert package_mix =~ "deps_path: \"../../deps\""

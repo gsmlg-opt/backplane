@@ -50,7 +50,7 @@ defmodule BackplaneApi.MixProject do
       {:phoenix_html, "~> 4.2"},
       {:phoenix_ecto, "~> 4.6"},
       {:phoenix_live_view, "~> 1.0"},
-      {:duskmoon_phoenix, "2.7.1"},
+      {:duskmoon_phoenix, "~> 2.7"},
       {:gaoxy_http, "~> 0.15"},
       {:gettext, "~> 1.0"},
       {:formata, "~> 0.4"},
@@ -58,8 +58,8 @@ defmodule BackplaneApi.MixProject do
       {:duskmoon_bundler, "~> 10.1", runtime: Mix.env() != :prod},
       {:http_web_socket, "~> 1.0", only: :test},
       {:phoenix_live_reload, "~> 1.5", only: :dev},
-      {:floki, ">= 0.30.0", only: :test},
-      {:lazy_html, ">= 0.1.0"}
+      {:floki, "~> 0.30", only: :test},
+      {:lazy_html, "~> 0.1"}
     ]
   end
 

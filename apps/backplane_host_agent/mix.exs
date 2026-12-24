@@ -36,7 +36,7 @@ defmodule Backplane.HostAgent.MixProject do
       {:backplane_cdp, in_umbrella: true},
       {:backplane_mcp_protocol, in_umbrella: true},
       {:backplane_host_protocol, in_umbrella: true},
-      {:phoenix_socket_client, "~> 0.10.0"},
+      {:phoenix_socket_client, "~> 0.10"},
       {:http_fetch, "~> 1.0"},
       {:formata, "~> 0.4"},
       {:backplane_diagnostics_client, in_umbrella: true},
@@ -47,7 +47,7 @@ defmodule Backplane.HostAgent.MixProject do
       {:backplane_memory, in_umbrella: true, only: [:dev, :test], runtime: false},
       {:day_ex, in_umbrella: true},
       {:math_ex, in_umbrella: true},
-      {:ex_turso, "~> 3.3.0"}
+      {:ex_turso, "~> 3.3"}
     ]
   end
 end

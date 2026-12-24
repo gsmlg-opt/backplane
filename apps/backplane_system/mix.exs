@@ -42,6 +42,7 @@ defmodule BackplaneSystem.MixProject do
       {:bcrypt_elixir, "~> 4.0"},
       {:websock_adapter, "~> 0.15", hex: :gaoxy_websock_adapter, override: true},
       {:styx, "~> 0.2"},
+      # TODO(upstream): gsmlg-dev/secrethub#24 — switch to ~> 1.0 once a stable SDK is published.
       {:secrethub_sdk, "~> 1.0.0-rc.32"},
       {:tzdata, "~> 1.1"},
       {:backplane_oauth, in_umbrella: true},

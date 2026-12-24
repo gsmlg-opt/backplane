@@ -25,7 +25,7 @@ defmodule Echo.MixProject do
 
   defp deps do
     [
-      {:phoenix, "~> 1.8.0"},
+      {:phoenix, "~> 1.8"},
       {:gaoxy_http, "~> 0.15"},
       {:websock_adapter, "~> 0.15", hex: :gaoxy_websock_adapter, override: true},
       {:backplane_mcp_protocol, path: "../../../"}

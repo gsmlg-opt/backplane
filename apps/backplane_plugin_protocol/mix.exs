@@ -12,7 +12,7 @@ defmodule BackplanePluginProtocol.MixProject do
       deps: [
         skill_protocol_dependency(),
         {:formata, "~> 0.4"},
-        {:ex_doc, ">= 0.0.0", only: [:dev, :test], runtime: false}
+        {:ex_doc, "~> 0.40", only: [:dev, :test], runtime: false}
       ],
       description: "Agent Plugins 1.0 package loading and Backplane distribution client",
       docs: [main: "readme", extras: ["README.md"]],
@@ -35,7 +35,7 @@ defmodule BackplanePluginProtocol.MixProject do
   defp skill_protocol_dependency do
     if umbrella?(),
       do: {:backplane_skill_protocol, in_umbrella: true},
-      else: {:backplane_skill_protocol, "~> 1.10.133"}
+      else: {:backplane_skill_protocol, "~> 1.10"}
   end
 
   defp umbrella_paths do

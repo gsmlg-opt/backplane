@@ -48,7 +48,7 @@ defmodule BackplaneMcp.MixProject do
       {:ecto_sql, "~> 3.12"},
       {:postgrex, "~> 0.19"},
       {:http_fetch, "~> 1.0"},
-      {:lazy_html, ">= 0.1.0"},
+      {:lazy_html, "~> 0.1"},
       {:formata, "~> 0.4"},
       {:decimal, "~> 3.0"},
       {:complex, "~> 1.0"},

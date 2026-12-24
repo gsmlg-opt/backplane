@@ -17,7 +17,7 @@ defmodule Backplane.DiagnosticsClient.MixProject do
         licenses: ["MIT"],
         links: %{"Source" => "https://github.com/gsmlg-opt/backplane"}
       ],
-      deps: [{:formata, "~> 0.4.0"}, {:telemetry, "~> 1.2"}]
+      deps: [{:formata, "~> 0.4"}, {:telemetry, "~> 1.2"}]
     ]
   end
 

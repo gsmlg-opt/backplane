@@ -1,7 +1,7 @@
 # Standalone Responses WebSocket client
 
 This reference client is intentionally a separate Mix project, outside the
-Backplane umbrella. It uses published `http_web_socket == 1.0.0-rc.5` and the
+Backplane umbrella. It uses published `http_web_socket ~> 1.0` and the
 extracted `backplane_ai_protocol` package containing the new message codec.
 It can be consumed as a path dependency by another application with a compatible
 HTTP dependency graph. It is not wired into the Backplane gateway.
@@ -14,7 +14,7 @@ mix test
 ```
 
 The only transport dependency is the released HTTP family; there is no alternative
-HTTP client, private-state access, Git pin or vendored runtime. Backplane uses the compatible RC5/Gaoxy/DuskMoon release set. The reference
+HTTP client, private-state access, Git pin or vendored runtime. The reference
 client remains an independent project for other applications.
 
 ```elixir
@@ -46,7 +46,7 @@ owner death releases transport resources. `close/1` waits for local cleanup only
 The Codex Responses WebSocket peer-limit header is
 `x-codex-websocket-max-message-bytes` (distinct from the app-server control-socket
 header `x-codex-websocket-max-unfragmented-message-bytes`, which is ignored here).
-The `http_web_socket` `~> 1.0.1` dependency exposes the Responses header
+Use `http_web_socket` 1.0.1 or later for the Responses header
 in `HTTP.WebSocket.Event.Open.handshake`. [http_fetch #174](https://github.com/gsmlg-dev/http_fetch/issues/174)
 When present in handshake metadata, the client rejects truncated metadata and
 invalid/duplicate peer size limits, and rejects outgoing messages exceeding
