@@ -1,7 +1,7 @@
 defmodule BackplanePluginProtocol.MixProject do
   use Mix.Project
 
-  @version "1.10.142"
+  @version "1.10.143"
 
   def project do
     [
