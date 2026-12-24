@@ -234,6 +234,25 @@ defmodule Relayixir.Proxy.HeadersTest do
     end
   end
 
+  describe "default_content_type/3" do
+    test "supplies only the missing type on a 200 response with an explicit default" do
+      headers = [{"x-request-id", "abc"}]
+      type = "text/event-stream"
+
+      assert Headers.default_content_type(headers, 200, type) ==
+               headers ++ [{"content-type", type}]
+
+      assert Headers.default_content_type(headers, 200, nil) == headers
+      assert Headers.default_content_type(headers, 204, type) == headers
+      assert Headers.default_content_type(headers, 429, type) == headers
+    end
+
+    test "preserves a declared type and its parameters regardless of header casing" do
+      headers = [{"Content-Type", "application/problem+json; charset=utf-8"}]
+      assert Headers.default_content_type(headers, 200, "text/event-stream") == headers
+    end
+  end
+
   describe "format_ip/1" do
     test "formats IPv4 address" do
       assert Headers.format_ip({127, 0, 0, 1}) == "127.0.0.1"

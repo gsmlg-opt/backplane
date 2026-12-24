@@ -56,6 +56,14 @@ defmodule Relayixir.Proxy.Headers do
     strip_hop_by_hop(headers)
   end
 
+  @doc "Fills in an omitted Content-Type on HTTP 200 responses when the route knows the format."
+  @spec default_content_type([{String.t(), String.t()}], integer(), String.t() | nil) ::
+          [{String.t(), String.t()}]
+  def default_content_type(headers, 200, type) when is_binary(type),
+    do: merge_defaults(headers, [{"content-type", type}])
+
+  def default_content_type(headers, _status, _type), do: headers
+
   @doc """
   Formats an IP address tuple as a string.
   """

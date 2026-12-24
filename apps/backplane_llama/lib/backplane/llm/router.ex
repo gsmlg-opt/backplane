@@ -1233,6 +1233,7 @@ defmodule Backplane.LLM.Router do
           opts
         end
       end)
+      |> response_content_type(client_protocol, stream?)
       |> response_model_mapping(client_protocol, requested_model, raw_model, stream?)
 
     conn = strip_client_authentication(conn)
@@ -1283,6 +1284,7 @@ defmodule Backplane.LLM.Router do
           opts
         end
       end)
+      |> response_content_type(protocol, stream?)
       |> response_model_mapping(protocol, requested_model, raw_model, stream?)
 
     AccessEvent.with_failure_logging(access, conn, fn ->
@@ -1303,6 +1305,13 @@ defmodule Backplane.LLM.Router do
       result_conn
     end)
   end
+
+  # Some Responses providers send SSE frames without a Content-Type. Supply the
+  # protocol default before stream mappers and downstream clients see the headers.
+  defp response_content_type(opts, :openai_responses, true),
+    do: Keyword.put(opts, :default_response_content_type, "text/event-stream")
+
+  defp response_content_type(opts, _protocol, _stream?), do: opts
 
   defp response_model_mapping(opts, _client_protocol, model, model, _stream?), do: opts
 

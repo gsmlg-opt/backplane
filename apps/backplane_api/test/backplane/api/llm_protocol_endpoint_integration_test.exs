@@ -76,8 +76,14 @@ defmodule Backplane.Api.LLMProtocolEndpointIntegrationTest do
         conn.body_params["input"] == "early-stream" ->
           early_stream(conn)
 
-        conn.body_params["stream"] == true ->
+        conn.body_params["input"] == "untyped-error" ->
+          send_resp(conn, 429, "busy")
+
+        conn.body_params["input"] == "codex-stream" ->
           completed_stream(conn)
+
+        conn.body_params["stream"] == true ->
+          conn |> put_resp_content_type("text/event-stream") |> completed_stream()
 
         true ->
           body =
@@ -103,7 +109,7 @@ defmodule Backplane.Api.LLMProtocolEndpointIntegrationTest do
     end
 
     defp completed_stream(conn) do
-      conn = conn |> Plug.Conn.put_resp_content_type("text/event-stream") |> send_chunked(200)
+      conn = send_chunked(conn, 200)
 
       output = ~S({"type":"response.output_text.done","text":"endpoint stream"})
       {:ok, conn} = chunk(conn, "event: response.output_text.done\r\ndata: #{output}\r\n\r\n")
@@ -199,7 +205,7 @@ defmodule Backplane.Api.LLMProtocolEndpointIntegrationTest do
     end
 
     defp early_stream(conn) do
-      conn = conn |> Plug.Conn.put_resp_content_type("text/event-stream") |> send_chunked(200)
+      conn = send_chunked(conn, 200)
       {first, second} = early_stream_events()
       {:ok, conn} = chunk(conn, first)
 
@@ -365,6 +371,7 @@ defmodule Backplane.Api.LLMProtocolEndpointIntegrationTest do
     response = post_over_socket(token, endpoint_port, "/v1/responses", request_body)
 
     assert response =~ "HTTP/1.1 200 OK"
+    assert response_content_types(response) == ["application/json"]
     assert response =~ ~S("id":"resp_endpoint_1")
 
     [_, response_request_id] = Regex.run(~r/x-request-id: ([^\r\n]+)/i, response)
@@ -505,6 +512,7 @@ defmodule Backplane.Api.LLMProtocolEndpointIntegrationTest do
       )
 
     assert response =~ "HTTP/1.1 200 OK"
+    assert response_content_types(response) == ["text/event-stream"]
     assert submission_count() == 1
 
     log = one_log!()
@@ -517,7 +525,7 @@ defmodule Backplane.Api.LLMProtocolEndpointIntegrationTest do
     assert get_in(log.metadata, ["protocol_observation", "terminal_count"]) == 1
   end
 
-  test "generic Codex Responses SSE preserves bytes and records complete usage", %{
+  test "Codex Responses SSE supplies the missing media type and preserves bytes and usage", %{
     endpoint_port: endpoint_port,
     token: token,
     upstream_port: upstream_port
@@ -585,6 +593,7 @@ defmodule Backplane.Api.LLMProtocolEndpointIntegrationTest do
 
     {headers, body} = split_http_response(response)
     assert headers =~ "200 OK"
+    assert response_content_types(response) == ["text/event-stream"]
     assert decode_chunked_body(body) == OpenAIUpstream.completed_stream_body()
     assert submission_count() == 1
 
@@ -620,6 +629,7 @@ defmodule Backplane.Api.LLMProtocolEndpointIntegrationTest do
 
       assert_receive {:early_stream_partial, upstream_pid}, 2_000
       assert {:ok, early_bytes} = receive_until_bytes(socket, "provider.future", [], 2_000)
+      assert response_content_types(early_bytes) == ["text/event-stream"]
       assert early_bytes =~ "provider.future"
       refute early_bytes =~ "response.completed"
 
@@ -628,7 +638,9 @@ defmodule Backplane.Api.LLMProtocolEndpointIntegrationTest do
       {headers, body} = split_http_response(response)
 
       assert String.downcase(headers) =~ "transfer-encoding: chunked"
-      assert decode_chunked_body(body) == OpenAIUpstream.early_stream_body()
+      events = decode_chunked_body(body)
+      assert events == OpenAIUpstream.early_stream_body()
+      assert events =~ "response.completed"
     after
       :gen_tcp.close(socket)
     end
@@ -647,6 +659,7 @@ defmodule Backplane.Api.LLMProtocolEndpointIntegrationTest do
     response = post_over_socket(token, endpoint_port, "/v1/responses", request_body("error"))
 
     assert response =~ "HTTP/1.1 400 Bad Request"
+    assert response_content_types(response) == ["application/json"]
     assert String.downcase(response) =~ "x-upstream-request-id: upstream-error-123"
     assert response =~ "secret upstream detail"
     assert submission_count() == 1
@@ -656,6 +669,25 @@ defmodule Backplane.Api.LLMProtocolEndpointIntegrationTest do
     assert log.error_code == "endpoint_bad_request"
     assert log.error_reason == "invalid_request_error"
     refute log.error_reason =~ "secret"
+  end
+
+  test "a stream request preserves explicit JSON and never labels an untyped error as SSE", %{
+    endpoint_port: port,
+    token: token
+  } do
+    for {input, status, types} <- [
+          {"refusal", "200 OK", ["application/json"]},
+          {"error", "400 Bad Request", ["application/json"]},
+          {"untyped-error", "429 Too Many Requests", []}
+        ] do
+      response =
+        post_over_socket(token, port, "/v1/responses", request_body(input, %{"stream" => true}))
+
+      assert response =~ "HTTP/1.1 #{status}"
+      assert response_content_types(response) == types
+    end
+
+    assert submission_count() == 3
   end
 
   test "malformed native JSON is unchanged and recorded incomplete", %{
@@ -875,6 +907,14 @@ defmodule Backplane.Api.LLMProtocolEndpointIntegrationTest do
       [headers, body] -> {headers, body}
       _ -> flunk("expected an HTTP response with headers and body")
     end
+  end
+
+  defp response_content_types(response) do
+    {headers, _body} = split_http_response(response)
+
+    for [type] <-
+          Regex.scan(~r/^content-type:\s*([^;\r\n]+)/im, headers, capture: :all_but_first),
+        do: String.downcase(String.trim(type))
   end
 
   defp decode_chunked_body(body), do: decode_chunked_body(body, [])

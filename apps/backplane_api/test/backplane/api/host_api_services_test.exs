@@ -120,6 +120,10 @@ defmodule Backplane.Api.HostApiServicesTest do
             {:ok, conn} = chunk(conn, bytes)
             conn
           end)
+
+        {:untyped_stream, bytes} ->
+          {:ok, conn} = conn |> send_chunked(200) |> chunk(bytes)
+          conn
       end
     end
   end
@@ -298,6 +302,21 @@ defmodule Backplane.Api.HostApiServicesTest do
                name in ["authorization", "x-api-key", "cookie"]
              end)
     end
+  end
+
+  test "a Responses stream missing its type is streamed and mapped through the host", c do
+    bytes = ~s(data: {"type":"response.completed","response":{"model":"local-chat"}}\n\n)
+    service = service(c, %{"openai_responses" => upstream({:untyped_stream, bytes})})
+    model = llm_model(service, :openai_responses, :openai)
+
+    result =
+      request(c, "/v1/responses", %{model: model, stream: true, input: "hello"}) |> complete(c)
+
+    assert result.status == 200
+    assert result.state == :chunked
+    assert get_resp_header(result, "content-type") == ["text/event-stream"]
+    assert result.resp_body =~ ~s("model":"#{model}")
+    assert result.resp_body =~ "response.completed"
   end
 
   test "preserves upstream errors and stops routing after a service is disabled", c do

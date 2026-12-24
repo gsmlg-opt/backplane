@@ -5,6 +5,7 @@ defmodule Backplane.LLM.HostProxy do
 
   alias Backplane.HostApi.Transport
   alias Backplane.LLM.{HeaderPolicy, HostServices}
+  alias Relayixir.Proxy.Headers
 
   @idle_timeout 120_000
   @hop_headers ~w(connection keep-alive proxy-authenticate proxy-authorization te trailer transfer-encoding upgrade content-length set-cookie authorization x-api-key)
@@ -50,7 +51,7 @@ defmodule Backplane.LLM.HostProxy do
   defp receive_headers(conn, id, monitor, opts) do
     receive do
       {:host_api_frame, ^id, {:headers, status, headers}} ->
-        conn = put_headers(conn, headers)
+        conn = put_headers(conn, headers, status, opts[:default_response_content_type])
 
         stream? =
           Enum.any?(
@@ -256,9 +257,11 @@ defmodule Backplane.LLM.HostProxy do
     |> Enum.map(fn {name, value} -> [name, value] end)
   end
 
-  defp put_headers(conn, headers) do
-    Enum.reduce(headers, conn, fn [name, value], acc ->
-      name = String.downcase(name)
+  defp put_headers(conn, headers, status, default_type) do
+    headers
+    |> Enum.map(fn [name, value] -> {String.downcase(name), value} end)
+    |> Headers.default_content_type(status, default_type)
+    |> Enum.reduce(conn, fn {name, value}, acc ->
       if name in @hop_headers, do: acc, else: put_resp_header(acc, name, value)
     end)
   end

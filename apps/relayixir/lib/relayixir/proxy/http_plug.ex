@@ -20,6 +20,9 @@ defmodule Relayixir.Proxy.HttpPlug do
     * `:on_response_headers` (`(integer(), [{binary(), binary()}] -> :ok) | nil`) —
       observes upstream status and headers before any downstream write or body observation.
 
+    * `:default_response_content_type` — fills in a missing Content-Type on HTTP 200
+      responses before mapper initialization and downstream delivery.
+
     * `:on_response_chunk` (`(binary() -> :ok) | nil`) — when present, called for each
       response chunk in the streaming path (no content-length), before `Plug.Conn.chunk/2`
       forwards it to the client. Does not affect non-streaming (content-length) responses.
@@ -256,7 +259,11 @@ defmodule Relayixir.Proxy.HttpPlug do
     case HttpClient.recv_until_headers(upstream_conn, timeout, fbt) do
       {:ok, upstream_conn, status, resp_headers, chunks, completeness} ->
         observe_response_headers(status, resp_headers, opts)
-        response_headers = Headers.prepare_response_headers(resp_headers)
+
+        response_headers =
+          resp_headers
+          |> Headers.prepare_response_headers()
+          |> Headers.default_content_type(status, opts[:default_response_content_type])
 
         forward_response(
           conn,
