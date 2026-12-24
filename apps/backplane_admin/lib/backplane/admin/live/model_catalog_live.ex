@@ -29,6 +29,7 @@ defmodule Backplane.Admin.ModelCatalogLive do
        import_provider_id: "",
        busy: nil,
        modal: nil,
+       confirmation: nil,
        preview: [],
        error: nil
      )
@@ -172,6 +173,22 @@ defmodule Backplane.Admin.ModelCatalogLive do
 
   def handle_event("add", _params, socket), do: {:noreply, editor(socket, :add, nil)}
 
+  def handle_event("open-providers", _params, %{assigns: %{client: :codex}} = socket),
+    do: {:noreply, socket |> clear_flash() |> assign(modal: :providers, confirmation: nil)}
+
+  def handle_event(
+        "confirm-action",
+        %{"token" => token},
+        %{assigns: %{modal: :confirm, confirmation: %{token: token} = confirmation}} = socket
+      ) do
+    {:noreply,
+     socket
+     |> close_modal()
+     |> apply_row_action(confirmation.action, confirmation.row)}
+  end
+
+  def handle_event("confirm-action", _params, socket), do: {:noreply, socket}
+
   def handle_event(event, %{"id" => id}, socket) when event in ~w(edit copy toggle delete) do
     case Enum.find(socket.assigns.rows, &(&1.id == id)) do
       nil -> {:noreply, put_flash(socket, :error, dgettext("errors", "Catalog entry not found"))}
@@ -224,24 +241,22 @@ defmodule Backplane.Admin.ModelCatalogLive do
         do: client(params["destination"], socket.assigns.destination),
         else: current
 
-    model = ModelCatalogForm.apply_changes(model, attrs)
+    with {:ok, model} <- ModelCatalogForm.apply_changes(model, attrs),
+         {:ok, saved} <- ClientCatalog.save(destination, entry, model) do
+      Audit.record("model_catalog.#{modal}", "model_catalog_entry", saved.id)
 
-    case ClientCatalog.save(destination, entry, model) do
-      {:ok, saved} ->
-        Audit.record("model_catalog.#{modal}", "model_catalog_entry", saved.id)
-
-        {:noreply,
-         socket
-         |> close_modal()
-         |> load()
-         |> put_flash(
-           :info,
-           dgettext("admin", "Saved %{slug} in %{catalog}.",
-             slug: saved.public_model_id,
-             catalog: @catalogs[destination]
-           )
-         )}
-
+      {:noreply,
+       socket
+       |> close_modal()
+       |> load()
+       |> put_flash(
+         :info,
+         dgettext("admin", "Saved %{slug} in %{catalog}.",
+           slug: saved.public_model_id,
+           catalog: @catalogs[destination]
+         )
+       )}
+    else
       {:error, reason} ->
         {:noreply,
          assign(socket, error: error_message(reason), form: to_form(attrs, as: "model"))}
@@ -353,17 +368,22 @@ defmodule Backplane.Admin.ModelCatalogLive do
     end
   end
 
-  def handle_event("select_provider", %{"import" => %{"provider_id" => id}}, socket),
-    do: {:noreply, assign(socket, import_provider_id: id)}
+  def handle_event(
+        "select_provider",
+        %{"import" => %{"provider_id" => id}},
+        %{assigns: %{modal: :providers}} = socket
+      ),
+      do: {:noreply, assign(socket, import_provider_id: id)}
 
   def handle_event(
         "import",
         %{"import" => %{"provider_id" => id}},
-        %{assigns: %{busy: nil}} = socket
+        %{assigns: %{modal: :providers}} = socket
       ) do
     if Enum.any?(socket.assigns.providers, &(&1.id == id)) do
       {:noreply,
        socket
+       |> clear_flash()
        |> assign(import_provider_id: id, busy: {:import, id})
        |> start_async({:import, id}, fn -> CodexCatalog.import_provider(id) end)}
     else
@@ -372,12 +392,11 @@ defmodule Backplane.Admin.ModelCatalogLive do
     end
   end
 
-  def handle_event("import", _params, socket), do: {:noreply, socket}
-
-  def handle_event("refresh_provider", %{"id" => id}, %{assigns: %{busy: nil}} = socket) do
+  def handle_event("refresh_provider", %{"id" => id}, %{assigns: %{modal: :providers}} = socket) do
     if Enum.any?(socket.assigns.provider_rows, &(&1.provider.id == id)) do
       {:noreply,
        socket
+       |> clear_flash()
        |> assign(busy: {:refresh, id})
        |> start_async({:refresh, id}, fn -> CodexCatalog.import_provider(id) end)}
     else
@@ -385,8 +404,6 @@ defmodule Backplane.Admin.ModelCatalogLive do
        put_flash(socket, :error, dgettext("errors", "Select a configured Codex provider"))}
     end
   end
-
-  def handle_event("refresh_provider", _params, socket), do: {:noreply, socket}
 
   def handle_event(_, _, socket), do: {:noreply, socket}
 
@@ -500,6 +517,7 @@ defmodule Backplane.Admin.ModelCatalogLive do
     |> clear_uploads()
     |> assign(
       modal: nil,
+      confirmation: nil,
       editing: nil,
       model: nil,
       edit_choices: %{},
@@ -553,6 +571,13 @@ defmodule Backplane.Admin.ModelCatalogLive do
   defp row_action(socket, "copy", row), do: editor(socket, :copy, row)
 
   defp row_action(socket, action, row) do
+    assign(socket,
+      modal: :confirm,
+      confirmation: %{token: Ecto.UUID.generate(), action: action, row: row}
+    )
+  end
+
+  defp apply_row_action(socket, action, row) do
     result =
       if action == "toggle",
         do: CodexCatalog.toggle(row.entry),
@@ -610,6 +635,18 @@ defmodule Backplane.Admin.ModelCatalogLive do
 
   defp error_message(:input_modalities), do: dgettext("errors", "Select at least one input type.")
 
+  defp error_message(:extensions),
+    do: dgettext("errors", "Enter a JSON object containing only additional model fields.")
+
+  defp error_message({:json_object, field}),
+    do: dgettext("errors", "Enter a JSON object for %{field} or leave it blank.", field: field)
+
+  defp error_message({:json_list, "service_tiers"}),
+    do: dgettext("errors", "Enter a JSON array of objects for service_tiers.")
+
+  defp error_message({:json_list, field}),
+    do: dgettext("errors", "Enter a JSON array of names for %{field}.", field: field)
+
   defp error_message({:duplicate, slug}),
     do: dgettext("errors", "Duplicate model ID in this import: %{slug}", slug: slug)
 
@@ -631,7 +668,7 @@ defmodule Backplane.Admin.ModelCatalogLive do
   defp status_color(:hidden), do: "neutral"
   defp status_color(:unavailable), do: "warning"
 
-  defp tools(assigns) do
+  defp bulk_tools(assigns) do
     ~H"""
     <div class="flex shrink-0 items-center gap-1">
       <.dm_tooltip :let={attrs} content={dgettext("admin", "Copy selected to another catalog")} position="bottom">
@@ -639,6 +676,19 @@ defmodule Backplane.Admin.ModelCatalogLive do
           aria-label={dgettext("admin", "Copy selected to another catalog")} phx-click={JS.push("copy-selected") |> JS.push_focus()}
           disabled={@busy != nil or MapSet.size(@selected) == 0}>
           <.dm_icon name="ui:copy" class="h-4 w-4"/>
+        </.dm_btn>
+      </.dm_tooltip>
+    </div>
+    """
+  end
+
+  defp tools(assigns) do
+    ~H"""
+    <div id="catalog-toolbar" class="flex shrink-0 items-center gap-1">
+      <.dm_tooltip :if={@client == :codex} :let={attrs} content={dgettext("admin", "Codex provider")} position="bottom">
+        <.dm_btn {attrs} id="catalog-provider" type="button" variant="outline" size="sm" shape="square"
+          aria-label={dgettext("admin", "Configure Codex providers")} phx-click={JS.push("open-providers") |> JS.push_focus()} disabled={@busy != nil}>
+          <.dm_icon name="ui:settings" class="h-4 w-4"/>
         </.dm_btn>
       </.dm_tooltip>
       <% export_label = if MapSet.size(@selected) > 0, do: dgettext("admin", "Export selected models"), else: dgettext("admin", "Export all saved models") %>
@@ -655,9 +705,9 @@ defmodule Backplane.Admin.ModelCatalogLive do
         </.dm_btn>
       </.dm_tooltip>
       <.dm_tooltip :let={attrs} content={dgettext("admin", "Add model")} position="bottom">
-        <.dm_btn {attrs} id="catalog-add" type="button" variant="primary" size="sm"
+        <.dm_btn {attrs} id="catalog-add" type="button" variant="primary" size="sm" shape="square"
           aria-label={dgettext("admin", "Add model")} phx-click={JS.push("add") |> JS.push_focus()} disabled={@busy != nil}>
-          <.dm_icon name="ui:add" class="h-4 w-4"/><span class="hidden sm:inline">{dgettext("admin", "Add model")}</span>
+          <.dm_icon name="ui:add" class="h-4 w-4"/>
         </.dm_btn>
       </.dm_tooltip>
     </div>
@@ -720,41 +770,88 @@ defmodule Backplane.Admin.ModelCatalogLive do
 
   defp codex_sources(assigns) do
     ~H"""
-    <section id="catalog-providers" class="space-y-3 rounded-lg border border-outline-variant p-4">
-      <div class="flex flex-wrap items-center gap-3">
-        <h2 class="font-semibold">{dgettext("admin", "Codex provider")}</h2>
-        <.form :if={@providers != []} for={%{}} as={:import} id="codex-provider-import-form" phx-change="select_provider" phx-submit="import" class="flex min-w-0 flex-wrap items-center gap-2">
-          <.dm_select id="codex-import-provider" name="import[provider_id]" aria-label={dgettext("admin", "Codex provider")} value={@import_provider_id}
-            prompt={dgettext("admin", "Select a Codex provider")} options={Enum.map(@providers, &{&1.id, &1.name})} disabled={@busy != nil} />
-          <.dm_btn id="codex-provider-submit" type="submit" size="sm" variant="outline" disabled={@busy != nil or @import_provider_id == ""}>
-            {if match?({:import, _}, @busy), do: dgettext("admin", "Importing…"), else: dgettext("admin", "Import Models")}
-          </.dm_btn>
-        </.form>
-        <p :if={@providers == []} class="text-sm text-on-surface-variant">
-          {dgettext("admin", "To import a provider snapshot, configure an OpenAI Codex provider.")}
-          <.dm_link navigate={~p"/llama/providers"}>{dgettext("navigation", "Providers")}</.dm_link>
-        </p>
-      </div>
-      <div :if={@provider_rows != []} class="flex flex-wrap items-center gap-3">
-        <div :for={row <- @provider_rows} class="flex min-w-0 items-center gap-2 rounded-md bg-surface-container px-3 py-1">
-          <span class="min-w-0 break-all text-sm">{row.provider.name}</span>
-          <span class="whitespace-nowrap text-xs text-on-surface-variant">{dgettext("admin", "%{count} saved", count: row.count)}</span>
-          <.dm_tooltip :let={attrs} content={dgettext("admin", "Refresh Models")} position="bottom">
-            <.dm_btn {attrs} id={"refresh-codex-provider-#{row.provider.id}"} type="button" size="xs" shape="square" variant="ghost"
-              aria-label={dgettext("admin", "Refresh %{name} models", name: row.provider.name)}
-              phx-click="refresh_provider" phx-value-id={row.provider.id} disabled={@busy != nil}>
-              <.dm_icon name="ui:refresh" class={["h-4 w-4", @busy == {:refresh, row.provider.id} && "animate-spin"]} />
+    <.dm_modal id="catalog-provider-dialog" size="lg" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
+      <:title>{dgettext("admin", "Codex provider")}</:title>
+      <:body>
+        <section id="catalog-providers" class="min-w-0 space-y-4">
+          <p :if={Phoenix.Flash.get(@flash, :error)} role="alert" class="break-words text-sm text-error">{Phoenix.Flash.get(@flash, :error)}</p>
+          <p :if={Phoenix.Flash.get(@flash, :info)} role="status" class="text-sm text-success">{Phoenix.Flash.get(@flash, :info)}</p>
+          <p :if={@busy != nil} role="status" class="text-sm text-on-surface-variant">{dgettext("admin", "Updating Codex models…")}</p>
+          <.form :if={@providers != []} for={%{}} as={:import} id="codex-provider-import-form" phx-change="select_provider" phx-submit="import"
+            class="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-end">
+            <.dm_select id="codex-import-provider" name="import[provider_id]" label={dgettext("admin", "Import models from")} value={@import_provider_id}
+              class="min-w-0 flex-1" prompt={dgettext("admin", "Select a Codex provider")}
+              options={Enum.map(@providers, &{&1.id, &1.name})} disabled={@busy != nil} autofocus />
+            <.dm_btn id="codex-provider-submit" type="submit" variant="primary" disabled={@busy != nil or @import_provider_id == ""}>
+              {if match?({:import, _}, @busy), do: dgettext("admin", "Importing…"), else: dgettext("admin", "Import Models")}
             </.dm_btn>
-          </.dm_tooltip>
-        </div>
-      </div>
-    </section>
+          </.form>
+          <p :if={@providers == []} class="text-sm text-on-surface-variant">
+            {dgettext("admin", "To import a provider snapshot, configure an OpenAI Codex provider.")}
+            <.dm_link navigate={~p"/llama/providers"}>{dgettext("navigation", "Providers")}</.dm_link>
+          </p>
+          <div :for={row <- @provider_rows} class="flex min-w-0 items-center gap-2 rounded-md bg-surface-container px-3 py-2">
+            <span class="min-w-0 flex-1 break-all text-sm">{row.provider.name}</span>
+            <span class="whitespace-nowrap text-xs text-on-surface-variant">{dgettext("admin", "%{count} saved", count: row.count)}</span>
+            <.dm_tooltip :let={attrs} content={dgettext("admin", "Refresh Models")} position="bottom">
+              <.dm_btn {attrs} id={"refresh-codex-provider-#{row.provider.id}"} type="button" size="xs" shape="square" variant="ghost"
+                aria-label={dgettext("admin", "Refresh %{name} models", name: row.provider.name)}
+                phx-click="refresh_provider" phx-value-id={row.provider.id} disabled={@busy != nil}>
+                <.dm_icon name="ui:refresh" class={["h-4 w-4", @busy == {:refresh, row.provider.id} && "animate-spin"]} />
+              </.dm_btn>
+            </.dm_tooltip>
+          </div>
+        </section>
+      </:body>
+      <:footer>
+        <.dm_btn id="catalog-provider-close" type="button" variant="ghost" command="close" commandfor="catalog-provider-dialog">{dgettext("common", "Close")}</.dm_btn>
+      </:footer>
+    </.dm_modal>
+    """
+  end
+
+  defp confirmation_dialog(assigns) do
+    confirmation = assigns.confirmation
+
+    label =
+      cond do
+        confirmation.action == "delete" -> dgettext("common", "Remove")
+        confirmation.row.entry.enabled -> dgettext("common", "Disable")
+        true -> dgettext("common", "Enable")
+      end
+
+    assigns = assign(assigns, :action_label, label)
+
+    ~H"""
+    <.dm_modal id="catalog-confirm-dialog" phx-hook="OpenAIServiceModal"
+      phx-remove={JS.dispatch("click", to: "#catalog-confirm-dialog .dialog-close") |> JS.pop_focus()}>
+      <:title><span class="break-all">{@action_label}: {wrap_id(@confirmation.row.entry.public_model_id)}</span></:title>
+      <:body class="break-words">
+        <p :if={@confirmation.action == "delete"}>
+          {dgettext("admin", "Remove %{name} from the %{catalog} catalog? Other catalogs and the underlying route are unchanged.", name: @confirmation.row.entry.public_model_id, catalog: @name)}
+        </p>
+        <p :if={@confirmation.action == "toggle" and @confirmation.row.entry.enabled}>
+          {dgettext("admin", "Disable %{name} in the %{catalog} catalog? It will no longer be published to this client.", name: @confirmation.row.entry.public_model_id, catalog: @name)}
+        </p>
+        <p :if={@confirmation.action == "toggle" and not @confirmation.row.entry.enabled}>
+          {dgettext("admin", "Enable %{name} in the %{catalog} catalog? It will be published when its route is available.", name: @confirmation.row.entry.public_model_id, catalog: @name)}
+        </p>
+      </:body>
+      <:footer>
+        <.dm_btn id="catalog-confirm-cancel" type="button" variant="ghost" command="close" commandfor="catalog-confirm-dialog" autofocus>{dgettext("common", "Cancel")}</.dm_btn>
+        <.dm_btn id="catalog-confirm-action" type="button" variant={if @confirmation.action == "delete", do: "error", else: "primary"}
+          phx-click="confirm-action" phx-value-token={@confirmation.token} phx-disable-with={dgettext("admin", "Applying…")} disabled={@busy != nil}>
+          {@action_label}
+        </.dm_btn>
+      </:footer>
+    </.dm_modal>
     """
   end
 
   defp transfer_dialog(assigns) do
     ~H"""
-    <.dm_modal id="catalog-import-dialog" size="lg" phx-hook="OpenAIServiceModal" phx-remove={JS.pop_focus()}>
+    <.dm_modal id="catalog-import-dialog" size="lg" phx-hook="OpenAIServiceModal"
+      phx-remove={JS.dispatch("click", to: "#catalog-import-dialog .dialog-close") |> JS.pop_focus()}>
       <:title>
         {if @modal == :transfer, do: dgettext("admin", "Copy selected models"), else: dgettext("admin", "Import into %{name}", name: @name)}
       </:title>
@@ -764,7 +861,7 @@ defmodule Backplane.Admin.ModelCatalogLive do
           <p :if={@qualified} class="mb-2 text-sm text-on-surface-variant">
             {dgettext("admin", "Codex provider models use their full route IDs so these copies work independently.")}
           </p>
-          <.dm_select id="catalog-destination" name="destination" value={@destination}
+          <.dm_select id="catalog-destination" name="destination" value={@destination} autofocus
             label={dgettext("admin", "Destination catalog")} options={Enum.reject(@catalogs, &(elem(&1, 0) == @client))}/>
         </form>
         <form :if={@modal == :import and @review == nil} id="catalog-import-form" phx-change="import-change" phx-submit="review-import" class="space-y-4">
@@ -777,7 +874,7 @@ defmodule Backplane.Admin.ModelCatalogLive do
               <.dm_btn type="button" variant="ghost" size="xs" phx-click="remove-file">{dgettext("common", "Remove")}</.dm_btn>
             </div>
           </div>
-          <.dm_textarea id="catalog-json" name="json" phx-debounce="300" spellcheck="false" label={dgettext("admin", "Or paste a catalog")} rows={7}
+          <.dm_textarea id="catalog-json" name="json" phx-debounce="300" spellcheck="false" label={dgettext("admin", "Or paste a catalog")} rows={7} autofocus
             value={@json} placeholder={~s({"models": [{"slug": "provider/model"}]})} />
         </form>
         <div :if={@review} id="catalog-import-review" class="space-y-2">
@@ -826,7 +923,7 @@ defmodule Backplane.Admin.ModelCatalogLive do
       </.dm_tooltip>
       <.dm_tooltip :let={attrs} content={if @enabled, do: dgettext("common", "Disable"), else: dgettext("common", "Enable")} position="bottom">
         <.dm_btn {attrs} id={"catalog-toggle-#{@row.id}"} type="button" shape="circle" size="xs" variant="ghost"
-          phx-click="toggle" phx-value-id={@row.id} disabled={@busy != nil or (not @enabled and @row.status == :unavailable)}
+          phx-click={JS.push("toggle") |> JS.push_focus()} phx-value-id={@row.id} disabled={@busy != nil or (not @enabled and @row.status == :unavailable)}
           aria-label={if @enabled, do: dgettext("admin", "Disable %{name}", name: @slug), else: dgettext("admin", "Enable %{name}", name: @slug)}>
           <.dm_icon name={if @enabled, do: "ui:disable", else: "ui:enable"} class="h-4 w-4"/>
         </.dm_btn>
@@ -840,8 +937,7 @@ defmodule Backplane.Admin.ModelCatalogLive do
       </.dm_tooltip>
       <.dm_tooltip :let={attrs} content={dgettext("common", "Remove")} position="bottom">
         <.dm_btn {attrs} id={"catalog-delete-#{@row.id}"} type="button" shape="circle" size="xs" variant="ghost" class="text-error"
-          phx-click="delete" phx-value-id={@row.id} disabled={@busy != nil}
-          data-confirm={dgettext("admin", "Remove %{name} from this catalog?", name: @slug)}
+          phx-click={JS.push("delete") |> JS.push_focus()} phx-value-id={@row.id} disabled={@busy != nil}
           aria-label={dgettext("admin", "Remove %{name}", name: @slug)}>
           <.dm_icon name="ui:trash" class="h-4 w-4"/>
         </.dm_btn>
@@ -857,7 +953,7 @@ defmodule Backplane.Admin.ModelCatalogLive do
       <header class="space-y-2">
         <div class="flex items-center justify-between gap-2">
           <h1 class="min-w-0 text-xl font-bold sm:text-3xl">{dgettext("navigation", "Model Catalog")}</h1>
-          {tools(assigns)}
+          {bulk_tools(assigns)}
         </div>
         <p class="text-sm text-on-surface-variant">
           {dgettext("admin", "Choose which models each client discovers. Changes to one catalog leave the others untouched.")}
@@ -870,7 +966,7 @@ defmodule Backplane.Admin.ModelCatalogLive do
         </.link>
       </nav>
       {endpoint(assigns)}
-      <%= if @client == :codex do %>
+      <%= if @client == :codex and @modal == :providers do %>
         {codex_sources(assigns)}
       <% end %>
       <div :if={@saved_count == 0} id="catalog-empty" class="space-y-2 rounded-lg border border-dashed border-outline-variant px-4 py-8 text-center">
@@ -880,9 +976,10 @@ defmodule Backplane.Admin.ModelCatalogLive do
         </p>
         <.dm_link :if={map_size(@choices) == 0} navigate={~p"/llama/llm"}>{dgettext("admin", "Configure LLM models")}</.dm_link>
       </div>
-      <div :if={@saved_count > 0} class="min-w-0 overflow-x-auto">
-        <.admin_data_grid id="model-catalog-table" data={@rows} hover zebra server_page
+      <div class="min-w-0 overflow-x-auto">
+        <.admin_data_grid id="model-catalog-table" data={@rows} hover zebra server_page show_empty
           keyword_field="q" filter_event="filter" filter_values={%{"q" => @q, "protocol" => @filters, "status" => @statuses}}>
+          <:toolbar>{tools(assigns)}</:toolbar>
           <:col :let={row} id="selection" header={selection_header(assigns)} pin="left" width={40} label={dgettext("admin", "Select")}>
             <.dm_checkbox id={"catalog-model-#{row.id}"} name="model" hidden_input={false} size="sm"
               data-grid-row-id={row.id} aria-label={dgettext("admin", "Select %{name}", name: row.entry.public_model_id)}
@@ -914,7 +1011,7 @@ defmodule Backplane.Admin.ModelCatalogLive do
             <.actions row={row} busy={@busy}/>
           </:col>
         </.admin_data_grid>
-        <p :if={@total == 0} class="text-sm">{dgettext("admin", "No models match the current search.")}</p>
+        <p :if={@saved_count > 0 and @total == 0} class="text-sm">{dgettext("admin", "No models match the current search.")}</p>
       </div>
       <Pagination.pagination :if={@saved_count > 0} id="catalog-pagination" selected_count={MapSet.size(@selected)}
         page={@page} page_size={@page_size} total={@total} refresh_disabled={@busy != nil}/>
@@ -923,6 +1020,9 @@ defmodule Backplane.Admin.ModelCatalogLive do
         destination={@destination} destinations={@catalogs}/>
       <%= if @modal in [:import, :transfer] do %>
         {transfer_dialog(assigns)}
+      <% end %>
+      <%= if @modal == :confirm do %>
+        {confirmation_dialog(assigns)}
       <% end %>
     </section>
     """

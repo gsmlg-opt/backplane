@@ -3,6 +3,7 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
 
   import Phoenix.LiveViewTest
 
+  alias Backplane.Admin.Audit
   alias Backplane.LLM.{CodexCatalog, Provider, ProviderApi}
   alias Backplane.Settings.Credentials
 
@@ -36,26 +37,51 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
 
     assert has_element?(view, "h1", "Model Catalog")
     assert has_element?(view, "#catalog-tab-codex[aria-current=page]", "Codex")
-    assert has_element?(view, "#catalog-providers", "configure an OpenAI Codex provider")
+    refute has_element?(view, "#catalog-providers")
+    refute has_element?(view, "#catalog-provider-dialog")
     assert html =~ "No saved Codex models"
     assert html =~ "0 saved"
     assert html =~ "0 published"
     assert html =~ ~s(command="show-modal")
     assert html =~ ~s(commandfor="catalog-preview-dialog")
-    assert has_element?(view, "#catalog-add")
-    assert has_element?(view, "#catalog-import")
+    assert has_element?(view, "#model-catalog-table-grid[data-show-empty='true']")
+    assert has_element?(view, "[data-grid-toolbar] #catalog-add:not([disabled])")
+    assert has_element?(view, "[data-grid-toolbar] #catalog-import:not([disabled])")
+    assert has_element?(view, "[data-grid-toolbar] #catalog-export[disabled]")
+    assert has_element?(view, "[data-grid-toolbar] #catalog-provider:not([disabled])")
     refute has_element?(view, "#catalog-editor")
     refute has_element?(view, "#codex-provider-import-form")
+    open_providers(view)
+
+    assert has_element?(
+             view,
+             "#catalog-provider-dialog[phx-hook='OpenAIServiceModal'][phx-remove]"
+           )
+
+    assert has_element?(view, "#catalog-providers", "configure an OpenAI Codex provider")
+
+    assert has_element?(
+             view,
+             "#catalog-provider-close[command='close'][commandfor='catalog-provider-dialog']"
+           )
+
+    render_click(view, "cancel")
+    refute has_element?(view, "#catalog-provider-dialog")
+    assert has_element?(view, "[data-grid-toolbar] #catalog-add")
   end
 
   test "offers only configured Codex providers", %{conn: conn} do
     codex = create_codex_provider()
     create_generic_provider()
-    {:ok, _view, html} = live(conn, @path)
+    {:ok, view, _} = live(conn, @path)
+    html = open_providers(view)
 
     assert html =~ codex.name
     assert html =~ ~s(value="#{codex.id}")
+    assert has_element?(view, "#codex-import-provider[autofocus]")
     refute html =~ "generic-admin-provider"
+    render_click(view, "cancel")
+    refute has_element?(view, "#codex-provider-import-form")
   end
 
   test "copies provider models onto independent routes and preserves edits across refresh", %{
@@ -86,8 +112,9 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
 
     updated = Map.merge(raw, %{"display_name" => "New from provider", "context_window" => 64_000})
     stub_models([updated])
-    view |> element("#refresh-codex-provider-#{provider.id}") |> render_click()
+    refresh_provider(view, provider.id)
     render_async(view)
+    render_click(view, "cancel")
     expected = Map.merge(updated, %{"display_name" => "My display", "priority" => 2})
     assert {%{"models" => [^expected]}, []} = CodexCatalog.response()
     assert CodexCatalog.get(entry.id).metadata["codex_raw"] == updated
@@ -96,7 +123,7 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
     view |> element("#catalog-copy-#{entry.id}") |> render_click()
     assert has_element?(view, "#model_slug[value='#{qualified}']")
     view |> form("#catalog-model-form", %{"destination" => "sigma"}) |> render_submit()
-    view |> element("#catalog-toggle-#{entry.id}") |> render_click()
+    confirm_row_action(view, "toggle", entry.id)
     assert {%{"models" => []}, []} = CodexCatalog.response()
 
     view |> element("#catalog-select-page") |> render_click()
@@ -104,7 +131,7 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
     view |> form("#catalog-destination-form", %{"destination" => "synapsis"}) |> render_change()
     assert has_element?(view, "#catalog-import-review", qualified)
     view |> element("#catalog-apply") |> render_click()
-    view |> element("#catalog-delete-#{entry.id}") |> render_click()
+    confirm_row_action(view, "delete", entry.id)
     assert CodexCatalog.get(entry.id) == nil
 
     copy_fields =
@@ -128,11 +155,10 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
     stub_models([model("gpt-ui-a", "First", 100_000), model("gpt-ui-b", "Second", 200_000)])
     {:ok, view, _html} = live(conn, @path)
 
-    view
-    |> form("#codex-provider-import-form", %{"import" => %{"provider_id" => provider.id}})
-    |> render_submit()
+    import_provider(view, provider.id)
 
     html = render_async(view)
+    assert has_element?(view, "#catalog-provider-dialog [role='status']", "Codex models imported")
     assert html =~ "gpt-ui-a"
     assert html =~ "gpt-ui-b"
     assert html =~ "First"
@@ -145,15 +171,17 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
     assert has_element?(view, "#model-catalog-table th:nth-child(8)", "Source model")
     assert has_element?(view, "#model-catalog-table td:nth-child(8)", "#{provider.name}/gpt-ui-a")
     refute has_element?(view, "#model-catalog-table td:nth-child(4) button")
-    assert has_element?(view, "#model-catalog-table td:nth-child(10) button[phx-click='toggle']")
+
+    assert has_element?(
+             view,
+             "#model-catalog-table td:nth-child(10) button[id^='catalog-toggle-']"
+           )
 
     entry = Enum.find(CodexCatalog.list(), &(&1.public_model_id == "gpt-ui-a"))
     assert entry.metadata["codex_raw"] == model("gpt-ui-a", "First", 100_000)
     assert entry.source_model == "#{provider.name}/gpt-ui-a"
 
-    view
-    |> element(~s([phx-click="toggle"][phx-value-id="#{entry.id}"]))
-    |> render_click()
+    confirm_row_action(view, "toggle", entry.id)
 
     refute CodexCatalog.get(entry.id).enabled
 
@@ -174,11 +202,16 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
     assert render(view) =~ "2 saved"
     refute render(view) =~ "refresh-codex-entry-"
 
-    view
-    |> element("#refresh-codex-provider-#{provider.id}")
-    |> render_click()
+    refresh_provider(view, provider.id)
 
     html = render_async(view)
+
+    assert has_element?(
+             view,
+             "#catalog-provider-dialog [role='status']",
+             "Codex models refreshed"
+           )
+
     assert_receive :refresh_request
     refute_receive :refresh_request
     assert html =~ "Updated"
@@ -201,13 +234,14 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
     assert html =~ ~s(id="refresh-codex-provider-#{provider.id}")
 
     assert render(view) =~ ~s(command="close")
+    render_click(view, "cancel")
     view |> element(~s([phx-click="preview"])) |> render_click()
 
     assert preview_json(view) ==
              Formata.JSON.encode!(elem(CodexCatalog.response(), 0), pretty: true)
 
     second = Enum.find(CodexCatalog.list(), &(&1.public_model_id == "gpt-ui-b"))
-    view |> element(~s([phx-click="toggle"][phx-value-id="#{second.id}"])) |> render_click()
+    confirm_row_action(view, "toggle", second.id)
     view |> element(~s([phx-click="preview"])) |> render_click()
 
     assert preview_json(view) ==
@@ -215,11 +249,8 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
 
     refute preview_json(view) =~ "gpt-ui-b"
 
-    view |> element(~s([phx-click="toggle"][phx-value-id="#{second.id}"])) |> render_click()
-
-    view
-    |> element(~s([phx-click="delete"][phx-value-id="#{second.id}"]))
-    |> render_click()
+    confirm_row_action(view, "toggle", second.id)
+    confirm_row_action(view, "delete", second.id)
 
     refute CodexCatalog.get(second.id)
 
@@ -237,23 +268,19 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
     stub_models([model("gpt-first", "First", 100_000)])
     {:ok, view, _html} = live(conn, @path)
 
-    view
-    |> form("#codex-provider-import-form", %{"import" => %{"provider_id" => first.id}})
-    |> render_submit()
+    import_provider(view, first.id)
 
     render_async(view)
 
     stub_models([model("gpt-second", "Second", 200_000)])
 
-    view
-    |> form("#codex-provider-import-form", %{"import" => %{"provider_id" => second.id}})
-    |> render_submit()
+    import_provider(view, second.id)
 
     render_async(view)
     second_entry = Enum.find(CodexCatalog.list(), &(&1.public_model_id == "gpt-second"))
 
     stub_models([model("gpt-first", "First updated", 120_000)])
-    view |> element("#refresh-codex-provider-#{first.id}") |> render_click()
+    refresh_provider(view, first.id)
     assert render_async(view) =~ "First updated"
 
     assert CodexCatalog.get(second_entry.id).metadata["codex_raw"] ==
@@ -273,9 +300,7 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
 
     {:ok, view, _html} = live(conn, @path)
 
-    view
-    |> form("#codex-provider-import-form", %{"import" => %{"provider_id" => provider.id}})
-    |> render_submit()
+    import_provider(view, provider.id)
 
     render_async(view)
     before = Map.new(CodexCatalog.list(), &{&1.id, &1.metadata})
@@ -291,17 +316,16 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
       retry: false
     )
 
-    view
-    |> element("#refresh-codex-provider-#{provider.id}")
-    |> render_click()
+    refresh_provider(view, provider.id)
 
     html = render_async(view, 2_000)
     assert html =~ "saved models were kept"
+    assert has_element?(view, "#catalog-provider-dialog [role='alert']", "saved models were kept")
     refute html =~ "upstream-secret-payload"
     assert html =~ "2 saved"
 
     assert Map.new(CodexCatalog.list(), &{&1.id, &1.metadata}) == before
-    refute html =~ ~s(id="refresh-codex-provider-#{provider.id}" disabled)
+    refute has_element?(view, "#refresh-codex-provider-#{provider.id}[disabled]")
   end
 
   test "busy refresh cannot overlap or mutate an entry", %{conn: conn} do
@@ -309,9 +333,7 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
     stub_models([model("gpt-ui-busy", "Before", 100_000)])
     {:ok, view, _html} = live(conn, @path)
 
-    view
-    |> form("#codex-provider-import-form", %{"import" => %{"provider_id" => provider.id}})
-    |> render_submit()
+    import_provider(view, provider.id)
 
     render_async(view)
     entry = Enum.find(CodexCatalog.list(), &(&1.public_model_id == "gpt-ui-busy"))
@@ -328,13 +350,88 @@ defmodule Backplane.Admin.CodexCatalogLiveTest do
 
     render_click(view, "refresh_provider", %{"id" => provider.id})
     assert_receive {:refresh_started, request_pid}
+    assert has_element?(view, "#catalog-provider-dialog [role='status']")
+    assert has_element?(view, "#codex-import-provider[disabled]")
+    assert has_element?(view, "#codex-provider-submit[disabled]")
+    assert has_element?(view, "#refresh-codex-provider-#{provider.id}[disabled]")
+    assert has_element?(view, "#catalog-provider[disabled]")
     render_click(view, "refresh_provider", %{"id" => provider.id})
     render_click(view, "toggle", %{"id" => entry.id})
     render_click(view, "delete", %{"id" => entry.id})
+    render_click(view, "confirm-action", %{"token" => "not-a-pending-confirmation"})
+    refute has_element?(view, "#catalog-confirm-dialog")
     refute_receive {:refresh_started, _}
     assert CodexCatalog.get(entry.id).enabled
+    render_click(view, "cancel")
+    refute has_element?(view, "#catalog-provider-dialog")
+    render_click(view, "open-providers")
+    refute has_element?(view, "#catalog-provider-dialog")
     send(request_pid, :release_refresh)
     assert render_async(view, 2_000) =~ "After"
+    open_providers(view)
+    refute has_element?(view, "#codex-provider-submit[disabled]")
+    assert Audit.count(%{action: "codex_catalog.refresh", target_id: provider.id}) == 1
+  end
+
+  test "Codex row actions require confirmation and audit only successful writes", %{conn: conn} do
+    provider = create_codex_provider()
+    stub_models([model("confirmed", "Confirmed", 32_000)])
+    {:ok, _} = CodexCatalog.import_provider(provider.id)
+    [entry] = CodexCatalog.list()
+    {:ok, view, _} = live(conn, @path)
+
+    for action <- ["toggle", "delete"] do
+      view |> element("#catalog-#{action}-#{entry.id}") |> render_click()
+      assert has_element?(view, "#catalog-confirm-dialog", "confirmed")
+      assert CodexCatalog.get(entry.id).enabled
+      render_click(view, "cancel")
+      refute has_element?(view, "#catalog-confirm-dialog")
+      assert Audit.count(%{action: "codex_catalog.#{action}", target_id: entry.id}) == 0
+    end
+
+    confirm_row_action(view, "toggle", entry.id)
+    refute CodexCatalog.get(entry.id).enabled
+    assert Audit.count(%{action: "codex_catalog.toggle", target_id: entry.id}) == 1
+    confirm_row_action(view, "toggle", entry.id)
+    assert CodexCatalog.get(entry.id).enabled
+    confirm_row_action(view, "delete", entry.id)
+    refute CodexCatalog.get(entry.id)
+    assert Audit.count(%{action: "codex_catalog.delete", target_id: entry.id}) == 1
+  end
+
+  defp open_providers(view) do
+    if has_element?(view, "#catalog-provider-dialog"),
+      do: render(view),
+      else: view |> element("#catalog-provider") |> render_click()
+  end
+
+  defp import_provider(view, provider_id) do
+    open_providers(view)
+
+    view
+    |> form("#codex-provider-import-form", %{"import" => %{"provider_id" => provider_id}})
+    |> render_submit()
+  end
+
+  defp refresh_provider(view, provider_id) do
+    open_providers(view)
+    view |> element("#refresh-codex-provider-#{provider_id}") |> render_click()
+  end
+
+  defp confirm_row_action(view, action, entry_id) do
+    if has_element?(view, "#catalog-provider-dialog"), do: render_click(view, "cancel")
+    view |> element("#catalog-#{action}-#{entry_id}") |> render_click()
+    assert has_element?(view, "#catalog-confirm-dialog")
+
+    token =
+      view
+      |> render()
+      |> Floki.parse_document!()
+      |> Floki.attribute("#catalog-confirm-action", "phx-value-token")
+      |> hd()
+
+    view |> element("#catalog-confirm-action") |> render_click()
+    render_click(view, "confirm-action", %{"token" => token})
   end
 
   defp preview_json(view) do
