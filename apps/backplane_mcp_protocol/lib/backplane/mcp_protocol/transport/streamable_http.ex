@@ -23,7 +23,7 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
   - Extracts session ID from server responses
   - Includes session ID in subsequent requests
   - Maintains session state throughout the connection lifecycle
-  - Handles session expiration (404 responses) by reinitializing
+  - Signals expiry when a legacy POST carrying the negotiated session ID returns 404
 
   ## Response Handling
 
@@ -31,7 +31,8 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
   - 202 Accepted: Message acknowledged, no immediate response
   - 200 OK with application/json: Single JSON response forwarded to client
   - 200 OK with text/event-stream: SSE stream parsed and events forwarded to client
-  - 404 Not Found: Session expired, triggers reinitialization
+  - 404 Not Found: A stateful legacy request returns `:session_expired`. Without
+    a session, the transport preserves the HTTP error.
 
   ## SSE Support
 
@@ -301,6 +302,7 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
         transport_opts: opts.transport_opts,
         http_options: Keyword.merge(opts.transport_opts, opts.http_options),
         session_id: nil,
+        session_ref: nil,
         enable_sse: Map.get(opts, :enable_sse, false),
         sse_task: nil,
         last_event_id: nil,
@@ -354,8 +356,8 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
     lifecycle = state.lifecycle
     spawn(fn -> GenServer.reply(from, Lifecycle.close(lifecycle, opts)) end)
 
-    Enum.each(state.pending, fn {_ref, {caller, _context, _worker}} ->
-      GenServer.reply(caller, {:error, :closing})
+    Enum.each(state.pending, fn {_ref, request} ->
+      GenServer.reply(request.from, {:error, :closing})
     end)
 
     {:noreply, %{state | closing: true, pending: %{}}}
@@ -411,8 +413,7 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
 
         # A cancelled HTTP worker cannot deliver its normal result. Release
         # only that worker's retained call while keeping shared work pending.
-        pending =
-          Map.reject(state.pending, fn {_ref, {_caller, _context, pid}} -> pid == worker end)
+        pending = Map.reject(state.pending, fn {_ref, request} -> request.worker == worker end)
 
         {:noreply, %{state | pending: pending}}
 
@@ -426,6 +427,7 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
     emit_telemetry(:send, state, %{message_size: byte_size(message)})
     ref = make_ref()
     parent = self()
+    id = wire_id(message)
 
     {:ok, worker} =
       Lifecycle.start(
@@ -443,14 +445,11 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
 
           send(parent, {:http_result, ref, result})
         end,
-        if(tracked_wire?(state, message), do: :tracked_request, else: :request)
+        if(MapSet.member?(state.request_pins, id), do: :tracked_request, else: :request)
       )
 
     request_jobs =
-      case JSON.decode(message) do
-        {:ok, %{"id" => id}} -> Map.put(state.request_jobs, id, worker)
-        _ -> state.request_jobs
-      end
+      if is_nil(id), do: state.request_jobs, else: Map.put(state.request_jobs, id, worker)
 
     request_jobs =
       if map_size(request_jobs) > 128 do
@@ -465,7 +464,16 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
       end
 
     state = %{state | request_jobs: request_jobs}
-    {:noreply, put_in(state.pending[ref], {from, request_context, worker})}
+
+    request = %{
+      from: from,
+      context: request_context,
+      worker: worker,
+      id: id,
+      session_ref: if(legacy_request?(request_context), do: state.session_ref)
+    }
+
+    {:noreply, put_in(state.pending[ref], request)}
   end
 
   @impl GenServer
@@ -501,7 +509,7 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
       {nil, _} ->
         {:noreply, state}
 
-      {{from, context, _worker}, pending} ->
+      {%{from: from, context: context} = request, pending} ->
         state = %{state | pending: pending, active_request: from}
 
         case result do
@@ -510,24 +518,14 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
             GenServer.reply(from, reply)
             {:noreply, state}
 
-          {:error, {:http_error, 404, _} = reason} ->
-            if legacy_request?(context) and not is_nil(state.session_id) do
-              GenServer.cast(state.client, :session_expired)
-              GenServer.reply(from, {:error, :session_expired})
+          {:error, {:http_error, 404, _}} when not is_nil(request.session_ref) ->
+            state = expire_session(state, request)
+            GenServer.reply(from, {:error, :session_expired})
+            {:noreply, %{state | active_request: nil}}
 
-              {:noreply,
-               %{
-                 state
-                 | active_request: nil,
-                   session_id: nil,
-                   last_event_id: nil,
-                   legacy_protocol_version: nil
-               }}
-            else
-              GenServer.reply(from, {:error, reason})
-              # Private functions
-              {:noreply, %{state | active_request: nil}}
-            end
+          {:error, {:http_error, 404, _} = reason} ->
+            GenServer.reply(from, {:error, reason})
+            {:noreply, %{state | active_request: nil}}
 
           {:error, reason} ->
             log_error(reason)
@@ -541,7 +539,11 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
 
   def handle_info(_message, %{closing: true} = state), do: {:noreply, state}
 
-  def handle_info({:sse_event, event}, state) do
+  def handle_info({kind, pid, _}, state)
+      when kind in [:sse_event, :sse_closed] and pid != state.sse_task,
+      do: {:noreply, state}
+
+  def handle_info({:sse_event, _pid, event}, state) do
     {:noreply, handle_sse_event(event, state)}
   end
 
@@ -557,7 +559,7 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
   end
 
   @impl GenServer
-  def handle_info({:sse_closed, {:headers_error, reason}}, state) do
+  def handle_info({:sse_closed, _pid, {:headers_error, reason}}, state) do
     Logging.transport_event(
       "sse_headers_failed",
       %{reason: sanitize_headers_error(reason)},
@@ -572,7 +574,7 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
     {:noreply, maybe_start_sse_connection(state)}
   end
 
-  def handle_info({:sse_closed, reason}, state) do
+  def handle_info({:sse_closed, _pid, reason}, state) do
     Logging.transport_event("sse_connection_closed", %{reason: reason})
     new_state = maybe_start_sse_connection(%{state | sse_task: nil})
     {:noreply, new_state}
@@ -601,6 +603,23 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
 
     emit_telemetry(:terminate, state, %{reason: reason})
   end
+
+  # Only the first 404 for this handshake starts recovery. A server may reuse its ID.
+  defp expire_session(%{session_ref: ref} = state, %{session_ref: ref, id: id}) do
+    if state.sse_task, do: Process.exit(state.sse_task, :kill)
+    GenServer.cast(state.client, {:session_expired, id})
+
+    %{
+      state
+      | session_id: nil,
+        session_ref: nil,
+        last_event_id: nil,
+        legacy_protocol_version: nil,
+        sse_task: nil
+    }
+  end
+
+  defp expire_session(state, _request), do: state
 
   defp send_http_request(state, message, timeout, request_context) do
     with {:ok, request_headers} <-
@@ -717,7 +736,8 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
     if session_initialization?(request_context) do
       case get_header(headers, "mcp-session-id") do
         nil -> state
-        session_id -> %{state | session_id: session_id}
+        session_id when session_id == state.session_id -> state
+        session_id -> %{state | session_id: session_id, session_ref: make_ref()}
       end
     else
       state
@@ -860,10 +880,10 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
       {:ok, headers} ->
         request = HTTP.build(:get, URI.to_string(state.mcp_url), headers, nil)
         process_sse_request(request, options, parent)
-        send(parent, {:sse_closed, :normal})
+        send(parent, {:sse_closed, self(), :normal})
 
       {:error, reason} ->
-        send(parent, {:sse_closed, {:headers_error, reason}})
+        send(parent, {:sse_closed, self(), {:headers_error, reason}})
     end
   end
 
@@ -895,7 +915,7 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
 
       {:data, chunk}, buffer ->
         {events, buffer} = SSE.parse_chunk(buffer, chunk)
-        Enum.each(events, &send(parent, {:sse_event, &1}))
+        Enum.each(events, &send(parent, {:sse_event, self(), &1}))
         {:cont, buffer}
 
       {:trailers, _}, acc ->
@@ -974,10 +994,10 @@ defmodule Backplane.McpProtocol.Transport.StreamableHTTP do
 
   defp session_initialization?(_request_context), do: false
 
-  defp tracked_wire?(state, message) do
+  defp wire_id(message) do
     case JSON.decode(message) do
-      {:ok, %{"id" => id}} -> MapSet.member?(state.request_pins, id)
-      _ -> false
+      {:ok, %{"id" => id, "method" => _}} -> id
+      _ -> nil
     end
   end
 end

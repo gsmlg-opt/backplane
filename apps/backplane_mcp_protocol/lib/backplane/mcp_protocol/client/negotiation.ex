@@ -56,6 +56,12 @@ defmodule Backplane.McpProtocol.Client.Negotiation do
     fail(state, Error.protocol(:invalid_params, %{message: "Invalid protocol preference"}))
   end
 
+  # Even an :auto client has already negotiated a legacy version at this point.
+  @spec reinitialize(State.t()) :: action()
+  def reinitialize(%State{era: :legacy, negotiated_version: version} = state) do
+    initialize(%{state | peer_versions: []}, version)
+  end
+
   @spec handle_result(State.t(), Request.t(), map()) :: action()
   def handle_result(%State{} = state, %Request{method: "server/discover"} = request, result) when is_map(result) do
     handle_discovery_result(state, request, result)

@@ -71,7 +71,13 @@ end)
 # => get_forecast: Get weather forecast
 ```
 
-Notice how we're exploring the server's interface dynamically?
+For a legacy Streamable HTTP session, a 404 on a request carrying the session ID
+returns `{:error, %Backplane.McpProtocol.MCP.Error{reason: :session_expired}}`.
+The client attempts one fresh handshake. Discard any partial tool list and wait
+for `Backplane.McpProtocol.Client.await_ready(MyApp.WeatherClient)` to return `:ok`
+before restarting discovery without a cursor. Handle a failed handshake or an
+intentional cancellation separately. The client never replays a tool call on
+expiry because the operation may already have taken effect.
 
 ## Using Tools
 

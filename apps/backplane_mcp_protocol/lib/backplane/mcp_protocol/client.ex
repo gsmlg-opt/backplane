@@ -785,6 +785,12 @@ defmodule Backplane.McpProtocol.Client do
   @doc """
   Lists available tools from the server.
 
+  If a stateful Streamable HTTP session expires, this returns
+  `{:error, %Backplane.McpProtocol.MCP.Error{reason: :session_expired}}`.
+  The client starts one fresh legacy handshake. After `await_ready/2` returns
+  `:ok`, discard the old pages and restart without a cursor. The client never
+  replays a request, including `tools/call`, on session expiry.
+
   ## Options
 
     * `:cursor` - Pagination cursor for continuing a previous request
@@ -2021,6 +2027,33 @@ defmodule Backplane.McpProtocol.Client do
     {:noreply, state |> Negotiation.begin() |> advance_negotiation()}
   end
 
+  def handle_cast({:session_expired, request_id}, state) do
+    # Answer a dispatched caller before the synchronous initialize can block.
+    # Direct sends receive the same error from the transport call itself.
+    state =
+      case State.get_request(state, request_id) do
+        %Request{dispatch_status: :dispatching} = request ->
+          fail_pending_request(request_id, request, Error.transport(:session_expired), state)
+
+        _ ->
+          state
+      end
+
+    handle_cast(:session_expired, state)
+  end
+
+  def handle_cast(
+        :session_expired,
+        %{era: :legacy, negotiation_status: :ready, closing?: false} = state
+      ) do
+    state = stop_tool_validator_task(state)
+    Cache.clear_tool_validators(state.client_info["name"])
+    {:noreply, state |> Negotiation.reinitialize() |> advance_negotiation()}
+  end
+
+  # A 404 on notifications/initialized has already failed the handshake.
+  def handle_cast(:session_expired, state), do: {:noreply, state}
+
   @impl true
   def handle_cast({:response, response_data}, state) do
     case parse_response(response_data, state) do
@@ -3061,9 +3094,20 @@ defmodule Backplane.McpProtocol.Client do
 
   defp advance_negotiation({:ready, %{era: :legacy} = state}) do
     case safe_send_notification(state, "notifications/initialized") do
-      :ok -> complete_negotiation(state)
-      {:error, %Error{} = error} -> fail_negotiation(state, error)
-      {:error, reason} -> fail_negotiation(state, normalize_negotiation_error(reason))
+      :ok ->
+        complete_negotiation(state)
+
+      {:error, reason} ->
+        # The peer's initialize result is provisional until it accepts this notification.
+        state = %{
+          state
+          | server_capabilities: nil,
+            server_info: nil,
+            negotiated_version: nil,
+            peer_versions: []
+        }
+
+        fail_negotiation(state, normalize_negotiation_error(reason))
     end
   end
 
@@ -3326,8 +3370,10 @@ defmodule Backplane.McpProtocol.Client do
   end
 
   defp send_to_transport(transport, data, opts) do
-    with {:error, reason} <- transport.layer.send_message(transport.name, data, opts) do
-      {:error, Error.transport(:send_failure, %{original_reason: reason})}
+    case transport.layer.send_message(transport.name, data, opts) do
+      {:error, :session_expired} -> {:error, Error.transport(:session_expired)}
+      {:error, reason} -> {:error, Error.transport(:send_failure, %{original_reason: reason})}
+      result -> result
     end
   end
 
@@ -3604,6 +3650,15 @@ defmodule Backplane.McpProtocol.Client do
          request_id,
          %Request{tool_call: nil} = request,
          {:error, %Error{} = error}
+       ) do
+    fail_pending_request(request_id, request, error, state)
+  end
+
+  defp finish_tool_call_dispatch(
+         state,
+         request_id,
+         request,
+         {:error, %Error{reason: :session_expired} = error}
        ) do
     fail_pending_request(request_id, request, error, state)
   end
