@@ -21,7 +21,9 @@ integration and session are recorded as **provenance**, never as access control.
 - `property` (facts): same subjects + property means a newer fact supersedes
   the older one; "newer" is by `observed_at`, so a fact observed earlier than
   the active one (e.g. a late offline upload) is stored already superseded.
-  Status changes bump `updated_at` so host pulls pick them up
+  Writers lock the normalized subject keys and property for the duration of
+  the transaction, including when the slot is empty. A replacement locks
+  both slots in a stable order before taking the old record's row lock.
 - `status`: active, superseded (points at the replacement) or forgotten
   (reason and time kept; never physically deleted)
 - provenance: host, agent, integration, session, source event ids, writer
@@ -50,9 +52,37 @@ agent hook -> host agent POST /capture/v1/hooks/:integration/:hook
 Sessions close on an explicit SessionEnd or on an idle sweep. Host agents also
 forward `memory::*` calls to the gateway (`/memory/:agent_id/call/:method`).
 
+The gateway replies to `config_report` with four numeric limits under
+`capture_policy.v1`. The next report shows the values the running host applied.
+Older agents keep their local limits. A missing or malformed policy restores
+the local settings. Capture enablement, collector selection, paths, and
+encryption always stay local.
+
+- A batch uses the lower of the gateway and host event and byte limits.
+  A queued event too large for the gateway batch target can travel alone
+  if it fits the host limit and the complete wire message budget.
+- Explicit local `spool_max_bytes` and `spool_max_age_days` override the gateway
+  defaults. Reducing capacity can reject new events while the spool drains.
+  The age threshold only raises a warning. Neither change deletes queued data.
+- For Hermes, refresh the Host Agent's Memory installations to see missing
+  files. [Hermes repair](../../integrations/memory/hermes/README.md) requires
+  a recognized installation. Check for a new session event after restarting
+  Hermes to confirm the plugin is active.
+
 ## Admin
 
-`/memory`: Overview, Records, Events, Sessions, Config.
+Overview at `/memory` counts active searchable records and compatible vectors
+separately from historical snapshots. The 24-hour activity counters use event
+receipt time. Model requests and failures come from retained internal LLM logs
+for the selected operation and model. A completed scheduler job can have made
+zero requests. Missing logs cannot establish provider health.
+
+Events and Sessions filter and page through stored history on the server.
+Events lists metadata without loading the captured payload. Sessions shows
+sequence gaps, processing state and any recorded error. In Config, **Check
+tool calling** sends a fixed synthetic request over the selected processing
+API and checks the returned tool arguments. It reads no session data and
+executes no model-supplied action. Opening these pages does not run inference.
 
 ## Offline host memory
 
@@ -77,21 +107,50 @@ Each host agent keeps a local store (host schema V9, `Memory.Local`) so
   the resolved `remote_id`. Transport errors keep the entry pending; other
   gateway errors (e.g. validation) mark it `failed` with `last_error`, without
   blocking later entries. The outbox survives host restarts.
-- **Pull**: after the outbox drains, the host calls the gateway `memory_pull`
-  (`Records.changed_since/3`) with a cursor stored in `memory_sync_state`, and
-  mirrors records whose `host_id` is this host (including superseded/forgotten
-  status changes). Other hosts' memories are not mirrored. Pulled records carry
-  `request_key`, so a pulled copy lands on its pending local row; provenance
-  (host, agent, client, source event ids) is kept on local rows.
+- **Pull** begins after the outbox drains. The host calls `memory_pull` with
+  the cursor from `memory_sync_state` and mirrors only its own records,
+  including superseded and forgotten rows. A `request_key` matches a copy
+  to its local row. The host preserves provenance and pending forgets.
+- **Upgrade** the gateway and host to use `memory_records.v2`. Either older
+  peer can still use the timestamp cursor. The first v2 pull from a legacy
+  cursor re-reads this host's records once to repair missed changes. A
+  gateway downgrade that rejects a v2 cursor starts a fresh legacy pull.
+- **Ordering** uses `(sync_xid, id)`. A PostgreSQL trigger stamps logical
+  writes with the full transaction ID. Vector maintenance leaves it alone.
+  `Records.sync_page/3` returns rows below the snapshot's oldest active XID,
+  so a transaction that commits late cannot be skipped. A long-running
+  transaction can delay synchronization for every host.
 - **Offline reads**: `search` / `get` / `recent` read the local store and return
   `"offline": true, "source": "local"`. By default, `search` excludes inactive
   records and legacy host snapshots before applying the result limit.
-  `include_inactive` allows both. `recent` returns active worklogs and `get`
-  returns the record in any status, as the gateway does.
+  `include_inactive` allows both. Host and timestamp filters are applied
+  before limiting. An entirely nonblank query with no term of at least two
+  characters yields no offline hits. `recent` returns active worklogs and
+  `get` returns the record in any status.
 - **Health**: the host reports `outbox_pending`, `outbox_failed`,
   `local_records`, `last_sync_at`, `last_error` and `last_failed_error` (the
   newest failed upload's reason); the admin Host Agents page (host detail,
   Memory health card) shows them.
+
+### Restoring a logical backup to another PostgreSQL cluster
+
+Transaction IDs are cluster-local. Before resuming v2 sync after a logical
+restore, stop gateway writers and host sync, then reset the imported IDs
+in a maintenance transaction on the restored database.
+
+```sql
+BEGIN;
+LOCK TABLE memory_records IN SHARE ROW EXCLUSIVE MODE;
+UPDATE memory_records SET sync_xid = 0;
+COMMIT;
+```
+
+Clear only the `pull_cursor` row in each stopped host's `memory_sync_state`.
+Preserve `local_records` and `memory_outbox`. Restart the gateway and hosts,
+let the outbox drain, then check the mirror and the last sync error. An
+impossible future XID can surface as `sync_history_requires_rebase`. A restore
+with overlapping transaction IDs can escape that check, so perform the reset
+even if there is no warning. Normal upgrades need no manual reset.
 
 ## Distillation
 
@@ -99,12 +158,23 @@ A background memory agent turns captured sessions into records.
 
 - **Trigger**: a session closing as `completed` or `abandoned` schedules a row
   in `memory_distillations` (one per session), due after
-  `memory.distill_delay_seconds`. A reopened session returns to `pending`.
+  `memory.distill_delay_seconds`. A sequence gap extends that delay to at
+  least `memory.event_gap_grace_seconds`. A late event changes the input
+  revision even if the largest sequence stays unchanged. Reopened sessions
+  wait for closure. A new close during a run requests a follow-up pass.
+  Repeated idle closures use the input revision in the abandonment key.
 - **Scheduler and worker**: a scheduler claims due rows (at most
   `memory.distill_max_concurrency` running) and runs each through the memory
   agent over the in-process proxy using `memory.llm_model`. The worker refreshes
-  the claim every minute during a long chunk. Only a completed chunk advances
-  the progress watermark.
+  the claim every minute during a long chunk. A reclaimed attempt invalidates
+  the old worker. Mutating tools check the attempt and session status in
+  short transactions. Embedding is queued after the outer write commits.
+- **Progress** is tracked by event ID in `memory_distillation_receipts`.
+  Completing a chunk saves its receipts, high-water mark and write count
+  together. The next pass still sees late events below that mark. On upgrade,
+  the migration preserves previous progress and excludes empty lifecycle
+  placeholders from receipts. It cannot distinguish a previously skipped
+  useful event already below the old watermark from one the model saw.
 - **Processing API** selects native Responses (`responses`, the default) or
   Messages (`messages`) through `memory.llm_api`. Choose a model that supports
   the selected protocol and tool calls. Switching APIs keeps the saved model
@@ -126,7 +196,11 @@ A background memory agent turns captured sessions into records.
   and logs a warning. A missing `memory.llm_model` marks due rows `blocked`
   (`memory.llm_model not configured`). Setting it unblocks them. The admin
   Overview shows failed and blocked counts. In Sessions, the error icon opens
-  a dialog with the stored error. Retry resumes after the last completed chunk.
+  a dialog with the stored error. Retry resumes with unprocessed events.
+  Filter for **None** to find sessions with no job. **Distill session** queues
+  a closed historical session immediately. Review its provenance and the
+  processing route before sending historical input to a provider. The migration
+  starts no historical jobs.
 - **Settings** include `memory.llm_api`, `memory.llm_model`, `memory.distill_delay_seconds`,
   `memory.distill_max_concurrency` (Config page).
 
@@ -138,20 +212,35 @@ the two rankings are fused with Reciprocal Rank Fusion. If no embedding model
 is configured, the proxy errors, or vectors are missing, search falls back to
 full-text results only.
 
-Select an embedding model in **Memory → Config**. Backplane checks its native
+Configure the provider's OpenAI API and an enabled Embeddings service at
+`/llama/embedding`. Memory uses the same connection and model policy as the
+router. A linked legacy prefix follows that service, including its allowlist.
+Independent legacy connections still use their own enabled models. For a
+passthrough service, you can enter a qualified model ID explicitly.
+
+For example, if `ms04` advertises `embeddinggemma-2`, allow that model on its
+Embeddings service and select `ms04/embeddinggemma-2` in **Memory → Config**.
+The model and vector length are deployment choices. Backplane checks the native
 size with a short sample. Leave **Output dimensions** blank to omit the
 `dimensions` parameter on every request. To choose a size, enter 1–16,000 and
 select **Verify and save**. Backplane saves the override on that model only
 when the provider returns exactly the requested number of values. Switching
 models restores each model's own preference.
 
-Search compares vectors only when the registered model identity, route name
-and actual vector length match the query. The migration keeps old 2560-value
-vectors but leaves their origin unknown. The embedding worker replaces these
+Native services store verified sizes in `embedding_service_models`, keyed by
+service, provider and raw model ID. Aliases of one service share sizes.
+Recreating a service changes the vector identity even if its model name and
+output size stay the same. Search requires matching identity and length.
+The embedding worker replaces unknown vectors
 and other incompatible vectors in batches of up to 50 active records. It
 excludes legacy host snapshots at selection and writeback. It runs on new writes and every five minutes. Full-text recall remains available
 during backfill. Rolling back to the fixed-size schema requires every stored
 vector to have 2560 values.
+
+Search and indexing share a supervised circuit breaker on each gateway node.
+Five consecutive failures pause calls for 30 seconds. Recovery allows one
+probe at a time and needs two successes. A different model identity or
+dimension override starts with a fresh circuit.
 
 ## Host collectors
 

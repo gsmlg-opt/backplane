@@ -83,6 +83,20 @@ defmodule Backplane.LLM.LogQuery do
           by_status: %{binary() => non_neg_integer()}
         }
 
+  @doc "Counts retained internal requests for one configured model without reading request bodies."
+  def internal_requests(_operation, nil, _since), do: %{total: 0, failed: 0}
+
+  def internal_requests(operation, model, since)
+      when operation in ~w(embeddings messages responses) do
+    from(l in ProxyRequest,
+      where: l.inserted_at >= ^since and l.requested_model == ^model,
+      where: l.operation == ^operation and is_nil(l.client_id),
+      where: l.metadata["client_name"] == "[internal]",
+      select: %{total: count(), failed: filter(count(), l.outcome != "success")}
+    )
+    |> Repo.one()
+  end
+
   @doc "Lists access records ordered by `(inserted_at, id)` with an optional cursor or offset."
   @spec list(filters(), list_opts()) :: [ProxyRequest.t()]
   def list(filters \\ %{}, opts \\ %{}) do

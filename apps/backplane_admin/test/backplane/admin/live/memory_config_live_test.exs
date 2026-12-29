@@ -28,6 +28,104 @@ defmodule Backplane.Admin.MemoryConfigLiveTest do
     end
   end
 
+  defmodule ToolProvider do
+    import Plug.Conn
+
+    def init(opts), do: opts
+
+    def call(conn, owner) do
+      {:ok, body, conn} = read_body(conn)
+      params = Formata.JSON.decode!(body)
+      send(owner, {:tool_request, conn.request_path, params})
+
+      if params["model"] == "failing" do
+        send_resp(conn, 500, ~s({"error":{"message":"private failure body"}}))
+      else
+        call = %{
+          type: "function_call",
+          id: "fc1",
+          call_id: "tc1",
+          name: "memory_probe",
+          arguments: ~s({"ok":true})
+        }
+
+        events = [
+          %{type: "response.output_item.added", output_index: 0, item: %{call | arguments: ""}},
+          %{
+            type: "response.function_call_arguments.delta",
+            item_id: "fc1",
+            delta: call.arguments
+          },
+          %{type: "response.output_item.done", output_index: 0, item: call},
+          %{type: "response.completed", response: %{status: "completed", output: [call]}}
+        ]
+
+        body = Enum.map_join(events, &("data: " <> Formata.JSON.encode!(&1) <> "\n\n"))
+        conn |> put_resp_content_type("text/event-stream") |> send_resp(200, body)
+      end
+    end
+  end
+
+  test "tool validation is explicit, uses the internal Responses route and clears stale results",
+       %{conn: conn} do
+    alias Backplane.LLM.{Provider, ProviderApi, ProviderModel, ProviderModelSurface}
+
+    {:ok, listener} =
+      Gaoxy.HTTP.start_link(plug: {ToolProvider, self()}, ip: {127, 0, 0, 1}, port: 0)
+
+    %{local: {:ok, {_ip, port}}} = Gaoxy.info(listener, :http)
+    on_exit(fn -> if Process.alive?(listener), do: Gaoxy.stop(listener) end)
+    {:ok, _} = Credentials.store("tool-probe", "synthetic", "llm")
+    {:ok, provider} = Provider.create(%{name: "tools", credential: "tool-probe"})
+
+    {:ok, api} =
+      ProviderApi.create(%{
+        provider_id: provider.id,
+        api_surface: :openai,
+        native_protocols: [:openai_responses],
+        base_url: "http://127.0.0.1:#{port}/v1"
+      })
+
+    for name <- ["working", "failing"] do
+      {:ok, model} =
+        ProviderModel.create(%{provider_id: provider.id, model: name, source: :manual})
+
+      {:ok, _} =
+        ProviderModelSurface.create(%{provider_model_id: model.id, provider_api_id: api.id})
+    end
+
+    :ets.insert(:backplane_settings, [
+      {"memory.llm_api", "responses"},
+      {"memory.llm_model", "tools/working"}
+    ])
+
+    {:ok, view, _} = live(conn, "/memory/config")
+    refute_received {:tool_request, _, _}
+    view |> element("#memory-check-tools") |> render_click()
+    render_async(view, 5_000)
+
+    assert_received {:tool_request, "/v1/responses",
+                     %{
+                       "model" => "working",
+                       "tools" => [%{"name" => "memory_probe"}],
+                       "input" => [_]
+                     }}
+
+    assert has_element?(view, "#memory-tool-result", "returned the expected tool call")
+
+    view
+    |> form("#memory-config-form-memory-llm_model", setting: %{value: "tools/failing"})
+    |> render_submit()
+
+    refute has_element?(view, "#memory-tool-result", "returned the expected tool call")
+    refute_received {:tool_request, _, _}
+    view |> element("#memory-check-tools") |> render_click()
+    html = render_async(view, 5_000)
+    assert_received {:tool_request, "/v1/responses", %{"model" => "failing"}}
+    assert has_element?(view, "#memory-tool-result", "request failed")
+    refute html =~ "private failure body"
+  end
+
   test "selection discovers native output and verifies each override before saving", %{conn: conn} do
     {:ok, listener} =
       Gaoxy.HTTP.start_link(plug: {EmbeddingProvider, self()}, ip: {127, 0, 0, 1}, port: 0)
@@ -341,5 +439,98 @@ defmodule Backplane.Admin.MemoryConfigLiveTest do
     for key <- ~w(memory.distill_delay_seconds memory.distill_max_concurrency) do
       assert has_element?(view, "#memory-config-value-#{String.replace(key, ".", "-")}")
     end
+  end
+
+  test "a new native service replaces obsolete registry choices and verifies sizes through the router",
+       %{conn: conn} do
+    {:ok, listener} =
+      Gaoxy.HTTP.start_link(plug: {EmbeddingProvider, self()}, ip: {127, 0, 0, 1}, port: 0)
+
+    %{local: {:ok, {_ip, port}}} = Gaoxy.info(listener, :http)
+    on_exit(fn -> if Process.alive?(listener), do: Gaoxy.stop(listener) end)
+    {:ok, _} = Credentials.store("native-probe", "synthetic", "llm")
+
+    {:ok, provider} =
+      Backplane.LLM.Provider.create(%{name: "local-vectors", credential: "native-probe"})
+
+    {:ok, _} =
+      Backplane.LLM.ProviderApi.create(%{
+        provider_id: provider.id,
+        api_surface: :openai,
+        base_url: "http://127.0.0.1:#{port}/v1"
+      })
+
+    {:ok, %{provider: legacy}} =
+      Backplane.Embedding.create_provider_with_model(%{
+        "name" => provider.name,
+        "enabled" => true,
+        "credential" => "native-probe",
+        "base_url" => "https://stale.invalid/v1",
+        "model" => "old",
+        "model_enabled" => true
+      })
+
+    legacy |> Ecto.Changeset.change(llm_provider_id: provider.id) |> Backplane.Repo.update!()
+    :ets.insert(:backplane_settings, {"memory.embed_model", "local-vectors/old"})
+    {:ok, view, _} = live(conn, "/memory/config")
+    assert has_element?(view, "#route-memory-embed_model", "Blocked")
+    assert has_element?(view, "option[value='local-vectors/old']", "unavailable")
+    refute has_element?(view, "#memory-embedding-dimensions-form")
+
+    {:ok, service} =
+      Backplane.LLM.OpenAI.Service.create(%{
+        kind: :embeddings,
+        provider_id: provider.id,
+        models: ["org/native"]
+      })
+
+    assert has_element?(
+             view,
+             "#memory-config-value-memory-embed_model option[value='local-vectors/org/native']"
+           )
+
+    refute has_element?(
+             view,
+             "#memory-config-value-memory-llm_model option[value='local-vectors/org/native']"
+           )
+
+    refute_received {:embedding_request, _, _}
+
+    view
+    |> form("#memory-config-form-memory-embed_model",
+      setting: %{value: "local-vectors/org/native"}
+    )
+    |> render_submit()
+
+    render_async(view, 5_000)
+    assert_received {:embedding_request, "/v1/embeddings", %{"model" => "org/native"} = body}
+    refute Map.has_key?(body, "dimensions")
+    assert has_element?(view, "#memory-embedding-dimensions", "768 dimensions (native)")
+    save_dimensions(view, "256")
+    assert has_element?(view, "#memory-embedding-dimensions", "256 dimensions (override)")
+    assert_received {:embedding_request, _, %{"dimensions" => 256}}
+    save_dimensions(view, "2560")
+    assert has_element?(view, "#memory-embedding-dimensions-input-errors", "rejected 2560")
+    assert_received {:embedding_request, _, %{"dimensions" => 2560}}
+    assert Backplane.Memory.Embedding.Profile.current().override == 256
+
+    {:ok, _} =
+      Backplane.LLM.OpenAI.Service.update(service, %{model_policy: :passthrough, models: []})
+
+    assert has_element?(view, "#memory-embedding-custom-form")
+    refute has_element?(view, "option[value='local-vectors/org/native']", "unavailable")
+
+    view
+    |> form("#memory-embedding-custom-form", setting: %{value: "local-vectors/org/other"})
+    |> render_submit()
+
+    render_async(view, 5_000)
+    assert_received {:embedding_request, _, %{"model" => "org/other"} = other}
+    refute Map.has_key?(other, "dimensions")
+    assert has_element?(view, "#memory-embedding-dimensions", "768 dimensions (native)")
+    {:ok, _} = Backplane.LLM.OpenAI.Service.delete(service)
+    assert has_element?(view, "#route-memory-embed_model", "Blocked")
+    refute has_element?(view, "#memory-embedding-dimensions-form")
+    refute_received {:embedding_request, _, _}
   end
 end

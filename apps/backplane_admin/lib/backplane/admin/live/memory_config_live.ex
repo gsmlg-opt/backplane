@@ -3,7 +3,7 @@ defmodule Backplane.Admin.MemoryConfigLive do
 
   import Backplane.Admin.MemoryComponents, only: [memory_page_header: 1]
 
-  alias Backplane.Memory.Config
+  alias Backplane.Memory.{Config, ModelRoutes}
   alias Backplane.Memory.Embedding.{Client, Profile}
 
   @embedding_model_key "memory.embed_model"
@@ -12,6 +12,7 @@ defmodule Backplane.Admin.MemoryConfigLive do
   def mount(params, session, socket) do
     if connected?(socket) do
       Backplane.Settings.subscribe()
+      Backplane.PubSubBroadcaster.subscribe(Backplane.PubSubBroadcaster.credentials_topic())
       Backplane.PubSubBroadcaster.subscribe(Backplane.PubSubBroadcaster.llm_providers_topic())
     end
 
@@ -25,6 +26,7 @@ defmodule Backplane.Admin.MemoryConfigLive do
        entries: entries(query),
        authorized?: Map.get(session, "memory_config_authorized", false) == true,
        checking_dimensions: nil,
+       tool_check: nil,
        dimension_error: nil,
        mutation_error: nil,
        mutation_success: nil
@@ -87,7 +89,29 @@ defmodule Backplane.Admin.MemoryConfigLive do
     end
   end
 
-  def handle_event(event, _params, socket) when event in ["set-setting", "set-dimensions"] do
+  def handle_event("check-tools", _params, %{assigns: %{authorized?: true}} = socket) do
+    api = Config.llm_api()
+    model = Config.llm_model()
+
+    cond do
+      socket.assigns.tool_check == :running ->
+        {:noreply, socket}
+
+      match?({:ok, _, _}, ModelRoutes.processing_route(api, model)) ->
+        {:noreply,
+         socket
+         |> assign(tool_check: :running)
+         |> start_async({:check_tools, api, model}, fn ->
+           Backplane.Memory.LLM.ChatClient.check_tools(model)
+         end)}
+
+      true ->
+        {:noreply, assign(socket, tool_check: :unavailable)}
+    end
+  end
+
+  def handle_event(event, _params, socket)
+      when event in ["set-setting", "set-dimensions", "check-tools"] do
     {:noreply,
      assign(socket,
        mutation_error:
@@ -153,12 +177,32 @@ defmodule Backplane.Admin.MemoryConfigLive do
 
   def handle_async({:check_dimensions, _old_key}, _result, socket), do: {:noreply, socket}
 
+  def handle_async({:check_tools, api, model}, result, socket) do
+    status =
+      case result do
+        {:ok, :ok} -> :passed
+        {:ok, {:error, :missing_tool_call}} -> :missing
+        _ -> :failed
+      end
+
+    current = {Config.llm_api(), Config.llm_model()}
+    {:noreply, assign(socket, tool_check: if(current == {api, model}, do: status))}
+  end
+
   @impl true
+  def handle_info({:setting_changed, key, _value}, socket)
+      when key in ["memory.llm_api", "memory.llm_model"] do
+    {:noreply, assign(socket, entries: entries(socket.assigns.query), tool_check: nil)}
+  end
+
   def handle_info({:setting_changed, "memory." <> _rest, _value}, socket) do
     {:noreply, assign(socket, entries: entries(socket.assigns.query))}
   end
 
   def handle_info({:setting_changed, _key, _value}, socket), do: {:noreply, socket}
+
+  def handle_info({:credential_changed, _name}, socket),
+    do: {:noreply, assign(socket, entries: entries(socket.assigns.query))}
 
   def handle_info({:llm_providers_changed, _payload}, socket),
     do: {:noreply, assign(socket, entries: entries(socket.assigns.query))}
@@ -176,7 +220,7 @@ defmodule Backplane.Admin.MemoryConfigLive do
       <.dm_alert id="memory-config-policy" variant="info" title={dgettext("admin", "Persistent central policy")} class="mt-4">
         {dgettext(
           "admin",
-          "Changes are stored centrally. Provider resolution below confirms routing, not a successful provider request. Host capture paths and local limits are configured in the standalone YAML. A host applies central sync policy during negotiation; check its last report on the host page and treat disconnected reports as stale."
+          "Routing checks use local configuration. Use the manual checks to contact a provider. Host capture settings show central defaults. Check the latest Host Agent report for applied values and local overrides. Older agents keep their local settings."
         )}
       </.dm_alert>
       <p class="mt-5 mb-3 text-sm text-on-surface-variant">{dngettext("admin", "1 setting", "%{count} settings", length(@entries))}</p>
@@ -204,11 +248,46 @@ defmodule Backplane.Admin.MemoryConfigLive do
               </.form>
             </:trailing>
           </.dm_settings_tile>
-          <.dm_settings_tile title={dgettext("admin", "Effective state")} description={entry.reason}>
+          <.dm_settings_tile title={if String.starts_with?(entry.key, "memory.host_"), do: dgettext("admin", "Gateway policy"), else: dgettext("admin", "Effective state")} description={entry.reason}>
             <:trailing><code class="text-sm wrap-anywhere">{display(entry.effective)}</code></:trailing>
           </.dm_settings_tile>
           <.dm_settings_tile :if={entry.type == :model} title={dgettext("admin", "Provider route")} stacked>
             <:trailing><p id={"route-" <> form_id(entry.key)} class="text-sm wrap-anywhere">{entry.route_status}</p></:trailing>
+          </.dm_settings_tile>
+          <.dm_settings_tile :if={entry.key == "memory.llm_model" and is_binary(entry.effective)}
+            title={dgettext("admin", "Tool calling")} stacked
+            description={dgettext("admin", "Send one synthetic request through the selected API. Provider charges may apply. No session data is sent and no tools run.")}>
+            <:trailing>
+              <div class="flex w-full min-w-0 flex-wrap items-center gap-3">
+                <.dm_btn id="memory-check-tools" type="button" size="sm" variant="outline" phx-click="check-tools"
+                  disabled={!@authorized? || @tool_check == :running}>
+                  {dgettext("admin", "Check tool calling")}
+                </.dm_btn>
+                <span id="memory-tool-result" role="status" class={["text-sm", @tool_check in [:failed, :missing, :unavailable] && "text-error"]}>
+                  {tool_result(@tool_check)}
+                </span>
+              </div>
+            </:trailing>
+          </.dm_settings_tile>
+          <.dm_settings_tile :if={entry.key == "memory.embed_model"} title={dgettext("admin", "Embedding services")} stacked>
+            <:trailing>
+              <div class="flex w-full min-w-0 flex-col items-start gap-3">
+                <.link navigate={~p"/llama/embedding"} class="link link-primary">{dgettext("admin", "Manage embedding routes")}</.link>
+                <.form :if={entry.passthrough != []} id="memory-embedding-custom-form" for={%{}} phx-submit="set-setting"
+                  class="flex w-full min-w-0 flex-wrap items-end gap-3">
+                  <input type="hidden" name="setting[key]" value={entry.key} />
+                  <div class="min-w-0 flex-1 basis-48">
+                    <.dm_input id="memory-embedding-custom-model" name="setting[value]" required
+                      label={dgettext("admin", "Client-supplied model (provider/model)")}
+                      helper={dgettext("admin", "Available providers: %{providers}", providers: Enum.join(entry.passthrough, ", "))}
+                      placeholder={hd(entry.passthrough) <> "/model"} disabled={!@authorized?} />
+                  </div>
+                  <.dm_btn type="submit" native_submit size="sm" variant="primary" disabled={!@authorized?}>
+                    {dgettext("admin", "Select model")}
+                  </.dm_btn>
+                </.form>
+              </div>
+            </:trailing>
           </.dm_settings_tile>
           <.embedding_dimensions :if={entry.profile} profile={entry.profile} error={@dimension_error}
             checking={@checking_dimensions == entry.profile.key} authorized={@authorized?} />
@@ -223,10 +302,14 @@ defmodule Backplane.Admin.MemoryConfigLive do
     normalized = String.downcase(query || "")
 
     api = Config.llm_api()
-    models = model_options(api)
+    processing = ModelRoutes.processing_models(api)
+    models = model_options(processing)
+    catalog = Backplane.Embedding.catalog()
 
     Config.editable_settings()
     |> Enum.map(fn entry ->
+      profile = embedding_profile(entry)
+
       options =
         case entry.type do
           :boolean ->
@@ -236,15 +319,21 @@ defmodule Backplane.Admin.MemoryConfigLive do
             [{"responses", "Responses"}, {"messages", "Messages"}]
 
           :model ->
-            choices = if entry.key == @embedding_model_key, do: embedding_options(), else: models
-            with_current(choices, entry.configured)
+            choices =
+              if entry.key == @embedding_model_key,
+                do: embedding_options(catalog, profile),
+                else: models
+
+            with_current(choices, entry.effective)
 
           _ ->
             []
         end
 
-      entry = Map.merge(entry, %{options: options, profile: embedding_profile(entry)})
-      Map.put(entry, :route_status, route_status(entry, api, models))
+      entry =
+        Map.merge(entry, %{options: options, profile: profile, passthrough: catalog.passthrough})
+
+      Map.put(entry, :route_status, route_status(entry, api, processing))
     end)
     |> Enum.filter(fn entry ->
       normalized == "" or String.contains?(String.downcase(entry.label), normalized) or
@@ -350,38 +439,18 @@ defmodule Backplane.Admin.MemoryConfigLive do
         "Could not verify the output size. Check the embedding provider and try again."
       )
 
-  defp surface("responses"), do: :openai
-  defp surface("messages"), do: :anthropic
-
-  defp model_options(api) do
-    protocol = Backplane.LLM.ProtocolRoute.client_protocol("/v1/" <> api)
-
-    routes =
-      Backplane.LLM.ProviderModelSurface.list_enabled(surface(api))
-      |> Enum.filter(&(protocol in &1.provider_api.native_protocols))
-      |> Enum.map(fn surface ->
-        model = surface.provider_model
-        value = model.provider.name <> "/" <> model.model
-        {value, value}
-      end)
-
-    aliases =
-      Backplane.LLM.ModelAlias.list()
-      |> Enum.filter(&List.keymember?(routes, &1.target, 0))
-      |> Enum.map(&{&1.alias, dgettext("admin", "%{name} (alias)", name: &1.alias)})
-
+  defp model_options(models) do
+    routes = Enum.map(models.routes, &{&1, &1})
+    aliases = Enum.map(models.aliases, &{&1, dgettext("admin", "%{name} (alias)", name: &1)})
     [{"", dgettext("admin", "No model")} | Enum.sort(Enum.uniq(routes ++ aliases))]
   end
 
-  defp embedding_options do
-    models =
-      Backplane.Embedding.list_enabled_models()
-      |> Enum.map(fn model ->
-        value = Backplane.Embedding.model_id(model)
-        {value, value}
-      end)
-
-    [{"", dgettext("admin", "No model")} | models]
+  defp embedding_options(catalog, profile) do
+    # Passthrough models may have no enumerated IDs. A resolvable current
+    # selection remains available even if it is not the service default.
+    models = if profile, do: [profile.name | catalog.models], else: catalog.models
+    options = models |> Enum.uniq() |> Enum.sort() |> Enum.map(&{&1, &1})
+    [{"", dgettext("admin", "No model")} | options]
   end
 
   defp with_current(options, current) when is_binary(current) and current != "" do
@@ -415,12 +484,11 @@ defmodule Backplane.Admin.MemoryConfigLive do
   end
 
   defp route_status(%{type: :model, effective: model}, api, models) when is_binary(model) do
-    with {:ok, provider, raw_model} <- Backplane.LLM.ModelResolver.resolve(surface(api), model),
-         true <- List.keymember?(models, provider.name <> "/" <> raw_model, 0) do
+    with {:ok, provider, raw_model} <- ModelRoutes.processing_route(api, model, models) do
       dgettext(
         "admin",
         "Route resolved: %{provider} / %{model}; request health unverified",
-        provider: provider.name,
+        provider: provider,
         model: raw_model
       )
     else
@@ -443,6 +511,19 @@ defmodule Backplane.Admin.MemoryConfigLive do
   defp display(value) when is_binary(value), do: value
   defp display(value), do: inspect(value)
   defp form_id(key), do: String.replace(key, ".", "-")
+
+  defp tool_result(nil), do: ""
+  defp tool_result(:running), do: dgettext("admin", "Checking tool calling…")
+  defp tool_result(:passed), do: dgettext("admin", "The model returned the expected tool call.")
+
+  defp tool_result(:missing),
+    do: dgettext("errors", "The model completed without the expected tool call.")
+
+  defp tool_result(:unavailable),
+    do: dgettext("errors", "Select an available processing route first.")
+
+  defp tool_result(:failed),
+    do: dgettext("errors", "The model request failed. Check the LLM logs.")
 
   defp setting_error(:invalid_value),
     do: dgettext("errors", "The value is outside the typed setting bounds.")

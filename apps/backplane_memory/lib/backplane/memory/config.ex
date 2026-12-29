@@ -203,7 +203,8 @@ defmodule Backplane.Memory.Config do
   end
 
   defp apply_mode("memory.host_" <> _),
-    do: "Central live policy; host applies on next negotiation/report"
+    do:
+      "Compatible hosts apply this policy after a config report and report the result on the next sync."
 
   defp apply_mode("services.memory.enabled"),
     do: "Live; updates tool and prompt discovery"
@@ -220,6 +221,22 @@ defmodule Backplane.Memory.Config do
 
   defp setting_reason("memory.llm_model"),
     do: if(llm_model(), do: "Model used for distillation", else: "No model selected")
+
+  defp setting_reason("memory.host_batch_max_bytes"),
+    do:
+      "Local limits still apply. Larger individual events can be sent alone within the local and transport limits."
+
+  defp setting_reason("memory.host_batch_max_events"),
+    do: "A lower local batch limit takes precedence."
+
+  defp setting_reason("memory.host_spool_max_bytes"),
+    do: "Default capacity unless set on the host. Queued events are retained."
+
+  defp setting_reason("memory.host_spool_max_age_days"),
+    do: "Default warning threshold unless set on the host. No events expire."
+
+  defp setting_reason("memory.event_gap_grace_seconds"),
+    do: "Minimum delay before automatic distillation of a closed session with sequence gaps."
 
   defp setting_reason(_key), do: "Effective policy shown"
 

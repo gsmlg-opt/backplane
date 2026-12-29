@@ -217,4 +217,57 @@ defmodule Backplane.Memory.LLM.ChatClientTest do
     assert {:error, "memory.llm_model not configured"} ==
              ChatClient.complete([], @tools, stub(adapter))
   end
+
+  test "an explicit tool check uses only synthetic inputs and requires the expected call" do
+    owner = self()
+
+    for {tool, expected} <- [
+          {"memory_probe", :ok},
+          {"write_memory", {:error, :missing_tool_call}}
+        ] do
+      opts =
+        stub(fn request ->
+          body = Formata.JSON.decode!(IO.iodata_to_binary(request.body))
+          send(owner, {:check, body})
+
+          call = %{
+            type: "function_call",
+            id: "fc1",
+            call_id: "tc1",
+            name: tool,
+            arguments: ~s({"ok":true})
+          }
+
+          respond(
+            200,
+            sse([
+              %{
+                type: "response.output_item.added",
+                output_index: 0,
+                item: %{call | arguments: ""}
+              },
+              %{
+                type: "response.function_call_arguments.delta",
+                item_id: "fc1",
+                delta: call.arguments
+              },
+              %{type: "response.output_item.done", output_index: 0, item: call},
+              %{type: "response.completed", response: %{status: "completed", output: [call]}}
+            ])
+          )
+        end)
+
+      assert ChatClient.check_tools(@model, opts) == expected
+
+      assert_received {:check,
+                       %{
+                         "tools" => [%{"name" => "memory_probe"}],
+                         "input" => [_],
+                         "model" => @model
+                       }}
+    end
+
+    assert {:error, :request_failed} =
+             ChatClient.check_tools(@model, stub(fn _ -> respond(500, "sensitive details") end))
+  end
 end

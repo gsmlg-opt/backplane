@@ -19,6 +19,35 @@ defmodule Backplane.Memory.LLM.ChatClient do
     end
   end
 
+  @doc "Probe streamed tool calling using only synthetic input. Never execute the returned call."
+  def check_tools(model, opts \\ []) when is_binary(model) do
+    messages = [
+      %{
+        role: :user,
+        content: [%{type: :text, text: "Call memory_probe once with ok set to true."}]
+      }
+    ]
+
+    tools = [
+      %{
+        name: "memory_probe",
+        description: "Confirm tool calling for this synthetic test.",
+        parameters: %{
+          "type" => "object",
+          "properties" => %{"ok" => %{"type" => "boolean"}},
+          "required" => ["ok"],
+          "additionalProperties" => false
+        }
+      }
+    ]
+
+    case complete(messages, tools, Keyword.put(opts, :model, model)) do
+      {:ok, %{tool_calls: [%{name: "memory_probe", arguments: %{"ok" => true}}]}} -> :ok
+      {:ok, _} -> {:error, :missing_tool_call}
+      {:error, _} -> {:error, :request_failed}
+    end
+  end
+
   defp model(opts) do
     case Keyword.get(opts, :model) || Config.llm_model() do
       model when is_binary(model) -> if String.trim(model) == "", do: nil, else: model
