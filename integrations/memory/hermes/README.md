@@ -67,6 +67,22 @@ versions are ignored with a warning and dropped the next time setup saves the
 file. The URL must be `http`/`https` without credentials, query or fragment; a
 plaintext `http` URL to a non-loopback host logs `plaintext_remote_transport`.
 
+The Host Agent checks `__init__.py`, `capture.py`, `context.py`, `delivery.py`,
+the manifest, README and shared instructions when reporting package completeness.
+Its heartbeat and the admin Host Agent pages identify missing package files.
+After updating an older Host Agent, refresh the installation status to see these
+details and the **Restore missing files** action.
+
+For an existing installation, `host_agent::repair_plugin` with
+`{"plugin":"memory","runtime":"hermes"}` restores missing packaged files.
+Repair preserves existing files, custom extensions, profile configuration and
+the delivery journal. It requires an installation marker or the recognized
+`backplane-memory` manifest and refuses symlinked package files. A full explicit
+install updates packaged files while retaining additional files. Restart Hermes
+after repairing or updating the plugin, then verify a real session reaches
+Backplane. Package completeness alone does not verify that a Hermes profile has
+selected and loaded the provider.
+
 ## Automatic context
 
 `queue_prefetch(text)` (Hermes calls it after each turn with that turn's text)

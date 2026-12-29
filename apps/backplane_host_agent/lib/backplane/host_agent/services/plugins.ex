@@ -52,6 +52,19 @@ defmodule Backplane.HostAgent.Services.Plugins do
           })
       },
       %{
+        "name" => "host_agent::repair_plugin",
+        "description" =>
+          "Restore missing packaged Hermes Memory files without changing existing files",
+        "inputSchema" => %{
+          "type" => "object",
+          "required" => ["plugin", "runtime"],
+          "properties" => %{
+            "plugin" => %{"type" => "string", "enum" => ["memory"]},
+            "runtime" => %{"type" => "string", "enum" => ["hermes"]}
+          }
+        }
+      },
+      %{
         "name" => "host_agent::remove_plugin",
         "description" => "Remove a host-agent packaged plugin install",
         "inputSchema" =>
@@ -82,12 +95,17 @@ defmodule Backplane.HostAgent.Services.Plugins do
     PluginInstaller.install(plugin, runtime, args)
   end
 
+  def call("repair_plugin", %{"plugin" => plugin, "runtime" => runtime}, _ctx) do
+    PluginInstaller.repair(plugin, runtime)
+  end
+
   def call("remove_plugin", %{"plugin" => plugin, "runtime" => runtime} = args, _ctx) do
     PluginInstaller.remove(plugin, runtime, args)
   end
 
-  def call(method, _args, _ctx) when method in ~w(plugin_status install_plugin remove_plugin),
-    do: {:error, {:invalid_args, "plugin and runtime are required"}}
+  def call(method, _args, _ctx)
+      when method in ~w(plugin_status install_plugin repair_plugin remove_plugin),
+      do: {:error, {:invalid_args, "plugin and runtime are required"}}
 
   def call(method, _args, _ctx), do: {:error, {:unknown_method, method}}
 

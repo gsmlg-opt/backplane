@@ -59,7 +59,14 @@ defmodule Backplane.HostAgent.PluginInstaller do
           remove_steps: ["Restart Cursor"]
         },
         "hermes" => %{
-          required_files: ["README.md", "plugin.yaml", "__init__.py"],
+          required_files: [
+            "README.md",
+            "plugin.yaml",
+            "__init__.py",
+            "capture.py",
+            "context.py",
+            "delivery.py"
+          ],
           # {path under the integrations root, name in the installed package}
           shared_files: [{"shared/INSTRUCTIONS.md", "INSTRUCTIONS.md"}],
           target_parts: [".hermes", "plugins", "backplane-memory"],
@@ -151,7 +158,7 @@ defmodule Backplane.HostAgent.PluginInstaller do
 
   defp install_flags(plugin, runtime, opts) do
     case status(plugin, runtime, opts) do
-      {:ok, row} -> Map.take(row, ["installed", "valid"])
+      {:ok, row} -> Map.take(row, ~w(installed valid missing_files repair_supported))
       {:error, _reason} -> %{}
     end
   rescue
@@ -190,6 +197,25 @@ defmodule Backplane.HostAgent.PluginInstaller do
        plugin
        |> status_map(runtime, source_path, target_path, plugin_meta, runtime_meta, opts)
        |> put_steps(runtime_meta, target_path, :next_steps)}
+    end
+  end
+
+  @doc "Restores missing Hermes package files while preserving every existing file."
+  def repair(plugin, runtime, opts \\ %{}) when is_map(opts) do
+    with {:ok, plugin, plugin_meta} <- plugin_meta(plugin),
+         {:ok, "hermes" = runtime, runtime_meta} <- runtime_meta(plugin, plugin_meta, runtime),
+         {:ok, source} <- source_dir(runtime, plugin_meta, opts),
+         :ok <- validate_source(source, runtime_meta),
+         {:ok, target} <- target_path(plugin_meta, runtime_meta, opts),
+         :ok <- existing_hermes_target(target, runtime_meta),
+         :ok <- restore_missing_files(source, target, runtime_meta) do
+      {:ok,
+       plugin
+       |> status_map(runtime, source, target, plugin_meta, runtime_meta, opts)
+       |> put_steps(runtime_meta, target, :next_steps)}
+    else
+      {:ok, _runtime, _meta} -> {:error, :unsupported_repair}
+      error -> error
     end
   end
 
@@ -353,6 +379,12 @@ defmodule Backplane.HostAgent.PluginInstaller do
 
   defp check_recorded_contents(%{mode: _mode}, _target, _opts), do: :ok
 
+  defp check_recorded_contents(%{target_parts: [".hermes" | _]} = meta, target, opts) do
+    if File.exists?(target) and opt(opts, :force) not in [false, "false"],
+      do: existing_hermes_target(target, meta),
+      else: :ok
+  end
+
   defp check_recorded_contents(meta, target, opts) do
     if custom_target?(meta, target, opts) and File.dir?(target) and
          not managed_custom_target?(meta, target) and not installed_valid?(target, meta),
@@ -451,7 +483,9 @@ defmodule Backplane.HostAgent.PluginInstaller do
         {:error, {:target_outside_home, expanded_path}}
 
       true ->
-        :ok
+        with {:ok, _parent} <- Directories.resolve(Path.dirname(expanded_path), expanded_home) do
+          :ok
+        end
     end
   end
 
@@ -498,6 +532,36 @@ defmodule Backplane.HostAgent.PluginInstaller do
          {:ok, mcp} <- render_template(source, "mcp.json", substitutions),
          :ok <- CursorConfig.install(Path.dirname(target), hooks, mcp) do
       install_hook_client(source, client, url)
+    end
+  end
+
+  defp install_files(
+         plugin_meta,
+         %{target_parts: [".hermes" | _]} = runtime_meta,
+         source,
+         target,
+         force?,
+         _opts
+       ) do
+    parent = Path.dirname(target)
+
+    staging = Path.join(parent, ".#{plugin_meta.name}.install-#{random_suffix()}")
+
+    with :ok <- File.mkdir_p(parent),
+         :ok <- check_custom_target(runtime_meta, target),
+         :ok <- ensure_replace_allowed(target, force?),
+         :ok <- File.mkdir(staging) do
+      try do
+        with :ok <- stage_existing(target, staging),
+             :ok <- check_hermes_files(staging, runtime_meta),
+             :ok <- copy_hermes_files(source, staging, runtime_meta),
+             :ok <-
+               File.write(Path.join(staging, ".backplane-install"), custom_marker(runtime_meta)) do
+          swap_hermes_install(staging, target)
+        end
+      after
+        File.rm_rf(staging)
+      end
     end
   end
 
@@ -705,7 +769,7 @@ defmodule Backplane.HostAgent.PluginInstaller do
   defp status_map(plugin, runtime, source_path, target_path, plugin_meta, runtime_meta, opts) do
     {installed, valid} = install_state(runtime_meta, target_path, opts)
 
-    %{
+    status = %{
       "plugin" => plugin,
       "runtime" => runtime,
       "name" => plugin_meta.name,
@@ -714,11 +778,26 @@ defmodule Backplane.HostAgent.PluginInstaller do
       "source_path" => source_path,
       "target_path" => target_path
     }
+
+    if runtime == "hermes" do
+      Map.merge(status, %{
+        "repair_supported" =>
+          not installed or valid or existing_hermes_target(target_path, runtime_meta) == :ok,
+        "missing_files" => if(installed, do: missing_files(target_path, runtime_meta), else: [])
+      })
+    else
+      status
+    end
   end
 
   defp install_state(%{mode: :cursor_config}, target_path, _opts) do
     directory = Path.dirname(target_path)
     {CursorConfig.installed?(directory), CursorConfig.valid?(directory)}
+  end
+
+  defp install_state(%{target_parts: [".hermes" | _]} = runtime_meta, target_path, _opts) do
+    installed = match?({:ok, %{type: :directory}}, File.lstat(target_path))
+    {installed, installed and missing_files(target_path, runtime_meta) == []}
   end
 
   defp install_state(runtime_meta, target_path, _opts),
@@ -752,8 +831,121 @@ defmodule Backplane.HostAgent.PluginInstaller do
       Enum.all?(installed_files, &File.regular?(Path.join(target_path, &1)))
   end
 
+  defp hermes_files(source, runtime_meta) do
+    Enum.map(runtime_meta.required_files, &{Path.join(source, &1), &1}) ++
+      Enum.map(shared_files(runtime_meta), fn {from, to} ->
+        {Path.join(Path.dirname(source), from), to}
+      end)
+  end
+
+  defp missing_files(target, runtime_meta) do
+    (runtime_meta.required_files ++ Enum.map(shared_files(runtime_meta), &elem(&1, 1)))
+    |> Enum.reject(&match?({:ok, %{type: :regular}}, File.lstat(Path.join(target, &1))))
+  end
+
+  defp existing_hermes_target(target, runtime_meta) do
+    with {:ok, %{type: :directory}} <- File.lstat(target),
+         :ok <- check_hermes_files(target, runtime_meta) do
+      if managed_custom_target?(runtime_meta, target) or legacy_hermes_target?(target),
+        do: :ok,
+        else: {:error, :unexpected_target_contents}
+    else
+      {:error, :enoent} -> {:error, :not_installed}
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_install_directory}
+    end
+  end
+
+  defp legacy_hermes_target?(target) do
+    with {:ok, %{type: :regular}} <- File.lstat(Path.join(target, "plugin.yaml")),
+         {:ok, contents} <- File.read(Path.join(target, "plugin.yaml")),
+         {:ok, %{"name" => "backplane-memory"}} <- Formata.decode(contents, :yaml) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp check_hermes_files(target, runtime_meta) do
+    files =
+      runtime_meta.required_files ++
+        Enum.map(shared_files(runtime_meta), &elem(&1, 1)) ++
+        [".backplane-install"]
+
+    Enum.reduce_while(files, :ok, fn file, :ok ->
+      case File.lstat(Path.join(target, file)) do
+        {:ok, %{type: :regular}} -> {:cont, :ok}
+        {:error, :enoent} -> {:cont, :ok}
+        _ -> {:halt, {:error, {:unsafe_repair_target, file}}}
+      end
+    end)
+  end
+
+  defp restore_missing_files(source, target, runtime_meta) do
+    Enum.reduce_while(hermes_files(source, runtime_meta), :ok, fn {from, file}, :ok ->
+      case File.lstat(Path.join(target, file)) do
+        {:ok, %{type: :regular}} ->
+          {:cont, :ok}
+
+        {:error, :enoent} ->
+          with {:ok, contents} <- File.read(from),
+               :ok <- File.write(Path.join(target, file), contents, [:exclusive]) do
+            {:cont, :ok}
+          else
+            {:error, reason} -> {:halt, {:error, {:file_error, reason, file}}}
+          end
+
+        _ ->
+          {:halt, {:error, {:unsafe_repair_target, file}}}
+      end
+    end)
+  end
+
+  defp copy_hermes_files(source, target, runtime_meta) do
+    Enum.reduce_while(hermes_files(source, runtime_meta), :ok, fn {from, file}, :ok ->
+      case File.cp(from, Path.join(target, file)) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, {:file_error, reason, file}}}
+      end
+    end)
+  end
+
+  defp stage_existing(target, staging) do
+    if File.dir?(target) do
+      case File.cp_r(target, staging) do
+        {:ok, _} -> :ok
+        {:error, reason, file} -> {:error, {:file_error, reason, file}}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp random_suffix, do: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+
+  defp swap_hermes_install(staging, target) do
+    if File.exists?(target) do
+      backup = target <> ".previous-#{random_suffix()}"
+
+      with :ok <- File.rename(target, backup) do
+        case File.rename(staging, target) do
+          :ok ->
+            remove_existing(backup)
+
+          {:error, reason} ->
+            case File.rename(backup, target) do
+              :ok -> {:error, reason}
+              {:error, rollback} -> {:error, {:install_rollback_failed, reason, rollback}}
+            end
+        end
+      end
+    else
+      File.rename(staging, target)
+    end
+  end
+
   defp opt(map, key) do
-    Map.get(map, Atom.to_string(key)) || Map.get(map, key)
+    Map.get(map, Atom.to_string(key), Map.get(map, key))
   end
 
   defp parse_bool(nil, default), do: default

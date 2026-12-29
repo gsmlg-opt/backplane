@@ -2,6 +2,7 @@ defmodule Backplane.Skills.AgentManage.HostStatusReport do
   @moduledoc false
 
   @mcp_states ~w(connecting discovering initializing ready failed unavailable)
+  @hermes_files ~w(README.md plugin.yaml __init__.py capture.py context.py delivery.py INSTRUCTIONS.md)
 
   def normalize(payload) do
     %{plugins: plugins(payload["plugins"]), mcp: mcp(payload["mcp"])}
@@ -10,7 +11,7 @@ defmodule Backplane.Skills.AgentManage.HostStatusReport do
 
   defp plugins(rows) when is_list(rows) and length(rows) <= 100 do
     if Enum.all?(rows, &plugin?/1) do
-      Enum.map(rows, &Map.take(&1, ~w(plugin runtime installed valid)))
+      Enum.map(rows, &plugin_report/1)
     end
   end
 
@@ -22,6 +23,31 @@ defmodule Backplane.Skills.AgentManage.HostStatusReport do
   end
 
   defp plugin?(_), do: false
+
+  defp plugin_report(row) do
+    report = Map.take(row, ~w(plugin runtime installed valid))
+
+    if row["plugin"] == "memory" and row["runtime"] == "hermes" do
+      report =
+        if is_boolean(row["repair_supported"]),
+          do: Map.put(report, "repair_supported", row["repair_supported"]),
+          else: report
+
+      case row["missing_files"] do
+        files when is_list(files) and length(files) <= length(@hermes_files) ->
+          Map.put(
+            report,
+            "missing_files",
+            Enum.filter(files, &(&1 in @hermes_files)) |> Enum.uniq()
+          )
+
+        _ ->
+          report
+      end
+    else
+      report
+    end
+  end
 
   defp mcp(%{"native" => native, "servers" => servers, "truncated" => truncated})
        when is_list(native) and length(native) <= 100 and is_list(servers) and

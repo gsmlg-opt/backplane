@@ -196,21 +196,132 @@ defmodule Backplane.HostAgent.PluginInstallerTest do
   end
 
   @tag :tmp_dir
-  test "replaces an existing plugin install by default", %{tmp_dir: tmp_dir} do
+  test "refuses to replace an unrecognized Hermes directory", %{tmp_dir: tmp_dir} do
     source_root = source_root!(tmp_dir)
     home_dir = Path.join(tmp_dir, "home")
     target = Path.join([home_dir, ".hermes", "plugins", "backplane-memory"])
     File.mkdir_p!(target)
     File.write!(Path.join(target, "stale.txt"), "stale")
 
-    assert {:ok, %{"valid" => true}} =
+    assert {:error, :unexpected_target_contents} =
              PluginInstaller.install("memory", "hermes", %{
                source_root: source_root,
                home_dir: home_dir
              })
 
-    refute File.exists?(Path.join(target, "stale.txt"))
-    assert File.exists?(Path.join(target, "plugin.yaml"))
+    assert File.read!(Path.join(target, "stale.txt")) == "stale"
+    refute File.exists?(Path.join(target, "plugin.yaml"))
+  end
+
+  @tag :tmp_dir
+  test "Hermes health checks every imported helper and repair preserves existing files", %{
+    tmp_dir: tmp_dir
+  } do
+    opts = %{source_root: @real_source, home_dir: Path.join(tmp_dir, "home")}
+    assert {:ok, %{"target_path" => target}} = PluginInstaller.install("memory", "hermes", opts)
+    File.write!(Path.join(target, "custom.py"), "# keep local extension\n")
+    original = File.read!(Path.join(target, "__init__.py"))
+
+    File.write!(
+      Path.join(target, "__init__.py"),
+      original <> "\n# preserve this installed file\n"
+    )
+
+    for file <- ~w(capture.py context.py delivery.py INSTRUCTIONS.md) do
+      File.rm!(Path.join(target, file))
+
+      assert {:ok, %{"valid" => false, "repair_supported" => true, "missing_files" => missing}} =
+               PluginInstaller.status("memory", "hermes", opts)
+
+      assert file in missing
+    end
+
+    assert {:ok, %{"valid" => true, "missing_files" => [], "next_steps" => steps}} =
+             PluginInstaller.repair("memory", "hermes", opts)
+
+    assert "Restart Hermes" in steps
+    assert File.read!(Path.join(target, "custom.py")) == "# keep local extension\n"
+
+    assert File.read!(Path.join(target, "__init__.py")) ==
+             original <> "\n# preserve this installed file\n"
+
+    assert File.read!(Path.join(target, "capture.py")) ==
+             File.read!(Path.join(@real_source, "hermes/capture.py"))
+  end
+
+  @tag :tmp_dir
+  test "repairs a recognized legacy Hermes package and keeps extra files on update", %{
+    tmp_dir: tmp_dir
+  } do
+    opts = %{source_root: @real_source, home_dir: Path.join(tmp_dir, "home")}
+    target = Path.join([opts.home_dir, ".hermes/plugins/backplane-memory"])
+    File.mkdir_p!(target)
+    File.cp!(Path.join(@real_source, "hermes/plugin.yaml"), Path.join(target, "plugin.yaml"))
+    File.write!(Path.join(target, "custom.txt"), "keep")
+
+    assert {:ok, %{"valid" => true}} = PluginInstaller.repair("memory", "hermes", opts)
+    assert File.read!(Path.join(target, "custom.txt")) == "keep"
+    File.write!(Path.join(target, "__init__.py"), "# outdated package\n")
+
+    assert {:ok, %{"valid" => true}} = PluginInstaller.install("memory", "hermes", opts)
+    assert File.read!(Path.join(target, "custom.txt")) == "keep"
+
+    assert File.read!(Path.join(target, "__init__.py")) ==
+             File.read!(Path.join(@real_source, "hermes/__init__.py"))
+
+    assert Path.wildcard(Path.join(Path.dirname(target), ".backplane-memory.install-*")) == []
+    assert Path.wildcard(target <> ".previous-*") == []
+  end
+
+  @tag :tmp_dir
+  test "Hermes repair refuses unknown installs, symlinks, absent installs, and other runtimes", %{
+    tmp_dir: tmp_dir
+  } do
+    opts = %{source_root: @real_source, home_dir: Path.join(tmp_dir, "home")}
+    target = Path.join([opts.home_dir, ".hermes/plugins/backplane-memory"])
+    assert {:error, :not_installed} = PluginInstaller.repair("memory", "hermes", opts)
+    assert {:error, :unsupported_repair} = PluginInstaller.repair("memory", "openclaw", opts)
+    File.mkdir_p!(target)
+    File.write!(Path.join(target, "keep"), "keep")
+
+    assert {:error, :unexpected_target_contents} =
+             PluginInstaller.repair("memory", "hermes", opts)
+
+    refute File.exists?(Path.join(target, "capture.py"))
+    File.cp!(Path.join(@real_source, "hermes/plugin.yaml"), Path.join(target, "plugin.yaml"))
+    outside = Path.join(tmp_dir, "original.py")
+    File.write!(outside, "keep")
+    File.ln_s!(outside, Path.join(target, "capture.py"))
+
+    assert {:ok, %{"repair_supported" => false}} =
+             PluginInstaller.status("memory", "hermes", opts)
+
+    assert {:error, {:unsafe_repair_target, "capture.py"}} =
+             PluginInstaller.repair("memory", "hermes", opts)
+
+    assert File.read!(outside) == "keep"
+    refute File.exists?(Path.join(target, "delivery.py"))
+  end
+
+  @tag :tmp_dir
+  test "a broken Hermes source never replaces or partially repairs an install", %{
+    tmp_dir: tmp_dir
+  } do
+    source = source_root!(tmp_dir)
+    opts = %{source_root: source, home_dir: Path.join(tmp_dir, "home")}
+    {:ok, %{"target_path" => target}} = PluginInstaller.install("memory", "hermes", opts)
+    File.rm!(Path.join(target, "capture.py"))
+    File.rm!(Path.join(source, "hermes/context.py"))
+
+    assert {:error, {:source_missing_file, "context.py"}} =
+             PluginInstaller.repair("memory", "hermes", opts)
+
+    refute File.exists?(Path.join(target, "capture.py"))
+
+    assert {:error, {:source_missing_file, "context.py"}} =
+             PluginInstaller.install("memory", "hermes", opts)
+
+    assert File.exists?(Path.join(target, "__init__.py"))
   end
 
   @tag :tmp_dir
@@ -967,8 +1078,11 @@ defmodule Backplane.HostAgent.PluginInstallerTest do
     hermes = Path.join(source_root, "hermes")
     File.mkdir_p!(hermes)
     File.write!(Path.join(hermes, "README.md"), "Backplane Hermes\n")
-    File.write!(Path.join(hermes, "plugin.yaml"), "name: hermes\n")
+    File.write!(Path.join(hermes, "plugin.yaml"), "name: backplane-memory\n# hermes\n")
     File.write!(Path.join(hermes, "__init__.py"), "# hermes\n")
+
+    for file <- ~w(capture.py context.py delivery.py),
+        do: File.write!(Path.join(hermes, file), "# hermes helper\n")
 
     openclaw = Path.join(source_root, "openclaw")
     File.mkdir_p!(openclaw)

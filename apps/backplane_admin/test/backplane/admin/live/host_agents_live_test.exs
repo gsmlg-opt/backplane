@@ -138,6 +138,84 @@ defmodule Backplane.Admin.HostAgentsLiveTest do
     refute has_element?(view, "#host-plugin-installations-empty")
   end
 
+  test "Hermes repair exposes missing files, preserves the page and waits for confirmation", %{
+    conn: conn
+  } do
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{"name" => "repair-memory"})
+    :ok = AgentManage.register_connection(host, token, self(), %{})
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/plugin")
+    refresh = Task.async(fn -> view |> element("#refresh-plugin-status") |> render_click() end)
+    assert_receive {:agent_push, "plugin_call", %{"call_id" => list_id}}
+
+    status = %{
+      "plugin" => "memory",
+      "name" => "Backplane Memory",
+      "runtime" => "hermes",
+      "installed" => true,
+      "valid" => false,
+      "repair_supported" => true,
+      "missing_files" => ["capture.py", "/private/secret"],
+      "target_path" => "/home/host/.hermes/plugins/backplane-memory"
+    }
+
+    :ok =
+      AgentManage.complete_plugin_call(host.id, list_id, %{
+        "ok" => true,
+        "result" => %{"plugins" => [status]}
+      })
+
+    Task.await(refresh)
+
+    assert has_element?(view, "#installed-plugin-hermes", "capture.py")
+    refute render(view) =~ "/private/secret"
+    view |> element("#repair-plugin-hermes") |> render_click()
+    assert has_element?(view, "#plugin-repair-pending")
+    assert has_element?(view, "#repair-plugin-hermes[disabled]")
+
+    assert_receive {:agent_push, "plugin_call",
+                    %{"name" => "host_agent::repair_plugin", "call_id" => repair_id}}
+
+    refute render(view) =~ "Hermes repaired"
+
+    repaired =
+      Map.merge(status, %{
+        "valid" => true,
+        "missing_files" => [],
+        "next_steps" => ["Restart Hermes"]
+      })
+
+    :ok =
+      AgentManage.complete_plugin_call(host.id, repair_id, %{"ok" => true, "result" => repaired})
+
+    render_async(view)
+    assert has_element?(view, "#installed-plugin-hermes", "Installed")
+    assert has_element?(view, "p", "Hermes repaired")
+    assert has_element?(view, "p", "Restart Hermes")
+    refute has_element?(view, "#plugin-repair-pending")
+  end
+
+  test "legacy Hermes reports show upgrade guidance and cannot invoke repair", %{conn: conn} do
+    {:ok, host, token, _} = Hosts.create_agent_with_token(%{"name" => "old-memory"})
+    :ok = AgentManage.register_connection(host, token, self(), %{})
+    {:ok, view, _} = live(conn, "/system/host-agents/#{host.id}/plugin")
+    refresh = Task.async(fn -> view |> element("#refresh-plugin-status") |> render_click() end)
+    assert_receive {:agent_push, "plugin_call", %{"call_id" => list_id}}
+    status = %{"plugin" => "memory", "runtime" => "hermes", "installed" => true, "valid" => false}
+
+    :ok =
+      AgentManage.complete_plugin_call(host.id, list_id, %{
+        "ok" => true,
+        "result" => %{"plugins" => [status]}
+      })
+
+    Task.await(refresh)
+    assert has_element?(view, "#installed-plugin-hermes", "Update this Host Agent")
+    refute has_element?(view, "#repair-plugin-hermes")
+    render_click(view, "repair_plugin", %{"runtime" => "hermes"})
+    assert has_element?(view, "p", "Update this Host Agent and refresh before repairing")
+    refute_receive {:agent_push, "plugin_call", _}
+  end
+
   test "renames the host from the Overview modal", %{conn: conn} do
     {:ok, host} = Hosts.create_agent(%{name: "rename-from-overview"})
     {:ok, _other} = Hosts.create_agent(%{name: "name-already-taken"})

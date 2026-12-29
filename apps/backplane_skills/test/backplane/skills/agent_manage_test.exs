@@ -589,6 +589,32 @@ defmodule Backplane.Skills.AgentManageTest do
     assert authed_second.id == second_token.id
   end
 
+  test "Hermes repairs use a separate host tool and never fall back to install" do
+    Application.put_env(:backplane_skills, :host_agent_channel_push_module, FakePluginPush)
+    {:ok, host, auth_token, _token} = Hosts.create_agent_with_token(%{"name" => "repair-hermes"})
+    :ok = AgentManage.register_connection(host, auth_token, self(), %{})
+
+    task = Task.async(fn -> AgentPlugins.repair_on_host(host.id, "hermes") end)
+
+    assert_receive {:agent_push, "plugin_call",
+                    %{
+                      "call_id" => call_id,
+                      "name" => "host_agent::repair_plugin",
+                      "arguments" => %{"plugin" => "memory", "runtime" => "hermes"}
+                    }}
+
+    :ok =
+      AgentManage.complete_plugin_call(host.id, call_id, %{
+        "ok" => false,
+        "error" => "{:unknown_tool, \"host_agent::repair_plugin\"}"
+      })
+
+    assert {:error, _} = Task.await(task)
+    refute_receive {:agent_push, "plugin_call", %{"name" => "host_agent::install_plugin"}}
+    assert {:error, :unsupported_repair} = AgentPlugins.repair_on_host(host.id, "codex")
+    refute_receive {:agent_push, "plugin_call", _}
+  end
+
   test "serves assigned skill archive bundles over manager chunks", %{tmp_dir: tmp_dir} do
     archive_path =
       create_archive!(

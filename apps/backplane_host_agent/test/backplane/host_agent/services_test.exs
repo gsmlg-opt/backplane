@@ -1,7 +1,7 @@
 defmodule Backplane.HostAgent.ServicesTest do
   use ExUnit.Case, async: false
 
-  alias Backplane.HostAgent.{MemoryProxy, Services}
+  alias Backplane.HostAgent.{AgentChannel, MemoryProxy, Services}
   alias Backplane.HostAgent.Services.Day, as: DayService
   alias Backplane.HostAgent.Services.Math, as: MathService
   alias Backplane.HostAgent.Services.Plugins, as: PluginsService
@@ -58,6 +58,7 @@ defmodule Backplane.HostAgent.ServicesTest do
     tool_names = Enum.map(PluginsService.tools(), & &1["name"])
     assert "host_agent::list_plugins" in tool_names
     assert "host_agent::install_plugin" in tool_names
+    assert "host_agent::repair_plugin" in tool_names
     assert "host_agent::remove_plugin" in tool_names
 
     install = Enum.find(PluginsService.tools(), &(&1["name"] == "host_agent::install_plugin"))
@@ -74,6 +75,28 @@ defmodule Backplane.HostAgent.ServicesTest do
 
     assert target == Path.join([home_dir, ".hermes", "plugins", "backplane-memory"])
     assert File.exists?(Path.join(target, "plugin.yaml"))
+
+    File.rm!(Path.join(target, "delivery.py"))
+    File.write!(Path.join(target, "custom.txt"), "keep")
+
+    assert {:error, {:already_installed, ^target}} =
+             PluginsService.call(
+               "install_plugin",
+               %{"plugin" => "memory", "runtime" => "hermes", "force" => false},
+               %{}
+             )
+
+    refute File.exists?(Path.join(target, "delivery.py"))
+
+    assert %{"call_id" => "repair", "ok" => true, "result" => %{"valid" => true}} =
+             AgentChannel.plugin_call_result(%{
+               "call_id" => "repair",
+               "name" => "host_agent::repair_plugin",
+               "arguments" => %{"plugin" => "memory", "runtime" => "hermes"}
+             })
+
+    assert File.read!(Path.join(target, "custom.txt")) == "keep"
+    assert File.regular?(Path.join(target, "delivery.py"))
 
     assert {:ok, %{"installed" => false, "valid" => false, "target_path" => ^target}} =
              PluginsService.call(
@@ -153,8 +176,12 @@ defmodule Backplane.HostAgent.ServicesTest do
     hermes = Path.join(source_root, "hermes")
     File.mkdir_p!(hermes)
     File.write!(Path.join(hermes, "README.md"), "Backplane Hermes\n")
-    File.write!(Path.join(hermes, "plugin.yaml"), "name: hermes\n")
+    File.write!(Path.join(hermes, "plugin.yaml"), "name: backplane-memory\n")
     File.write!(Path.join(hermes, "__init__.py"), "# hermes\n")
+
+    for file <- ~w(capture.py context.py delivery.py),
+        do: File.write!(Path.join(hermes, file), "# hermes helper\n")
+
     File.mkdir_p!(Path.join(source_root, "shared"))
     File.write!(Path.join(source_root, "shared/INSTRUCTIONS.md"), "Shared instructions\n")
 

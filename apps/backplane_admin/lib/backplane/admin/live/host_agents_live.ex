@@ -46,7 +46,8 @@ defmodule Backplane.Admin.HostAgentsLive do
        plugin_modal: nil,
        plugin_statuses: [],
        plugin_result: nil,
-       plugin_error: nil
+       plugin_error: nil,
+       plugin_repairing: nil
      )}
   end
 
@@ -317,6 +318,27 @@ defmodule Backplane.Admin.HostAgentsLive do
   end
 
   def handle_event(
+        "repair_plugin",
+        %{"runtime" => "hermes"},
+        %{assigns: %{entry: %{status: :online, host: host}, plugin_repairing: nil}} = socket
+      ) do
+    row = Enum.find(socket.assigns.plugin_statuses, &(&1["runtime"] == "hermes"))
+
+    if repairable_plugin?(row) do
+      {:noreply,
+       socket
+       |> assign(plugin_repairing: host.id, plugin_error: nil, plugin_result: nil)
+       |> start_async({:repair_plugin, host.id}, fn ->
+         AgentPlugins.repair_on_host(host.id, "hermes")
+       end)}
+    else
+      {:noreply, assign(socket, plugin_error: plugin_error(:repair_requires_upgrade))}
+    end
+  end
+
+  def handle_event("repair_plugin", _params, socket), do: {:noreply, socket}
+
+  def handle_event(
         "open_rename",
         _params,
         %{assigns: %{entry: %{host: host}, active_tab: "overview"}} = socket
@@ -474,6 +496,32 @@ defmodule Backplane.Admin.HostAgentsLive do
     {:noreply, socket}
   end
 
+  def handle_async({:repair_plugin, host_id}, result, socket) do
+    if socket.assigns.entry && socket.assigns.entry.host.id == host_id do
+      socket = assign(socket, :plugin_repairing, nil)
+
+      case result do
+        {:ok, {:ok, %{"valid" => true} = status}} ->
+          Backplane.Admin.Audit.record("host_agent.repair_plugin", "host_agent", host_id)
+
+          {:noreply,
+           assign(socket,
+             plugin_statuses: merge_plugin_status(socket.assigns.plugin_statuses, status),
+             plugin_result: plugin_action_message(status, "repaired"),
+             plugin_error: nil
+           )}
+
+        {:ok, {:error, reason}} ->
+          {:noreply, assign(socket, plugin_error: plugin_error(reason))}
+
+        _ ->
+          {:noreply, assign(socket, plugin_error: plugin_error(:repair_unconfirmed))}
+      end
+    else
+      {:noreply, assign(socket, :plugin_repairing, nil)}
+    end
+  end
+
   defp syncing?(syncs), do: Enum.any?(syncs, fn {_, state} -> state == :pending end)
 
   defp sync_label(:pending), do: dgettext("admin", "Syncing skills from cloud…")
@@ -514,6 +562,8 @@ defmodule Backplane.Admin.HostAgentsLive do
           statuses={@plugin_statuses}
           result={@plugin_result}
           error={@plugin_error}
+          online={@entry.status == :online}
+          repairing={@plugin_repairing != nil}
         />
         <.status_tab :if={@active_tab == "status"} entry={@entry} now={@status_now} />
         <.danger_tab :if={@active_tab == "danger"} entry={@entry} />
@@ -1156,6 +1206,7 @@ defmodule Backplane.Admin.HostAgentsLive do
                   <.dm_badge variant={plugin_status_variant(row)} size="sm">
                     {plugin_status_label(row)}
                   </.dm_badge>
+                  <.plugin_integrity row={row} />
                 </td>
                 <td class="px-3 py-2 align-top">
                   <code class="text-xs break-all">{row["target_path"]}</code>
@@ -1164,6 +1215,13 @@ defmodule Backplane.Admin.HostAgentsLive do
                   <code :for={step <- next_steps(row)} class="block text-xs break-all">{step}</code>
                 </td>
                 <td class="px-3 py-2 align-top">
+                  <.dm_tooltip :if={repairable_plugin?(row)} :let={attrs} content={dgettext("admin", "Restore missing files")} position="bottom">
+                    <.dm_btn {attrs} id={"repair-plugin-#{row["runtime"]}"} type="button" size="xs" shape="circle" variant="ghost"
+                      aria-label={dgettext("admin", "Repair %{runtime} Memory files", runtime: runtime_label(row["runtime"]))}
+                      phx-click="repair_plugin" phx-value-runtime={row["runtime"]} disabled={!@online or @repairing}>
+                      <.dm_icon name="ui:refresh" class="h-4 w-4" />
+                    </.dm_btn>
+                  </.dm_tooltip>
                   <form id={"remove-plugin-#{row["runtime"]}"} phx-submit="remove_plugin">
                     <input type="hidden" name="plugin[plugin]" value={row["plugin"]} />
                     <input type="hidden" name="plugin[runtime]" value={row["runtime"]} />
@@ -1177,6 +1235,8 @@ defmodule Backplane.Admin.HostAgentsLive do
           </table>
         </.enhance_data_grid>
       </.dm_card>
+
+      <p :if={@repairing} id="plugin-repair-pending" role="status" class="text-sm">{dgettext("admin", "Restoring missing Memory files…")}</p>
 
     </div>
     """
@@ -1270,7 +1330,7 @@ defmodule Backplane.Admin.HostAgentsLive do
           <dl class="space-y-1">
             <div :for={row <- rows} class="flex flex-wrap items-center justify-between gap-2">
               <dt>{runtime_label(row["runtime"])}</dt>
-              <dd><.dm_badge variant={plugin_status_variant(row)} size="sm">{plugin_status_label(row)}</.dm_badge></dd>
+              <dd class="min-w-0"><.dm_badge variant={plugin_status_variant(row)} size="sm">{plugin_status_label(row)}</.dm_badge><.plugin_integrity row={row} /></dd>
             </div>
           </dl>
         </div>
@@ -1648,6 +1708,38 @@ defmodule Backplane.Admin.HostAgentsLive do
   defp plugin_status_variant(%{"installed" => false}), do: "neutral"
   defp plugin_status_variant(_row), do: "info"
 
+  defp repairable_plugin?(%{
+         "runtime" => "hermes",
+         "installed" => true,
+         "valid" => false,
+         "repair_supported" => true
+       }),
+       do: true
+
+  defp repairable_plugin?(_), do: false
+
+  defp plugin_integrity(assigns) do
+    files =
+      List.wrap(assigns.row["missing_files"])
+      |> Enum.filter(
+        &(&1 in ~w(README.md plugin.yaml __init__.py capture.py context.py delivery.py INSTRUCTIONS.md))
+      )
+      |> Enum.uniq()
+      |> Enum.take(7)
+
+    assigns = assign(assigns, :files, files)
+
+    ~H"""
+    <div :if={@row["runtime"] == "hermes" and @row["installed"] == true and @row["valid"] == false} class="mt-1 max-w-sm space-y-1 text-xs text-warning">
+      <p :if={@files != []}>{dgettext("admin", "Missing package files")}</p>
+      <code :for={file <- @files} class="block break-all">{file}</code>
+      <p :if={is_nil(@row["repair_supported"])}>{dgettext("admin", "Update this Host Agent and refresh to inspect and repair missing package files.")}</p>
+      <p :if={@row["repair_supported"] == false}>{dgettext("admin", "Check the installation directory on the host. Its contents could not be verified for repair.")}</p>
+      <p :if={@row["repair_supported"] == true}>{dgettext("admin", "Repair restores missing files and keeps existing files. Restart Hermes after repair.")}</p>
+    </div>
+    """
+  end
+
   defp plugin_endpoint(entry) do
     case AgentPlugins.endpoint(entry) do
       {:ok, url} ->
@@ -1693,6 +1785,9 @@ defmodule Backplane.Admin.HostAgentsLive do
 
         "removed" ->
           dgettext("admin", "%{name} %{runtime} removed", name: name, runtime: runtime)
+
+        "repaired" ->
+          dgettext("admin", "%{name} %{runtime} repaired", name: name, runtime: runtime)
       end
 
     case next_steps(status) do
@@ -1714,6 +1809,19 @@ defmodule Backplane.Admin.HostAgentsLive do
 
   defp plugin_error(:http_disabled),
     do: dgettext("errors", "host-agent HTTP endpoint is disabled")
+
+  defp plugin_error(:repair_requires_upgrade),
+    do: dgettext("errors", "Update this Host Agent and refresh before repairing Memory files.")
+
+  defp plugin_error(:repair_unconfirmed),
+    do:
+      dgettext("errors", "The Host Agent did not confirm the repair. Refresh the plugin status.")
+
+  defp plugin_error(":unexpected_target_contents"),
+    do: dgettext("errors", "This directory is not a recognized Backplane Memory installation.")
+
+  defp plugin_error("{:unknown_tool," <> _), do: plugin_error(:repair_requires_upgrade)
+  defp plugin_error("{:unknown_method," <> _), do: plugin_error(:repair_requires_upgrade)
 
   defp plugin_error(:http_unavailable),
     do: dgettext("errors", "host-agent HTTP endpoint is unavailable")

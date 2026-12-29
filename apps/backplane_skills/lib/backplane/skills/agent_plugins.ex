@@ -78,6 +78,18 @@ defmodule Backplane.Skills.AgentPlugins do
     )
   end
 
+  @doc "Restores missing Hermes files through an explicitly supported Host Agent repair tool."
+  def repair_on_host(host_id, "hermes") do
+    AgentManage.call_local_tool(
+      host_id,
+      "host_agent::repair_plugin",
+      %{"plugin" => "memory", "runtime" => "hermes"},
+      plugin_call_timeout()
+    )
+  end
+
+  def repair_on_host(_host_id, _runtime), do: {:error, :unsupported_repair}
+
   @doc "Removes a plugin from the host agent."
   def remove(entry, params) when is_map(params) do
     call_tool(entry, "host_agent::remove_plugin", plugin_args(params))

@@ -76,7 +76,8 @@ defmodule Backplane.HostAgent.ReporterTest do
 
     assert Enum.all?(
              payload["plugins"],
-             &(Map.keys(&1) -- ~w(plugin runtime installed valid) == [])
+             &(Map.keys(&1) -- ~w(plugin runtime installed valid missing_files repair_supported) ==
+                 [])
            )
   end
 
@@ -100,10 +101,23 @@ defmodule Backplane.HostAgent.ReporterTest do
              "valid" => false
            }
 
-    assert %{"installed" => true, "valid" => false} = rows["hermes"]
+    assert %{
+             "installed" => true,
+             "valid" => false,
+             "repair_supported" => false,
+             "missing_files" => missing
+           } = rows["hermes"]
+
+    assert Enum.sort(missing) ==
+             Enum.sort(
+               ~w(README.md plugin.yaml __init__.py capture.py context.py delivery.py INSTRUCTIONS.md)
+             )
+
+    refute inspect(rows["hermes"]) =~ tmp_dir
     assert rows["cursor"] == %{"plugin" => "memory", "runtime" => "cursor"}
 
-    for file <- ~w(README.md plugin.yaml __init__.py INSTRUCTIONS.md),
+    for file <-
+          ~w(README.md plugin.yaml __init__.py capture.py context.py delivery.py INSTRUCTIONS.md),
         do: File.touch!(Path.join(hermes, file))
 
     assert Enum.any?(
@@ -181,7 +195,8 @@ defmodule Backplane.HostAgent.ReporterTest do
 
     assert payload["memory"]["status"] == "unavailable"
 
-    for key <- ~w(outbox_pending outbox_failed local_records last_sync_at last_error last_failed_error) do
+    for key <-
+          ~w(outbox_pending outbox_failed local_records last_sync_at last_error last_failed_error) do
       assert payload["memory"][key] == nil
     end
 
@@ -198,16 +213,27 @@ defmodule Backplane.HostAgent.ReporterTest do
     name = :"reporter_memory_store_#{System.unique_integer([:positive])}"
 
     start_supervised!(
-      {Store, database: Path.join(tmp_dir, "m.db"), name: name, pool_size: 1, busy_timeout_ms: 5_000}
+      {Store,
+       database: Path.join(tmp_dir, "m.db"), name: name, pool_size: 1, busy_timeout_ms: 5_000}
     )
 
     assert :ok = Migrator.migrate(name)
-    assert {:ok, _} = Local.queue_remember(name, %{"content" => "hello", "kind" => "fact"}, "host-agent:k1")
+
+    assert {:ok, _} =
+             Local.queue_remember(
+               name,
+               %{"content" => "hello", "kind" => "fact"},
+               "host-agent:k1"
+             )
+
     assert :ok = Local.put_state(name, "last_sync_at", "2026-11-09T01:00:00Z")
     assert :ok = Local.put_state(name, "last_error", "")
 
     payload =
-      Reporter.heartbeat(%{machine_name: "report-test", memory: %{enabled: true, store_name: name}})
+      Reporter.heartbeat(%{
+        machine_name: "report-test",
+        memory: %{enabled: true, store_name: name}
+      })
 
     assert %{
              "status" => "available",
@@ -224,7 +250,10 @@ defmodule Backplane.HostAgent.ReporterTest do
     assert :ok = Local.fail(name, entry["seq"], "invalid: kind is invalid")
 
     payload =
-      Reporter.heartbeat(%{machine_name: "report-test", memory: %{enabled: true, store_name: name}})
+      Reporter.heartbeat(%{
+        machine_name: "report-test",
+        memory: %{enabled: true, store_name: name}
+      })
 
     assert payload["memory"]["last_error"] == "sync: boom"
     assert payload["memory"]["last_failed_error"] == "invalid: kind is invalid"
