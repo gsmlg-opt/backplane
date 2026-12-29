@@ -19,7 +19,8 @@ defmodule Backplane.Memory.Application do
       EventNotifier,
       {Task.Supervisor, name: Backplane.Memory.Distill.TaskSupervisor},
       ServiceRegistration,
-      Backplane.Memory.ShellHistory.Retention
+      Backplane.Memory.ShellHistory.Retention,
+      Backplane.Memory.Embedding.CircuitBreaker
     ]
 
     opts = [strategy: :rest_for_one, name: Backplane.Memory.Supervisor]

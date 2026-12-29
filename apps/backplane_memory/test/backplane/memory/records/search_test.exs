@@ -483,6 +483,43 @@ defmodule Backplane.Memory.Records.SearchTest do
     assert {second.key, 768} == stored(row)
   end
 
+  test "replacement of a native service under the same provider and model requires fresh vectors" do
+    alias Backplane.LLM.{OpenAI.Service, Provider, ProviderApi}
+
+    row = remember!("native service")
+    configure(&EmbeddingStub.plug(&1, 768))
+    {:ok, _} = Backplane.Settings.Credentials.store("test-native", "synthetic", "llm")
+    {:ok, provider} = Provider.create(%{name: "vectors", credential: "test-native"})
+
+    {:ok, _} =
+      ProviderApi.create(%{
+        provider_id: provider.id,
+        api_surface: :openai,
+        base_url: "https://example.invalid/v1"
+      })
+
+    attrs = %{kind: :embeddings, provider_id: provider.id, models: ["org/model"]}
+    {:ok, service} = Service.create(attrs)
+    Application.put_env(:backplane_memory, :embed_model, "vectors/org/model")
+    assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+    assert %{key: first, dimensions: 768} = Profile.current()
+    assert {first, 768} == stored(row)
+    assert [row.id] == ids(Records.search("zzqq"))
+
+    {:ok, _} = Service.delete(service)
+    assert [row.id] == ids(Records.search("native"))
+    {:ok, _} = Service.create(attrs)
+    assert %{key: replacement, dimensions: nil} = Profile.current()
+    refute replacement == first
+    assert :ok = Profile.check(Profile.current())
+    assert %{dimensions: 768} = Profile.current()
+    assert Records.search("zzqq") == []
+    assert [row.id] == ids(Records.search("native"))
+    assert :ok = EmbedRecordsWorker.perform(%Styx.Job{})
+    assert {replacement, 768} == stored(row)
+    assert [row.id] == ids(Records.search("zzqq"))
+  end
+
   test "a new native length reported by a query schedules compatible re-embedding" do
     row = remember!("old size")
     configure(&EmbeddingStub.plug/1)

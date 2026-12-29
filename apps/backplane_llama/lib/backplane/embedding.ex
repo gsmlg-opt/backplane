@@ -7,6 +7,7 @@ defmodule Backplane.Embedding do
 
   alias Backplane.Embedding.Model
   alias Backplane.Embedding.Provider
+  alias Backplane.Embedding.ServiceModel
   alias Backplane.Repo
   alias Backplane.Settings.Credentials
   alias Backplane.LLM.{HeaderPolicy, OpenAI.Service}
@@ -29,6 +30,61 @@ defmodule Backplane.Embedding do
     enabled_models()
     |> order_by([model, provider], [provider.name, model.model])
     |> Repo.all()
+  end
+
+  @doc """
+  Operator choices matching the same prefix precedence as the Embeddings router.
+  A retained alias follows its linked service policy, never its old model list.
+  """
+  def catalog do
+    providers = list_providers()
+    reserved = MapSet.new(providers, & &1.name)
+
+    legacy =
+      for %{enabled: true, llm_provider_id: nil} = provider <- providers,
+          legacy_credential?(provider),
+          %{enabled: true} = model <- provider.models,
+          do: provider.name <> "/" <> model.model
+
+    services = Service.embedding_services()
+    aliases = Enum.group_by(providers, & &1.llm_provider_id, & &1.name)
+
+    routes =
+      for %{provider: provider} = service <- services,
+          prefix <- prefixes(provider, reserved, aliases),
+          do: {prefix, service}
+
+    native = for {prefix, service} <- routes, model <- service.models, do: prefix <> "/" <> model
+    passthrough = for {prefix, %{policy: :passthrough}} <- routes, do: prefix
+
+    %{models: Enum.sort(Enum.uniq(legacy ++ native)), passthrough: Enum.sort(passthrough)}
+  end
+
+  defp prefixes(provider, reserved, aliases) do
+    retained = Map.get(aliases, provider.id, [])
+    if MapSet.member?(reserved, provider.name), do: retained, else: [provider.name | retained]
+  end
+
+  defp legacy_credential?(%{credential: value, host_service_id: id}) when value in [nil, ""],
+    do: not is_nil(id)
+
+  defp legacy_credential?(provider), do: Credentials.exists?(provider.credential)
+
+  @doc "Resolve a model and its stored output policy without making a provider request."
+  def routed_model(name) do
+    case native_route(name) do
+      {:ok, route} ->
+        ServiceModel.fetch(route)
+
+      :legacy ->
+        case get_enabled_model(name) do
+          %Model{provider: provider} = model -> if legacy_credential?(provider), do: model
+          nil -> nil
+        end
+
+      _ ->
+        nil
+    end
   end
 
   defp enabled_models do
@@ -56,10 +112,26 @@ defmodule Backplane.Embedding do
   end
 
   @doc "Record verified output sizes only if the probed model has not changed in flight."
-  def set_dimensions(%Model{} = model, requested, actual)
+  def set_dimensions(model, requested, actual)
       when actual in 1..16_000 and (is_nil(requested) or requested === actual) do
     native = if is_nil(requested), do: actual, else: model.native_dimensions
 
+    case save_sizes(model, requested, native) do
+      {:ok, {1, _}} ->
+        Backplane.PubSubBroadcaster.broadcast_llm_providers(:llm_providers_changed, %{})
+        :ok
+
+      _ ->
+        {:error, :embedding_model_changed}
+    end
+  end
+
+  def set_dimensions(_model, _requested, _actual), do: {:error, :invalid_embedding_dimensions}
+
+  defp save_sizes(%ServiceModel{} = model, requested, native),
+    do: ServiceModel.save(model, requested, native)
+
+  defp save_sizes(%Model{} = model, requested, native) do
     result =
       Model
       |> where([m], m.id == ^model.id and m.updated_at == ^model.updated_at)
@@ -71,17 +143,8 @@ defmodule Backplane.Embedding do
         ]
       )
 
-    case result do
-      {1, _} ->
-        Backplane.PubSubBroadcaster.broadcast_llm_providers(:llm_providers_changed, %{})
-        :ok
-
-      {0, _} ->
-        {:error, :embedding_model_changed}
-    end
+    {:ok, result}
   end
-
-  def set_dimensions(%Model{}, _requested, _actual), do: {:error, :invalid_embedding_dimensions}
 
   @doc "Get a single embedding model whose provider is still active."
   @spec get_model(binary()) :: Model.t() | nil
@@ -156,18 +219,26 @@ defmodule Backplane.Embedding do
       {:ok, route} ->
         {:ok, linked_provider(model_id, route), route.raw_model}
 
-      {:error, _reason} ->
-        {:error, :no_provider}
+      :legacy ->
+        resolve_legacy_model(model_id)
 
       _ ->
-        case String.split(model_id, "/", parts: 2) do
-          [provider_name, raw_model] -> resolve_prefixed(provider_name, raw_model)
-          _ -> {:error, :no_provider}
-        end
+        {:error, :no_provider}
     end
   end
 
-  @doc "Resolve a retained embedding prefix through its canonical LLM provider."
+  @doc "Limit legacy dispatch to standalone embedding connections."
+  def resolve_legacy_model(model_id) do
+    case get_enabled_model(model_id) do
+      %Model{provider: %Provider{llm_provider_id: nil} = provider, model: raw} ->
+        if legacy_credential?(provider), do: {:ok, provider, raw}, else: {:error, :no_provider}
+
+      _ ->
+        {:error, :no_provider}
+    end
+  end
+
+  @doc "Resolve native Embeddings, giving retained connection prefixes precedence."
   def native_route(model_id) when is_binary(model_id) do
     case String.split(model_id, "/", parts: 2) do
       [provider_name, raw_model] ->
@@ -179,13 +250,15 @@ defmodule Backplane.Embedding do
         linked_route(legacy, raw_model, model_id)
 
       _ ->
-        :not_configured
+        Service.resolve(:embeddings, model_id)
     end
   end
 
   def native_route(_model_id), do: :not_configured
 
-  defp linked_route(nil, _raw_model, _requested_model), do: :not_configured
+  defp linked_route(nil, _raw_model, requested_model),
+    do: Service.resolve(:embeddings, requested_model)
+
   defp linked_route(%{llm_provider_id: nil}, _raw_model, _requested_model), do: :legacy
 
   defp linked_route(legacy, raw_model, requested_model) do
@@ -202,7 +275,10 @@ defmodule Backplane.Embedding do
   end
 
   defp linked_provider(model_id, route) do
-    [name, _raw_model] = String.split(model_id, "/", parts: 2)
+    name =
+      if model_id == route.raw_model,
+        do: route.provider.name,
+        else: hd(String.split(model_id, "/", parts: 2))
 
     %Provider{
       name: name,
@@ -256,13 +332,6 @@ defmodule Backplane.Embedding do
   @spec model_id(Model.t()) :: String.t()
   def model_id(%Model{provider: %Provider{} = provider} = model),
     do: "#{provider.name}/#{model.model}"
-
-  defp resolve_prefixed(provider_name, raw_model) do
-    case enabled_model(provider_name, raw_model) do
-      %Model{provider: provider} -> {:ok, provider, raw_model}
-      nil -> {:error, :no_provider}
-    end
-  end
 
   defp provider_attrs(attrs, provider \\ %Provider{}) do
     %{

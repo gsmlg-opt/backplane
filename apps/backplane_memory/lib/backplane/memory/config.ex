@@ -98,10 +98,10 @@ defmodule Backplane.Memory.Config do
         correlation_id: correlation_id
       })
       when is_binary(actor) and is_binary(request_id) and is_binary(correlation_id) do
-    with %Profile{key: ^key, model: %{id: id}} = profile <- Profile.current(),
+    with %Profile{key: ^key, model: %{}} = profile <- Profile.current(),
          {:ok, size} <- parse_dimensions(raw),
          :ok <- Profile.verify_and_save(profile, size) do
-      Audit.log("memory.config.set", actor, %{embedding_model_id: id}, %{
+      Audit.log("memory.config.set", actor, %{embedding_model_id: Profile.audit_id(profile)}, %{
         request_id: request_id,
         correlation_id: correlation_id,
         setting: "output_dimensions",
@@ -190,7 +190,7 @@ defmodule Backplane.Memory.Config do
   end
 
   def llm_model, do: normalized_setting("memory.llm_model")
-  def embed_model, do: normalized_setting("memory.embed_model")
+  def embed_model, do: Client.model()
 
   defp normalized_setting(key) do
     case Settings.get(key) do

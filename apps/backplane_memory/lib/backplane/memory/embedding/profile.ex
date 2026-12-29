@@ -20,7 +20,7 @@ defmodule Backplane.Memory.Embedding.Profile do
   end
 
   def resolve(name) do
-    case Embedding.get_enabled_model(name) do
+    case Embedding.routed_model(name) do
       nil ->
         # Explicit routes outside the registry still use the provider default.
         %__MODULE__{name: name, key: name}
@@ -30,7 +30,7 @@ defmodule Backplane.Memory.Embedding.Profile do
         # invalidate vectors, even if the output length happens to agree.
         %__MODULE__{
           name: name,
-          key: model.id <> ":" <> name,
+          key: identity(model, name),
           model: model,
           override: model.output_dimensions,
           dimensions: model.output_dimensions || model.native_dimensions
@@ -38,11 +38,17 @@ defmodule Backplane.Memory.Embedding.Profile do
     end
   end
 
+  defp identity(%Embedding.ServiceModel{} = model, _name), do: Embedding.ServiceModel.key(model)
+  defp identity(%Embedding.Model{} = model, name), do: model.id <> ":" <> name
+
+  def audit_id(%{model: %Embedding.ServiceModel{service_id: id}}), do: id
+  def audit_id(%{model: %Embedding.Model{id: id}}), do: id
+
   def embed(profile, texts, mode) do
     with {:ok, [first | _] = vectors} <-
            Client.embed(texts, mode, model: profile.name, dimensions: profile.override),
-         :ok <- observe_native(profile, length(first)),
-         :ok <- still_selected(profile) do
+         :ok <- still_selected(profile),
+         :ok <- observe_native(profile, length(first)) do
       {:ok, vectors}
     end
   end
@@ -58,7 +64,7 @@ defmodule Backplane.Memory.Embedding.Profile do
   end
 
   @doc "Check a candidate size with synthetic input before enabling it for Memory."
-  def verify_and_save(%{model: %Embedding.Model{} = model} = profile, requested) do
+  def verify_and_save(%{model: %{} = model} = profile, requested) do
     with {:ok, [vector]} <-
            Client.embed(@sample, :document, model: profile.name, dimensions: requested),
          :ok <- still_selected(profile) do

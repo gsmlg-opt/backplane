@@ -144,9 +144,37 @@ defmodule Backplane.LLM.OpenAI.Service do
   end
 
   def get(id), do: __MODULE__ |> preload(:provider) |> Repo.get(id)
-  def create(attrs), do: %__MODULE__{} |> changeset(attrs) |> Repo.insert()
-  def update(service, attrs), do: service |> changeset(attrs) |> Repo.update()
-  def delete(service), do: Repo.delete(service)
+  def create(attrs), do: %__MODULE__{} |> changeset(attrs) |> Repo.insert() |> notify()
+
+  def update(service, attrs),
+    do: service |> changeset(attrs) |> Repo.update() |> notify(service.kind)
+
+  def delete(service), do: service |> Repo.delete() |> notify()
+
+  defp notify(result, previous \\ nil)
+
+  defp notify({:ok, service} = result, previous) do
+    if service.kind == :embeddings or previous == :embeddings do
+      Backplane.PubSubBroadcaster.broadcast_llm_providers(:llm_providers_changed)
+    end
+
+    result
+  end
+
+  defp notify(error, _previous), do: error
+
+  @doc "Locally routable Embeddings services and the models an operator can select."
+  def embedding_services do
+    for service <- list(:embeddings),
+        service.enabled,
+        match?({:ok, _}, eligible_api(service.provider)) do
+      %{
+        provider: service.provider,
+        policy: service.model_policy,
+        models: configured_models(service)
+      }
+    end
+  end
 
   def enabled?(kind), do: Enum.any?(list(kind), & &1.enabled)
 
@@ -421,6 +449,9 @@ defmodule Backplane.LLM.OpenAI.Service do
       error -> error
     end
   end
+
+  defp api_key_credential(%{credential: name}) when name in [nil, ""],
+    do: {:error, :unsupported_credential}
 
   defp api_key_credential(provider) do
     case Repo.get_by(Credential, name: provider.credential) do

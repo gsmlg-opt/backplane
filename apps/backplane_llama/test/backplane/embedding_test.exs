@@ -2,6 +2,7 @@ defmodule Backplane.EmbeddingTest do
   use BackplaneLlama.DataCase, async: false
 
   alias Backplane.Embedding
+  alias Backplane.LLM.{OpenAI.Service, Provider, ProviderApi}
   alias Backplane.Settings.Credentials
 
   setup do
@@ -250,5 +251,176 @@ defmodule Backplane.EmbeddingTest do
 
     assert {:error, :no_provider} =
              Embedding.resolve_model("retained-embedding-prefix/embedding-a")
+  end
+
+  defp native_service(credential, name, options) do
+    {:ok, provider} = Provider.create(%{name: name, credential: credential})
+
+    {:ok, api} =
+      ProviderApi.create(%{
+        provider_id: provider.id,
+        api_surface: :openai,
+        base_url: "https://example.invalid/v1"
+      })
+
+    {:ok, service} =
+      Service.create(Map.merge(options, %{kind: :embeddings, provider_id: provider.id}))
+
+    {provider, api, service}
+  end
+
+  test "native catalog and resolution require an eligible service, API and provider", %{
+    credential: credential
+  } do
+    {provider, api, service} =
+      native_service(credential, "vectors", %{models: ["org/a", "org/b"]})
+
+    assert %{models: ["vectors/org/a", "vectors/org/b"], passthrough: []} = Embedding.catalog()
+    assert {:ok, %{llm_provider_id: id}, "org/a"} = Embedding.resolve_model("vectors/org/a")
+    assert id == provider.id
+    assert {:error, :no_provider} = Embedding.resolve_model("vectors/unknown")
+    assert {:error, :no_provider} = Embedding.resolve_legacy_model("vectors/org/a")
+
+    {:ok, disabled} = ProviderApi.update(api, %{enabled: false})
+    assert Embedding.catalog().models == []
+    assert is_nil(Embedding.routed_model("vectors/org/a"))
+    {:ok, _} = ProviderApi.update(disabled, %{enabled: true})
+
+    {:ok, _} = Service.update(service, %{models: ["org/c"]})
+    assert Embedding.catalog().models == ["vectors/org/c"]
+    assert {:error, :no_provider} = Embedding.resolve_model("vectors/org/a")
+
+    {:ok, _} = Provider.soft_delete(provider)
+    assert Embedding.catalog().models == []
+    assert {:error, :no_provider} = Embedding.resolve_model("vectors/org/c")
+  end
+
+  test "linked aliases use the current native model list and share its measured sizes", %{
+    credential: credential
+  } do
+    {:ok, %{provider: legacy}} =
+      Embedding.create_provider_with_model(%{
+        "name" => "alias",
+        "credential" => credential,
+        "enabled" => true,
+        "model" => "obsolete",
+        "model_enabled" => true,
+        "base_url" => "https://example.invalid/v1"
+      })
+
+    {provider, _, service} = native_service(credential, "canonical", %{models: ["new"]})
+    legacy |> Ecto.Changeset.change(llm_provider_id: provider.id) |> Repo.update!()
+
+    assert Embedding.catalog().models == ["alias/new", "canonical/new"]
+    refute Embedding.routed_model("alias/obsolete")
+    alias_model = Embedding.routed_model("alias/new")
+    assert alias_model == Embedding.routed_model("canonical/new")
+    assert :ok = Embedding.set_dimensions(alias_model, nil, 768)
+    assert {:error, :embedding_model_changed} = Embedding.set_dimensions(alias_model, 256, 256)
+    assert %{native_dimensions: 768} = measured = Embedding.routed_model("canonical/new")
+    assert :ok = Embedding.set_dimensions(measured, 256, 256)
+    assert %{native_dimensions: 768, output_dimensions: 256} = Embedding.routed_model("alias/new")
+    assert {:error, :embedding_model_changed} = Embedding.set_dimensions(measured, nil, 768)
+
+    {:ok, _} = Service.delete(service)
+    refute Embedding.routed_model("alias/new")
+    assert Embedding.catalog().models == []
+    assert {:error, :embedding_model_changed} = Embedding.set_dimensions(measured, 256, 256)
+  end
+
+  test "migration copies dimensions only for models served by the linked service", %{
+    credential: credential
+  } do
+    alias Backplane.Repo.Migrations.StoreEmbeddingServiceDimensions
+
+    Code.require_file(
+      Application.app_dir(
+        :backplane_system,
+        "priv/repo/migrations/20261229000004_store_embedding_service_dimensions.exs"
+      )
+    )
+
+    {provider, _, service} =
+      native_service(credential, "native", %{models: ["allowed", "disabled"]})
+
+    {:ok, %{provider: legacy, model: model}} =
+      Embedding.create_provider_with_model(%{
+        "name" => "legacy",
+        "credential" => credential,
+        "enabled" => true,
+        "base_url" => "https://example.invalid/v1",
+        "model" => "allowed",
+        "model_enabled" => true
+      })
+
+    legacy |> Ecto.Changeset.change(llm_provider_id: provider.id) |> Repo.update!()
+
+    model
+    |> Ecto.Changeset.change(native_dimensions: 768, output_dimensions: 256)
+    |> Repo.update!()
+
+    prefix = "service_sizes_#{System.unique_integer([:positive])}"
+    Repo.query!(~s|CREATE SCHEMA "#{prefix}"|)
+
+    for table <- ~w(llm_providers llm_openai_services embedding_providers embedding_models) do
+      Repo.query!(~s|CREATE TABLE "#{prefix}"."#{table}" (LIKE "#{table}" INCLUDING ALL)|)
+      Repo.query!(~s|INSERT INTO "#{prefix}"."#{table}" SELECT * FROM "#{table}"|)
+    end
+
+    Repo.query!("""
+    INSERT INTO "#{prefix}".embedding_models (id, provider_id, model, enabled, metadata, native_dimensions, inserted_at, updated_at)
+    SELECT gen_random_uuid(), provider_id, extra.name, extra.enabled, '{}', 1024, now(), now()
+    FROM "#{prefix}".embedding_models CROSS JOIN (VALUES ('retired', true), ('disabled', false)) AS extra(name, enabled)
+    """)
+
+    migrate = fn operation ->
+      Ecto.Migration.Runner.run(
+        Repo,
+        Repo.config(),
+        20_261_229_000_004,
+        StoreEmbeddingServiceDimensions,
+        :forward,
+        operation,
+        operation,
+        prefix: prefix,
+        log: false
+      )
+    end
+
+    for _ <- 1..2 do
+      migrate.(:up)
+      expected = [[service.id, provider.id, "allowed", 768, 256]]
+
+      assert Repo.query!(
+               "SELECT service_id::text, provider_id::text, model, native_dimensions, output_dimensions FROM #{prefix}.embedding_service_models"
+             ).rows == expected
+
+      Repo.query!("DELETE FROM #{prefix}.llm_openai_services")
+      assert Repo.query!("SELECT count(*) FROM #{prefix}.embedding_service_models").rows == [[0]]
+      migrate.(:down)
+      Repo.query!("INSERT INTO #{prefix}.llm_openai_services SELECT * FROM llm_openai_services")
+    end
+
+    assert Embedding.get_model(model.id).output_dimensions == 256
+  end
+
+  test "passthrough advertises its default and preserves explicit nested model names", %{
+    credential: credential
+  } do
+    {_, _, service} =
+      native_service(credential, "custom", %{
+        model_policy: :passthrough,
+        default_model: "org/default"
+      })
+
+    assert %{models: ["custom/org/default"], passthrough: ["custom"]} = Embedding.catalog()
+    assert {:ok, _, "org/other"} = Embedding.resolve_model("custom/org/other")
+    assert {:ok, %{name: "custom"}, "simple"} = Embedding.resolve_model("simple")
+    assert {:ok, %{name: "custom"}, "org/other"} = Embedding.resolve_model("org/other")
+    old = Embedding.routed_model("custom/org/other")
+    {:ok, _} = Service.update(service, %{model_policy: :allowlist, models: ["org/default"]})
+    assert {:error, :embedding_model_changed} = Embedding.set_dimensions(old, nil, 256)
+    assert {:error, :no_provider} = Embedding.resolve_model("custom/org/other")
+    assert Embedding.catalog().passthrough == []
   end
 end

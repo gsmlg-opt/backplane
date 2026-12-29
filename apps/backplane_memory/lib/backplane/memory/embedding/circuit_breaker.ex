@@ -1,99 +1,146 @@
 defmodule Backplane.Memory.Embedding.CircuitBreaker do
-  @moduledoc "ETS-backed circuit breaker for the embedding client."
+  @moduledoc """
+  Node-local breaker shared by search and backfill. The supervisor owns the
+  state, never the short-lived worker making a request. A changed model or
+  output policy gets a fresh circuit. Only one recovery probe runs at a time.
+  """
+  use GenServer
 
-  @table :memory_embedding_circuit
+  alias Backplane.Memory.Embedding.Profile
+
   @max_failures 5
   @half_open_after_ms 30_000
   @close_after_successes 2
 
-  @doc "Returns the current circuit state: :closed | :open | :half_open"
-  def state do
-    ensure_table()
+  defstruct [:key, :opened_at, :probe, mode: :closed, failures: 0, successes: 0]
 
-    case :ets.lookup(@table, :state) do
-      [{:state, :open, _failures, last_failure_at, _successes}] ->
-        if elapsed_ms(last_failure_at) >= @half_open_after_ms, do: :half_open, else: :open
+  def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
-      [{:state, circuit_state, _failures, _last_failure_at, _successes}] ->
-        circuit_state
+  def state(profile \\ Profile.current()), do: GenServer.call(__MODULE__, {:state, key(profile)})
+  def reset, do: GenServer.call(__MODULE__, :reset)
 
-      [] ->
-        :closed
+  def allow_request?(profile \\ Profile.current()) do
+    GenServer.call(__MODULE__, {:allow, key(profile)})
+  end
+
+  def record_success(profile \\ Profile.current()),
+    do: GenServer.call(__MODULE__, {:result, key(profile), :ok})
+
+  def record_failure(profile \\ Profile.current()),
+    do: GenServer.call(__MODULE__, {:result, key(profile), :error})
+
+  @doc "Run one model call, excluding local input and stale-selection errors from provider failures."
+  def embed(profile, texts, mode) do
+    if allow_request?(profile) do
+      profile |> perform(texts, mode) |> tap(&record_result(profile, &1))
+    else
+      {:error, :circuit_open}
     end
   end
 
-  @doc "Returns true if a request should be allowed through."
-  def allow_request? do
-    case state() do
-      :closed -> true
-      :open -> false
-      :half_open -> true
-    end
+  defp perform(profile, texts, mode) do
+    Profile.embed(profile, texts, mode)
+  catch
+    kind, reason ->
+      record_failure(profile)
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
-  @doc "Call after a successful embed."
-  def record_success do
-    ensure_table()
+  defp record_result(profile, {:ok, _}), do: record_success(profile)
 
-    case :ets.lookup(@table, :state) do
-      [{:state, :half_open, failures, last_failure_at, successes}] ->
-        new_successes = successes + 1
+  defp record_result(profile, {:error, error})
+       when error in [:embedding_model_changed, :invalid_embedding_input],
+       do: GenServer.call(__MODULE__, {:result, key(profile), :skip})
 
-        if new_successes >= @close_after_successes do
-          :ets.insert(@table, {:state, :closed, 0, nil, 0})
-        else
-          :ets.insert(@table, {:state, :half_open, failures, last_failure_at, new_successes})
-        end
+  defp record_result(profile, {:error, _}), do: record_failure(profile)
+
+  defp key(nil), do: :unconfigured
+  defp key(profile), do: {profile.key, profile.override}
+
+  @impl true
+  def init(_), do: {:ok, %__MODULE__{}}
+
+  @impl true
+  def handle_call(:reset, _from, state) do
+    release_probe(state)
+    {:reply, :ok, %__MODULE__{}}
+  end
+
+  def handle_call({:state, key}, _from, state) do
+    state = advance(state)
+    {:reply, if(state.key == key, do: state.mode, else: :closed), state}
+  end
+
+  def handle_call({:allow, key}, {pid, _}, state) do
+    state = if state.key == key, do: advance(state), else: fresh(state, key)
+
+    case state do
+      %{mode: :closed} ->
+        {:reply, true, state}
+
+      %{mode: :half_open, probe: nil} ->
+        {:reply, true, %{state | probe: {pid, Process.monitor(pid)}}}
 
       _ ->
-        :ok
+        {:reply, false, state}
     end
   end
 
-  @doc "Call after a failed embed."
-  def record_failure do
-    ensure_table()
-    # update_counter is atomic; failure_count is at tuple position 3
-    new_failures =
-      :ets.update_counter(@table, :state, {3, 1}, {:state, :closed, 0, nil, 0})
+  def handle_call({:result, key, result}, {pid, _}, state) do
+    # A late result from another model or a request admitted before opening
+    # cannot close the current circuit or consume a recovery probe.
+    state = if is_nil(state.key), do: %{state | key: key}, else: state
 
-    if new_failures >= @max_failures do
-      :ets.insert(@table, {:state, :open, new_failures, DateTime.utc_now(), 0})
-    else
-      case :ets.lookup(@table, :state) do
-        [{:state, circuit_state, _f, _last, successes}] ->
-          :ets.insert(
-            @table,
-            {:state, circuit_state, new_failures, DateTime.utc_now(), successes}
-          )
+    state =
+      case state do
+        %{key: ^key, mode: :closed} ->
+          outcome(state, result)
 
-        [] ->
-          :ets.insert(@table, {:state, :closed, new_failures, DateTime.utc_now(), 0})
+        %{key: ^key, mode: :half_open, probe: {^pid, _}} ->
+          state |> release_probe() |> outcome(result)
+
+        _ ->
+          state
       end
-    end
+
+    {:reply, :ok, state}
   end
 
-  @doc "Reset circuit breaker to closed state."
-  def reset do
-    ensure_table()
-    :ets.insert(@table, {:state, :closed, 0, nil, 0})
+  @impl true
+  def handle_info({:DOWN, ref, :process, pid, _reason}, %{probe: {pid, ref}} = state),
+    do: {:noreply, %{state | probe: nil}}
+
+  defp fresh(state, key) do
+    release_probe(state)
+    %__MODULE__{key: key}
   end
 
-  defp ensure_table do
-    if :ets.info(@table) == :undefined do
-      try do
-        :ets.new(@table, [:named_table, :public, :set])
-        :ets.insert(@table, {:state, :closed, 0, nil, 0})
-      rescue
-        # Another process won the creation race — table already exists
-        ArgumentError -> :ok
-      end
-    end
+  defp release_probe(%{probe: nil} = state), do: state
+
+  defp release_probe(%{probe: {_, ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    %{state | probe: nil}
   end
 
-  defp elapsed_ms(nil), do: 0
-
-  defp elapsed_ms(last_failure_at) do
-    DateTime.diff(DateTime.utc_now(), last_failure_at, :millisecond)
+  defp advance(%{mode: :open, opened_at: since} = state) do
+    if System.monotonic_time(:millisecond) - since >= @half_open_after_ms,
+      do: %{state | mode: :half_open},
+      else: state
   end
+
+  defp advance(state), do: state
+
+  defp outcome(state, :skip), do: state
+
+  defp outcome(%{mode: :half_open, successes: n} = state, :ok)
+       when n + 1 < @close_after_successes,
+       do: %{state | successes: n + 1}
+
+  defp outcome(state, :ok), do: fresh(state, state.key)
+
+  defp outcome(%{mode: :closed, failures: n} = state, :error) when n + 1 < @max_failures,
+    do: %{state | failures: n + 1}
+
+  defp outcome(state, :error),
+    do: %{state | mode: :open, opened_at: System.monotonic_time(:millisecond), successes: 0}
 end

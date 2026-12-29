@@ -146,10 +146,8 @@ defmodule Backplane.Memory.Records.Search do
   end
 
   defp nearest_ids(query, filters) do
-    with true <- CircuitBreaker.allow_request?(),
-         %Profile{} = profile <- Profile.current(),
-         {:ok, [vector]} <- Profile.embed(profile, [query], :query) do
-      CircuitBreaker.record_success()
+    with %Profile{} = profile <- Profile.current(),
+         {:ok, [vector]} <- CircuitBreaker.embed(profile, [query], :query) do
       compatible = Record.compatible_embedding(profile.key, length(vector))
 
       ids =
@@ -163,11 +161,11 @@ defmodule Backplane.Memory.Records.Search do
 
       {:ok, ids, compatible}
     else
-      skipped when skipped in [false, nil, {:error, :embedding_model_changed}] ->
+      skipped
+      when skipped in [nil, {:error, :circuit_open}, {:error, :embedding_model_changed}] ->
         :unavailable
 
       {:error, reason} ->
-        CircuitBreaker.record_failure()
         Logger.debug("memory search: embedding unavailable, using full-text: #{inspect(reason)}")
         :unavailable
     end

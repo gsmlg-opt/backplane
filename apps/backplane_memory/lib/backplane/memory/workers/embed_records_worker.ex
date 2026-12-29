@@ -21,8 +21,7 @@ defmodule Backplane.Memory.Workers.EmbedRecordsWorker do
 
   @impl Styx.Worker
   def perform(%Styx.Job{}) do
-    with true <- CircuitBreaker.allow_request?(),
-         %Profile{} = profile <- Profile.current(),
+    with %Profile{} = profile <- Profile.current(),
          [_ | _] = records <- pending(profile) do
       embed(profile, records)
     end
@@ -52,20 +51,16 @@ defmodule Backplane.Memory.Workers.EmbedRecordsWorker do
   defp embed(profile, rows) do
     texts = Enum.map(rows, &text(&1.title, &1.content))
 
-    case Profile.embed(profile, texts, :document) do
+    case CircuitBreaker.embed(profile, texts, :document) do
       {:ok, vectors} ->
-        CircuitBreaker.record_success()
-
         rows
         |> Enum.zip(vectors)
         |> Enum.each(fn {row, vector} -> store(row, profile.key, vector) end)
 
-      {:error, :embedding_model_changed} ->
+      {:error, reason} when reason in [:embedding_model_changed, :circuit_open] ->
         :ok
 
       {:error, reason} ->
-        CircuitBreaker.record_failure()
-
         Logger.warning(
           "memory embedding failed; #{length(rows)} records pending: #{inspect(reason)}"
         )

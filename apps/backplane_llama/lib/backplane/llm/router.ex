@@ -961,7 +961,7 @@ defmodule Backplane.LLM.Router do
 
   defp resolve_explicit_embedding_request(conn, request, model) do
     with :ok <- check_endpoint_model(conn, model),
-         {:ok, route} <- native_embedding_route(model) do
+         {:ok, route} <- Embedding.native_route(model) do
       Backplane.LLM.OpenAI.Dispatch.proxy(conn, route, request, "embeddings")
     else
       {:error, :model_not_allowed} ->
@@ -993,13 +993,6 @@ defmodule Backplane.LLM.Router do
     end
   end
 
-  defp native_embedding_route(model) do
-    case Embedding.native_route(model) do
-      :not_configured -> Backplane.LLM.OpenAI.Service.resolve(:embeddings, model)
-      result -> result
-    end
-  end
-
   defp proxy_legacy_embedding_request(conn) do
     access = AccessEvent.start(conn, "embeddings", :openai)
     raw_body = conn.assigns[:raw_body] || ""
@@ -1020,7 +1013,7 @@ defmodule Backplane.LLM.Router do
         access = AccessEvent.put_requested_model(access, model_string)
 
         with :ok <- check_endpoint_model(conn, model_string),
-             {:ok, provider, raw_model} <- Embedding.resolve_model(model_string),
+             {:ok, provider, raw_model} <- Embedding.resolve_legacy_model(model_string),
              {:ok, rewritten_body} <-
                ModelExtractor.replace_model(raw_body, model_string, raw_model),
              {:ok, auth_headers} <- Embedding.build_auth_headers(provider) do
