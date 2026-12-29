@@ -23,7 +23,7 @@ defmodule Backplane.Memory.Distill.ToolBackend do
   import Ecto.Query, only: [from: 2]
 
   alias Backplane.AgentRuntime.Error
-  alias Backplane.Memory.{Record, Records}
+  alias Backplane.Memory.{Distillations, Record, Records}
 
   @tool_names ~w(read_chunk search_memory write_memory replace_memory forget_memory)
   @write_kinds ~w(fact procedure worklog)
@@ -67,7 +67,24 @@ defmodule Backplane.Memory.Distill.ToolBackend do
 
   @spec execute(map()) :: {:ok, map()} | {:error, Error.t()}
   def execute(%{tool_name: name, backend_context: ctx} = operation) do
-    name |> run(Map.get(operation, :arguments) || %{}, ctx) |> result()
+    arguments = Map.get(operation, :arguments) || %{}
+
+    if name in ~w(write_memory replace_memory forget_memory) and
+         Map.has_key?(ctx.session, :attempts) do
+      case Distillations.with_claim(ctx.session, fn -> run(name, arguments, ctx) end) do
+        {:ok, {:ok, _} = value} when name in ~w(write_memory replace_memory) ->
+          Records.enqueue_embedding()
+          result(value)
+
+        {:ok, value} ->
+          result(value)
+
+        {:error, :claim_lost} ->
+          {:error, Error.new(:execution_failure, "distillation claim expired")}
+      end
+    else
+      name |> run(arguments, ctx) |> result()
+    end
   rescue
     exception ->
       {:error,

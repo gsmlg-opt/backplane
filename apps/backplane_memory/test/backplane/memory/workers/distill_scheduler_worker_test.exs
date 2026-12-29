@@ -5,7 +5,7 @@ defmodule Backplane.Memory.Workers.DistillSchedulerWorkerTest do
 
   alias Backplane.Memory.{Distillation, Distillations}
   alias Backplane.Memory.Projections.ProjectedObservation
-  alias Backplane.Memory.Workers.DistillSchedulerWorker
+  alias Backplane.Memory.Workers.{DistillSchedulerWorker, DistillWorker}
 
   @settings_table :backplane_settings
   @keys ["memory.llm_model", "memory.distill_max_concurrency"]
@@ -148,6 +148,26 @@ defmodule Backplane.Memory.Workers.DistillSchedulerWorkerTest do
     statuses = Distillations.counts()
     assert statuses["completed"] == 1
     assert statuses["pending"] == 1
+  end
+
+  test "a previous unfinished job does not strand a newly claimed attempt" do
+    set_model()
+    pending("conflict", -60, false)
+
+    Styx.Testing.with_testing_mode(:manual, fn ->
+      assert {:ok, job} =
+               %{"subject_id" => "conflict", "attempt" => 0}
+               |> DistillWorker.new(
+                 unique: [period: 900, keys: [:subject_id], states: :incomplete]
+               )
+               |> Styx.insert()
+
+      assert :ok = run_scheduler()
+      assert %{status: "pending", attempts: 1} = row("conflict")
+      assert :ok = Styx.cancel_job(job.id)
+      assert :ok = run_scheduler()
+      assert %{status: "running", attempts: 2} = row("conflict")
+    end)
   end
 
   test "a failing provider ends failed with the reason" do

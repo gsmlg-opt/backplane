@@ -228,6 +228,23 @@ defmodule Backplane.Memory.Workers.FallbackSweepWorkerTest do
     assert [] = non_repair_jobs()
   end
 
+  test "reopening an abandoned session can time out a second time" do
+    now = ~U[2026-08-12 12:30:00.000000Z]
+    session = unique("repeated-timeout")
+    host = "host-repeated-timeout"
+    ingest!(event(host, session, 1, "agent.session.started", shift(now, -61)))
+    assert {:ok, _} = Rebuild.session(host, session)
+    assert {:ok, %{abandoned: 1}} = sweep(now)
+
+    ingest!(event(host, session, 3, "agent.session.started", shift(now, 1)))
+    assert {:ok, %{session_status: "active"}} = Rebuild.session(host, session)
+    assert {:ok, %{abandoned: 1}} = sweep(shift(now, 62))
+    assert [first, second] = abandonment_events(host, session)
+    assert first.idempotency_key != second.idempotency_key
+    assert {:ok, %{abandoned: 0}} = sweep(shift(now, 123))
+    assert length(abandonment_events(host, session)) == 2
+  end
+
   test "two sweep nodes serialize on canonical streams and report one actual closure" do
     now = ~U[2026-08-12 13:00:00.000000Z]
     session_id = unique("race")

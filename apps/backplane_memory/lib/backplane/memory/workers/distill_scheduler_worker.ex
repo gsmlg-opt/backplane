@@ -6,6 +6,8 @@ defmodule Backplane.Memory.Workers.DistillSchedulerWorker do
   alias Backplane.Memory.{Config, Distillations}
   alias Backplane.Memory.Workers.DistillWorker
 
+  require Logger
+
   @stale_running_seconds 900
   @blocked_reason "memory.llm_model not configured"
 
@@ -29,10 +31,25 @@ defmodule Backplane.Memory.Workers.DistillSchedulerWorker do
   end
 
   defp enqueue(row) do
-    %{"subject_id" => row.subject_id}
-    # Only an unfinished job blocks a new one: a row requeued after the chunk cap, a
-    # retry or a reopened session must get a job even if its last one just completed.
-    |> DistillWorker.new(unique: [period: 900, keys: [:subject_id], states: :incomplete])
-    |> Styx.insert()
+    result =
+      %{"subject_id" => row.subject_id, "attempt" => row.attempts}
+      # Only an unfinished job blocks a new one: a row requeued after the chunk cap, a
+      # retry or a reopened session must get a job even if its last one just completed.
+      |> DistillWorker.new(unique: [period: 900, keys: [:subject_id], states: :incomplete])
+      |> Styx.insert()
+
+    case result do
+      {:ok, %Styx.Job{conflict?: false}} ->
+        :ok
+
+      # Completion of the preceding Styx job can lag its row becoming pending.
+      # A conflict or insert error must leave the claimed work available next tick.
+      {:ok, %Styx.Job{conflict?: true}} ->
+        Distillations.requeue(row)
+
+      {:error, _reason} ->
+        Logger.warning("memory distillation job could not be queued; retrying next tick")
+        Distillations.requeue(row)
+    end
   end
 end

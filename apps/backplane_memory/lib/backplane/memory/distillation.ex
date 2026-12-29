@@ -22,6 +22,7 @@ defmodule Backplane.Memory.Distillation do
     field(:records_written, :integer, default: 0)
     field(:heartbeat_at, :utc_datetime_usec)
     field(:distilled_through_sequence, :integer, default: 0)
+    field(:rerun_requested, :boolean, default: false)
 
     timestamps(type: :utc_datetime_usec)
   end

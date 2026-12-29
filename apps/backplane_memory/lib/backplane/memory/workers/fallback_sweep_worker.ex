@@ -107,7 +107,8 @@ defmodule Backplane.Memory.Sessions.FallbackSweep do
       actor_type: "system",
       status: "abandoned",
       correlation_id: correlation_id,
-      idempotency_key: "server:session-abandonment:#{session.subject_id}",
+      idempotency_key:
+        "server:session-abandonment:#{session.subject_id}:#{session.input_revision}",
       importance: 0,
       payload: payload,
       occurred_at: now,

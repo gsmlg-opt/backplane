@@ -3,7 +3,7 @@ defmodule Backplane.Memory.DistillationsTest do
 
   alias Backplane.Memory.{Distillation, Distillations, Records}
   alias Backplane.Memory.Ingest
-  alias Backplane.Memory.Projections.{Rebuild, Source}
+  alias Backplane.Memory.Projections.{ProjectedSession, Rebuild, Source}
 
   import Backplane.Memory.IngestFixtures
 
@@ -51,6 +51,22 @@ defmodule Backplane.Memory.DistillationsTest do
     |> repo().insert!()
   end
 
+  defp project_row(row, status) do
+    now = DateTime.utc_now()
+
+    repo().insert!(%ProjectedSession{
+      subject_id: row.subject_id,
+      host_id: row.host_id || "host-d",
+      session_id: row.session_id || "session-#{row.subject_id}",
+      status: status,
+      processing_version: "session-v2",
+      input_revision: "revision",
+      last_event_at: now,
+      inserted_at: now,
+      updated_at: now
+    })
+  end
+
   describe "session-close trigger" do
     test "ending a session creates a pending row due after the delay" do
       s = unique("close")
@@ -67,6 +83,27 @@ defmodule Backplane.Memory.DistillationsTest do
       assert r.mode == "distill"
       assert r.host_id == "host-d" and r.session_id == s
       assert_in_delta DateTime.diff(r.due_at, before), 600, 5
+    end
+
+    test "a sequence gap waits at least the grace period and filling it restores the normal delay" do
+      key = "memory.event_gap_grace_seconds"
+      previous = :ets.lookup(:backplane_settings, key)
+      :ets.insert(:backplane_settings, {key, 1200})
+
+      on_exit(fn ->
+        :ets.delete(:backplane_settings, key)
+        :ets.insert(:backplane_settings, previous)
+      end)
+
+      s = unique("gap")
+      ingest!("host-d", s, 1, "agent.session.started")
+      ingest!("host-d", s, 3, "agent.session.ended")
+      assert {:ok, _} = Rebuild.session("host-d", s)
+      assert_in_delta DateTime.diff(row("host-d", s).due_at, DateTime.utc_now()), 1200, 5
+
+      ingest!("host-d", s, 2, "agent.prompt.submitted")
+      assert {:ok, _} = Rebuild.session("host-d", s)
+      assert_in_delta DateTime.diff(row("host-d", s).due_at, DateTime.utc_now()), 600, 5
     end
 
     test "stopped transition creates no row" do
@@ -140,6 +177,40 @@ defmodule Backplane.Memory.DistillationsTest do
   end
 
   describe "state machine" do
+    test "active and stopped sessions defer pending work and cannot be retried" do
+      for status <- ["active", "stopped"] do
+        pending = insert_row(%{})
+        projection = project_row(pending, status)
+        assert [] = Distillations.claim_due(DateTime.utc_now(), 10)
+        assert nil == Distillations.start_run(pending.subject_id)
+        assert %{status: "pending", attempts: 0} = repo().get!(Distillation, pending.subject_id)
+
+        repo().update!(Ecto.Changeset.change(pending, status: "failed"))
+        assert {:error, :not_found} = Distillations.retry(pending.subject_id)
+        assert {:error, :not_found} = Distillations.start_session(pending.subject_id)
+        assert %{status: "failed"} = repo().get!(Distillation, pending.subject_id)
+
+        repo().update!(Ecto.Changeset.change(projection, status: "completed"))
+        assert {:ok, %{status: "pending"}} = Distillations.retry(pending.subject_id)
+        assert [claim] = Distillations.claim_due(DateTime.utc_now(), 1)
+        assert claim.subject_id == pending.subject_id
+        assert :ok = Distillations.complete(claim)
+      end
+    end
+
+    test "a job claimed before reopening returns to pending without starting the model" do
+      pending = insert_row(%{})
+      projection = project_row(pending, "completed")
+      assert [claim] = Distillations.claim_due(DateTime.utc_now(), 1)
+      repo().update!(Ecto.Changeset.change(projection, status: "active"))
+      assert nil == Distillations.start_run(claim.subject_id, claim.attempts)
+
+      assert %{status: "pending", attempts: 1, distilled_through_sequence: 0} =
+               repo().get!(Distillation, pending.subject_id)
+
+      assert [] = Distillations.claim_due(DateTime.utc_now(), 1)
+    end
+
     test "claim_due respects limit, skips future rows, increments attempts" do
       now = DateTime.utc_now()
       a = insert_row(%{due_at: DateTime.add(now, -20)})
@@ -176,7 +247,7 @@ defmodule Backplane.Memory.DistillationsTest do
       assert repo().get(Distillation, r.subject_id).mode == "review"
     end
 
-    test "schedule leaves running rows untouched" do
+    test "schedule preserves a running claim and requests another pass" do
       r = insert_row(%{status: "running", mode: "distill"})
 
       assert {:ok, %{status: "running"}} =
@@ -187,6 +258,43 @@ defmodule Backplane.Memory.DistillationsTest do
                  agent_id: nil,
                  integration: nil
                })
+
+      assert %{status: "running", rerun_requested: true} =
+               repo().get!(Distillation, r.subject_id)
+
+      assert :ok = Distillations.complete(r)
+
+      assert %{status: "pending", rerun_requested: false} =
+               repo().get!(Distillation, r.subject_id)
+    end
+
+    test "a stale attempt cannot write progress, heartbeat or finish the replacement" do
+      old = DateTime.add(DateTime.utc_now(), -1800)
+      first = insert_row(%{status: "running", attempts: 1, started_at: old, heartbeat_at: old})
+      assert 1 = Distillations.reset_stale_running(DateTime.add(DateTime.utc_now(), -900))
+      assert [second] = Distillations.claim_due(DateTime.utc_now(), 1)
+      assert second.attempts == 2
+
+      assert {:error, :claim_lost} =
+               Distillations.record_chunk(first, [Ecto.UUID.generate()], 4, 1)
+
+      assert {0, _} = Distillations.heartbeat(first)
+      assert :ok = Distillations.complete(first)
+      assert :ok = Distillations.requeue(first)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert :ok = Distillations.fail(first, "old failure")
+      end)
+
+      assert %{status: "running", attempts: 2, records_written: 0} =
+               repo().get!(Distillation, first.subject_id)
+    end
+
+    test "a delayed job cannot run a later attempt" do
+      row = insert_row(%{status: "running", attempts: 3})
+      assert nil == Distillations.start_run(row.subject_id, 2)
+      assert %{attempts: 3} = Distillations.start_run(row.subject_id, 3)
+      assert nil == Distillations.start_run("missing", 1)
     end
 
     test "block_due then unblock_all round-trips" do
@@ -264,5 +372,17 @@ defmodule Backplane.Memory.DistillationsTest do
       assert {:error, :not_found} = Distillations.retry("missing")
       assert {:error, :not_found} = Distillations.retry(fresh.subject_id)
     end
+  end
+
+  test "a late event below the maximum sequence reschedules a closed session" do
+    session = unique("late")
+    ingest!("host-d", session, 1, "agent.session.started")
+    ingest!("host-d", session, 3, "agent.session.ended")
+    assert {:ok, _} = Rebuild.session("host-d", session)
+    subject = Source.subject_id!("host-d", session)
+    assert :ok = Distillations.complete(subject)
+    ingest!("host-d", session, 2, "conversation.user_message")
+    assert {:ok, _} = Rebuild.session("host-d", session)
+    assert %{status: "pending"} = repo().get!(Distillation, subject)
   end
 end

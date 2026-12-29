@@ -173,9 +173,9 @@ defmodule Backplane.Memory.Projections.Rebuild do
     now = now()
     first = List.first(events)
 
-    {previous_status, previous_sequence_max} =
+    {previous_status, previous_revision} =
       case repo().get(ProjectedSession, subject_id) do
-        %ProjectedSession{status: status, source_sequence_max: seq} -> {status, seq}
+        %ProjectedSession{status: status, input_revision: revision} -> {status, revision}
         nil -> {nil, nil}
       end
 
@@ -242,18 +242,11 @@ defmodule Backplane.Memory.Projections.Rebuild do
       )
     end
 
-    # Re-distill on a terminal transition, and also when a closed session
-    # grew (a resume whose start..end arrived in one batch stays terminal).
-    if previous_status != row.status or
-         grew?(row.source_sequence_max, previous_sequence_max) do
+    # A late event can change the input without increasing the maximum sequence.
+    if previous_status != row.status or previous_revision != input_revision do
       maybe_schedule_distillation(subject_id, row)
     end
   end
-
-  defp grew?(current, previous) when is_integer(current) and is_integer(previous),
-    do: current > previous
-
-  defp grew?(_current, _previous), do: false
 
   defp maybe_schedule_distillation(subject_id, %{status: status} = row)
        when status in ["completed", "abandoned"] do
@@ -263,7 +256,8 @@ defmodule Backplane.Memory.Projections.Rebuild do
         host_id: row.host_id,
         session_id: row.session_id,
         agent_id: row.agent_id,
-        integration: row.integration
+        integration: row.integration,
+        gap_count: row.gap_count
       })
 
     :ok

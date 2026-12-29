@@ -96,6 +96,16 @@ defmodule Backplane.Memory.DistillTest do
     end
   end
 
+  defmodule CallbackProvider do
+    @behaviour Backplane.AgentRuntime.ConversationAdapter
+
+    @impl true
+    def stream(request, %{on_request: callback}) do
+      callback.()
+      ChunkProvider.stream(request, %{})
+    end
+  end
+
   setup do
     previous = Application.get_env(:backplane_memory, :distill_provider)
     on_exit(fn -> restore(:distill_provider, previous) end)
@@ -246,6 +256,66 @@ defmodule Backplane.Memory.DistillTest do
       assert :ok = Distill.run(subject, provider: ChunkProvider)
       assert reads() == []
     end
+
+    test "retry restores skipped v1 lifecycle payloads below an already processed observation" do
+      for integration <- ["sigma", "synapsis"] do
+        session = Ecto.UUID.generate()
+
+        events =
+          lifecycle_events(integration, session, [
+            {"user-prompt-submit", "agent.prompt.submitted", %{"content" => "restored prompt"}},
+            {"post-tool-use", "agent.tool.completed",
+             %{"tool_name" => "Bash", "result" => "already processed"}},
+            {"session-end", "agent.session.ended", %{"reason" => "normal"}}
+          ])
+
+        assert {:ok, _} =
+                 Ingest.ingest_batch(ingest_auth_context("host-1"), %{
+                   "batch_id" => Ecto.UUID.generate(),
+                   "host_id" => "host-1",
+                   "events" => events
+                 })
+
+        assert {:ok, %{subject_id: subject}} = Rebuild.session("host-1", session)
+        [prompt, processed, _ended] = events
+
+        repo().update_all(from(s in ProjectedSession, where: s.subject_id == ^subject),
+          set: [processing_version: "session-v1"]
+        )
+
+        repo().update_all(
+          from(o in ProjectedObservation, where: o.event_id == ^prompt["event_id"]),
+          set: [
+            content: "agent.prompt.submitted",
+            message: "agent.prompt.submitted",
+            processing_version: "observations-v1"
+          ]
+        )
+
+        repo().update_all(from(d in Distillation, where: d.subject_id == ^subject),
+          set: [distilled_through_sequence: 2, records_written: 1, status: "completed"]
+        )
+
+        # The migration preserves useful processed observations and excludes the
+        # bare lifecycle row which Chunker never sent to the old model.
+        repo().insert_all(Backplane.Memory.Distill.Receipt, [
+          %{
+            subject_id: subject,
+            event_id: processed["event_id"],
+            inserted_at: DateTime.utc_now()
+          }
+        ])
+
+        assert {:ok, _} = Distillations.start_session(subject)
+        assert :ok = Distill.run(subject, provider: ChunkProvider)
+        assert read_event_ids() == [prompt["event_id"]]
+
+        assert %{status: "completed", records_written: 1, distilled_through_sequence: 2} =
+                 row(subject)
+
+        assert repo().get!(ProjectedSession, subject).processing_version == "session-v2"
+      end
+    end
   end
 
   describe "tool input (finding 1)" do
@@ -286,9 +356,25 @@ defmodule Backplane.Memory.DistillTest do
                  "events" => [event]
                })
 
-      assert {:ok, _} = Rebuild.session(host, session)
+      ended =
+        valid_event(%{
+          "host_id" => host,
+          "session_id" => session,
+          "sequence" => 2,
+          "event_type" => "agent.session.ended",
+          "idempotency_key" => "#{host}:#{session}:2",
+          "payload" => %{"hook" => "session-end", "source" => %{}}
+        })
+
+      assert {:ok, _} =
+               Ingest.ingest_batch(ingest_auth_context(host), %{
+                 "batch_id" => Ecto.UUID.generate(),
+                 "host_id" => host,
+                 "events" => [ended]
+               })
+
+      assert {:ok, %{session_status: "completed"}} = Rebuild.session(host, session)
       subject_id = Source.subject_id!(host, session)
-      insert_row(subject_id)
 
       assert :ok = Distill.run(subject_id)
       assert %{status: "completed"} = row(subject_id)
@@ -299,6 +385,141 @@ defmodule Backplane.Memory.DistillTest do
   end
 
   describe "progress, heartbeat and chunk cap (findings 2 and 3)" do
+    test "reopening during a model request defers its writes and observation receipts" do
+      subject = "reopened-request"
+      initial = insert_row(subject)
+      observation = insert_observation(subject, 1, "write after close")
+      now = DateTime.utc_now()
+
+      projection =
+        repo().insert!(%Backplane.Memory.Projections.ProjectedSession{
+          subject_id: subject,
+          host_id: initial.host_id,
+          session_id: initial.session_id,
+          status: "completed",
+          processing_version: "session-v2",
+          input_revision: "revision",
+          last_event_at: now,
+          inserted_at: now,
+          updated_at: now
+        })
+
+      {:ok, once} = Agent.start_link(fn -> false end)
+
+      callback = fn ->
+        unless Agent.get_and_update(once, &{&1, true}) do
+          repo().update!(Ecto.Changeset.change(projection, status: "active"))
+        end
+      end
+
+      opts = [provider: CallbackProvider, provider_context: %{on_request: callback}]
+
+      ExUnit.CaptureLog.capture_log(fn -> assert :ok = Distill.run(subject, opts) end)
+
+      assert %{status: "pending", attempts: 0, records_written: 0, distilled_through_sequence: 0} =
+               row(subject)
+
+      assert repo().aggregate(Backplane.Memory.Record, :count) == 0
+      assert repo().aggregate(Backplane.Memory.Distill.Receipt, :count) == 0
+      assert :ok = Distill.run(subject, opts)
+      assert %{status: "pending", attempts: 0} = row(subject)
+      _ = reads()
+
+      projection
+      |> repo().reload!()
+      |> Ecto.Changeset.change(status: "completed")
+      |> repo().update!()
+
+      assert :ok = Distill.run(subject, opts)
+      assert read_event_ids() == [observation.event_id]
+
+      assert %{status: "completed", records_written: 1, distilled_through_sequence: 1} =
+               row(subject)
+    end
+
+    test "a close scheduled during model processing keeps a later pass for late events" do
+      subject = "during-run"
+      insert_row(subject)
+      first = insert_observation(subject, 3, "write first")
+      {:ok, once} = Agent.start_link(fn -> false end)
+
+      callback = fn ->
+        unless Agent.get_and_update(once, &{&1, true}) do
+          late = insert_observation(subject, 2, "write late")
+
+          send(
+            Application.fetch_env!(:backplane_memory, :distill_test_pid),
+            {:late_event, late.event_id}
+          )
+
+          assert {:ok, %{status: "running"}} =
+                   Distillations.schedule(Map.from_struct(row(subject)))
+        end
+      end
+
+      opts = [provider: CallbackProvider, provider_context: %{on_request: callback}]
+      assert :ok = Distill.run(subject, opts)
+      assert read_event_ids() == [first.event_id]
+      assert %{status: "pending", records_written: 1} = row(subject)
+      assert_received {:late_event, late_id}
+      assert :ok = Distill.run(subject, opts)
+      assert read_event_ids() == [late_id]
+
+      assert %{status: "completed", records_written: 2, distilled_through_sequence: 3} =
+               row(subject)
+    end
+
+    test "an expired attempt cannot write Memory after another worker claims the session" do
+      subject = "expired-run"
+      insert_row(subject)
+      insert_observation(subject, 1, "write stale")
+      {:ok, once} = Agent.start_link(fn -> false end)
+
+      callback = fn ->
+        unless Agent.get_and_update(once, &{&1, true}) do
+          repo().update_all(from(d in Distillation, where: d.subject_id == ^subject),
+            set: [status: "pending"]
+          )
+
+          assert [%{subject_id: ^subject, attempts: 1}] =
+                   Distillations.claim_due(DateTime.utc_now(), 1)
+        end
+      end
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert :ok =
+                 Distill.run(subject,
+                   provider: CallbackProvider,
+                   provider_context: %{on_request: callback}
+                 )
+      end)
+
+      assert %{status: "running", attempts: 1, records_written: 0} = row(subject)
+      assert repo().aggregate(Backplane.Memory.Record, :count) == 0
+      assert repo().aggregate(Backplane.Memory.Distill.Receipt, :count) == 0
+    end
+
+    test "late observations below the watermark are processed once on retry" do
+      Application.put_env(:backplane_memory, :distill_provider, ChunkProvider)
+      insert_row("late")
+      first = insert_observation("late", 3, "write first")
+      assert :ok = Distill.run("late")
+      assert read_event_ids() == [first.event_id]
+
+      late = insert_observation("late", 2, "write late")
+      assert {:ok, _} = Distillations.retry("late")
+      assert :ok = Distill.run("late")
+      assert read_event_ids() == [late.event_id]
+
+      assert %{status: "completed", records_written: 2, distilled_through_sequence: 3} =
+               row("late")
+
+      assert {:ok, _} = Distillations.retry("late")
+      assert :ok = Distill.run("late")
+      assert read_event_ids() == []
+      assert %{records_written: 2} = row("late")
+    end
+
     test "processes at most 20 chunks per run, then requeues and continues from the watermark" do
       Application.put_env(:backplane_memory, :distill_provider, ChunkProvider)
       insert_row("big")
@@ -582,6 +803,26 @@ defmodule Backplane.Memory.DistillTest do
       assert :ok = Backplane.Memory.Workers.EmbedRecordsWorker.perform(%Styx.Job{})
       assert_received {:provider, "vector", ["Bearer provider-key"], ["skip"]}
       assert Pgvector.to_list(repo().one!(vector)) == List.duplicate(0.25, 2560)
+    end
+
+    test "a guarded write enqueues embedding only after the claim transaction commits" do
+      configure_memory_models()
+      configure_providers()
+      :ets.insert(:backplane_settings, {"memory.embed_model", "memory-vector/vector"})
+      id = Ecto.UUID.generate()
+      insert_row(id)
+      insert_observation(id, 1)
+      assert :ok = Distill.run(id)
+      assert %{status: "completed", records_written: 1} = row(id)
+      assert_received {:provider, "vector", ["Bearer provider-key"], ["skip"]}
+      session = "sess-" <> id
+
+      vector =
+        repo().one!(
+          from r in Backplane.Memory.Record, where: r.session_id == ^session, select: r.embedding
+        )
+
+      assert length(Pgvector.to_list(vector)) == 2560
     end
 
     test "Responses with lifecycle tracking admits each Memory tool round" do

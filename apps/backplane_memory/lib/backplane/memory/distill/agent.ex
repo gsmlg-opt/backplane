@@ -33,10 +33,10 @@ defmodule Backplane.Memory.Distill.Agent do
         run(session, chunk, mode, opts)
       end)
 
-    wait_for_chunk(task, session.subject_id)
+    wait_for_chunk(task, session)
   end
 
-  defp wait_for_chunk(task, subject_id) do
+  defp wait_for_chunk(task, session) do
     case Task.yield(task, @heartbeat_interval) do
       {:ok, result} ->
         result
@@ -45,8 +45,16 @@ defmodule Backplane.Memory.Distill.Agent do
         {:error, "memory agent crashed: " <> Exception.format_exit(reason)}
 
       nil ->
-        Distillations.heartbeat(subject_id)
-        wait_for_chunk(task, subject_id)
+        claim = if Map.has_key?(session, :attempts), do: session, else: session.subject_id
+
+        case Distillations.heartbeat(claim) do
+          {0, _} when is_map(claim) ->
+            Task.shutdown(task, :brutal_kill)
+            {:error, "distillation claim expired"}
+
+          _ ->
+            wait_for_chunk(task, session)
+        end
     end
   end
 
