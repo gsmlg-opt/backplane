@@ -23,7 +23,7 @@ defmodule Backplane.HostAgent.Worker do
     SkillInventory
   }
 
-  alias Backplane.HostAgent.Memory.CaptureSupervisor
+  alias Backplane.HostAgent.Memory.{CapturePolicy, CaptureSupervisor}
   alias Backplane.HostAgent.Memory.OutboxSync
   alias Backplane.HostAgent.Memory.Supervisor, as: MemorySupervisor
   alias Backplane.HostAgent.TraceSupervisor
@@ -54,7 +54,8 @@ defmodule Backplane.HostAgent.Worker do
         :millisecond
       )
 
-    with {:ok, _reply} <- config_reply,
+    with {:ok, reply} <- config_reply,
+         :ok <- CapturePolicy.apply_reply(config, reply),
          heartbeat = Map.put(Reporter.heartbeat(config), "channel_rtt_ms", channel_rtt_ms),
          {:ok, _reply} <- push(channel_module, channel, "heartbeat", heartbeat),
          {:ok, desired_state} <- desired_state(state),

@@ -2,7 +2,8 @@ defmodule Backplane.HostAgent.Memory.CaptureRuntimeTest do
   use ExUnit.Case, async: false
 
   alias Backplane.HostAgent.Collectors.Scheduler
-  alias Backplane.HostAgent.Memory.{CaptureSupervisor, EventEnvelope}
+  alias Backplane.HostAgent.Memory.{CapturePolicy, CaptureSupervisor, EventEnvelope}
+  alias Backplane.HostAgent.{Reporter, Worker}
   alias Backplane.HostAgent.Memory.Spool.Turso, as: Spool
 
   @moduletag :tmp_dir
@@ -21,6 +22,13 @@ defmodule Backplane.HostAgent.Memory.CaptureRuntimeTest do
   end
 
   defmodule FakeChannel do
+    def push({owner, policy}, "config_report", report) do
+      send(owner, {:config_report, report["capture"]})
+      {:ok, %{"capture_policy" => policy}}
+    end
+
+    def push(_channel, event, _payload) when event in ["heartbeat", "sync_result"], do: {:ok, %{}}
+
     def push(channel, "memory_events", payload) do
       send(channel, {:memory_events, payload})
 
@@ -81,6 +89,82 @@ defmodule Backplane.HostAgent.Memory.CaptureRuntimeTest do
     assert {:ok, restarted} = CaptureSupervisor.start_link(config)
     assert [%{"event_id" => "survives"}] = Spool.next_batch(names.spool, 100, 524_288)
     Supervisor.stop(restarted)
+  end
+
+  test "config replies apply bounded limits without discarding queued events or changing local capture",
+       %{tmp_dir: dir} do
+    names = names()
+    config = capture_config(Path.join(dir, "limits.db"), names)
+
+    config =
+      Map.merge(config, %{
+        batch_size: 2,
+        spool_max_age_days: 30,
+        spool_max_bytes: 100_000,
+        clock: fn -> ~U[2026-09-07 10:00:00Z] end
+      })
+
+    {:ok, supervisor} = CaptureSupervisor.start_link(config)
+
+    host = %{
+      host_id: "host",
+      machine_name: "capture-test",
+      manifest_path: Path.join(dir, "manifest.json"),
+      capture: config
+    }
+
+    assert {:ok, _} = Spool.append(names.spool, event("one"))
+    assert {:ok, _} = Spool.append(names.spool, event("two"))
+    assert %{age_warning: true} = Spool.stats(names.spool)
+
+    policy = %{
+      "protocol" => "capture_policy.v1",
+      "batch_size" => 10,
+      "batch_bytes" => 50,
+      "spool_max_age_days" => 40,
+      "spool_max_bytes" => 1,
+      "enabled" => false,
+      "db_path" => "ignored"
+    }
+
+    state = %{config: host, channel_module: FakeChannel, channel: {self(), policy}, desired: %{}}
+    assert {:ok, state} = Worker.run_once(state)
+    assert_receive {:config_report, %{"spool_max_bytes" => 100_000, "spool_max_age_days" => 30}}
+    assert %{age_warning: false, pending_depth: 2} = Spool.stats(names.spool)
+    assert {:error, :spool_full} = Spool.append(names.spool, event("three"))
+    assert {:ok, _} = Worker.run_once(state)
+    assert_receive {:config_report, report}
+    assert report["spool_max_bytes"] == 1
+    assert report["batch_size"] == 2
+    assert report["batch_bytes"] == 50
+    assert report["spool_max_age_days"] == 40
+    assert report["enabled"]
+    assert report["db_path"] == config.db_path
+    assert CapturePolicy.limits("another-host") == %{}
+
+    :persistent_term.put({ChannelProvider, :result}, self())
+    send(names.uploader, :drain)
+    assert_receive {:memory_events, %{"events" => [%{"event_id" => "one"}]}}, 1_000
+    assert eventually(fn -> Spool.stats(names.spool).pending_depth == 1 end)
+    assert Spool.stats(names.spool).dead_letter_count == 0
+
+    local = Map.put(host, :capture_spool_overrides, [:spool_max_age_days, :spool_max_bytes])
+    smaller = %{policy | "batch_size" => 1, "batch_bytes" => 100_000}
+    assert :ok = CapturePolicy.apply_reply(local, %{"capture_policy" => smaller})
+    assert %{age_warning: true} = Spool.stats(names.spool)
+    assert {:ok, _} = Spool.append(names.spool, event("three"))
+    send(names.uploader, :drain)
+    assert_receive {:memory_events, %{"events" => [%{"event_id" => "two"}]}}, 1_000
+    assert eventually(fn -> Spool.stats(names.spool).pending_depth == 1 end)
+
+    for reply <- [%{"capture_policy" => %{policy | "batch_size" => 101}}, %{"ok" => true}] do
+      :ok = CapturePolicy.apply_reply(host, %{"capture_policy" => policy})
+      assert :ok = CapturePolicy.apply_reply(host, reply)
+      assert CapturePolicy.limits("host") == %{}
+      assert Reporter.config_report(host)["capture"]["spool_max_age_days"] == 30
+    end
+
+    Supervisor.stop(supervisor)
   end
 
   test "capture supervisor starts the collector scheduler only when collectors are enabled",

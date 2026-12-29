@@ -1,9 +1,10 @@
 defmodule Backplane.HostAgent.Memory.Spool.Turso do
   @moduledoc "Turso-backed durable spool for canonical host-capture envelopes."
   use GenServer
+
   @behaviour Backplane.HostAgent.Memory.Spool
 
-  alias Backplane.HostAgent.Memory.{EventEnvelope, PrivacyFilter, Store}
+  alias Backplane.HostAgent.Memory.{CapturePolicy, EventEnvelope, PrivacyFilter, Store}
   alias Backplane.HostAgent.Memory.Spool.Cipher
   alias Backplane.HostAgent.Telemetry
   alias Turso.Result
@@ -106,6 +107,7 @@ defmodule Backplane.HostAgent.Memory.Spool.Turso do
         :name,
         :checkpoint_fun,
         :encryption_key_env,
+        :capture_host_id,
         :max_spool_bytes,
         :max_event_age_days,
         :retry_base_ms,
@@ -137,6 +139,7 @@ defmodule Backplane.HostAgent.Memory.Spool.Turso do
               store: prepared_store,
               store_ref: Process.monitor(prepared_store),
               cipher: cipher,
+              capture_host_id: Keyword.get(opts, :capture_host_id),
               max_spool_bytes: Keyword.get(opts, :max_spool_bytes, 64 * 1024 * 1024),
               max_event_age_ms: Keyword.get(opts, :max_event_age_days, 30) * 24 * 60 * 60 * 1_000,
               retry_base_ms: Keyword.get(opts, :retry_base_ms, 1_000),
@@ -187,7 +190,14 @@ defmodule Backplane.HostAgent.Memory.Spool.Turso do
         {:ok, filtered_attrs} ->
           case duplicate(store, filtered_attrs, state.cipher, state.clock.() |> iso8601()) do
             {:ok, nil} ->
-              insert(store, filtered_attrs, state.max_spool_bytes, state.clock, state.cipher)
+              capacity =
+                Map.get(
+                  CapturePolicy.limits(state.capture_host_id),
+                  :spool_max_bytes,
+                  state.max_spool_bytes
+                )
+
+              insert(store, filtered_attrs, capacity, state.clock, state.cipher)
 
             {:ok, envelope} ->
               {:duplicate, envelope}
@@ -1117,7 +1127,9 @@ defmodule Backplane.HostAgent.Memory.Spool.Turso do
   defp age_warning?(occurred_at, state) do
     case DateTime.from_iso8601(occurred_at) do
       {:ok, occurred, _offset} ->
-        DateTime.diff(state.clock.(), occurred, :millisecond) > state.max_event_age_ms
+        days = CapturePolicy.limits(state.capture_host_id)[:spool_max_age_days]
+        age_ms = if days, do: days * 86_400_000, else: state.max_event_age_ms
+        DateTime.diff(state.clock.(), occurred, :millisecond) > age_ms
 
       _ ->
         false

@@ -3,7 +3,7 @@ defmodule Backplane.HostAgent.Reporter do
   Formats host-agent status payloads for the Backplane host channel.
   """
 
-  alias Backplane.HostAgent.Memory.{CaptureUploader, Local, Spool, Store}
+  alias Backplane.HostAgent.Memory.{CapturePolicy, CaptureUploader, Local, Spool, Store}
   alias Backplane.HostAgent.Diagnostics.Health, as: DiagnosticsHealth
   alias Backplane.HostAgent.{ConfiguredMCP, PluginInstaller, Telemetry}
 
@@ -44,7 +44,10 @@ defmodule Backplane.HostAgent.Reporter do
       "memory" => memory_settings(field(config, :memory)),
       "capture" =>
         safe_settings(
-          field(config, :capture),
+          Map.merge(
+            field(config, :capture) || %{},
+            CapturePolicy.limits(field(config, :host_id))
+          ),
           ~w(enabled db_path upload_interval_ms batch_size batch_bytes spool_max_bytes spool_max_age_days retry_base_ms retry_max_ms compaction_batch_size)
         ),
       "telemetry" =>

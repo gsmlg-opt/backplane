@@ -28,6 +28,7 @@ defmodule Backplane.HostAgent.Config do
     :telemetry,
     :diagnostics,
     :skill_directory_override,
+    capture_spool_overrides: [],
     wire_format: "json_v2",
     interval_ms: 60_000,
     targets: [],
@@ -376,6 +377,7 @@ defmodule Backplane.HostAgent.Config do
       http_port: http_port,
       memory: memory,
       capture: capture,
+      capture_spool_overrides: capture_spool_overrides(raw["capture"]),
       telemetry: parse_telemetry(raw["telemetry"], work_dir),
       diagnostics:
         parse_diagnostics(raw["diagnostics"], work_dir, [memory.db_path, capture.db_path]),
@@ -450,6 +452,14 @@ defmodule Backplane.HostAgent.Config do
     base_dir = work_dir || default_work_dir()
     Path.join(base_dir, "memory/host_agent_memory.db")
   end
+
+  defp capture_spool_overrides(raw) when is_map(raw) do
+    Enum.filter([:spool_max_bytes, :spool_max_age_days], fn key ->
+      parse_positive_int(raw[Atom.to_string(key)], nil) != nil
+    end)
+  end
+
+  defp capture_spool_overrides(_), do: []
 
   defp parse_capture(raw, work_dir, http_port) do
     raw = if is_map(raw), do: raw, else: %{}

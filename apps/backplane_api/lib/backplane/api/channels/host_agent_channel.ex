@@ -9,7 +9,7 @@ defmodule Backplane.Api.HostAgentChannel do
   alias Backplane.Clients
   alias Backplane.Diagnostics.Events, as: DiagnosticEvents
   alias Backplane.DiagnosticsClient.Receipt, as: DiagnosticReceipt
-  alias Backplane.Memory.Records
+  alias Backplane.Memory.{Config, Records}
   alias Backplane.MCP.{Dispatch, HostAgentProxy}
   alias Backplane.PubSubBroadcaster
   alias Backplane.Registry.ToolRegistry
@@ -80,8 +80,19 @@ defmodule Backplane.Api.HostAgentChannel do
 
   def handle_in("config_report", payload, socket) when is_map(payload) do
     case AgentManage.report_config(socket.assigns.host.id, payload) do
-      :ok -> {:reply, {:ok, %{"ok" => true}}, socket}
-      {:error, _reason} -> invalid_payload(socket)
+      :ok ->
+        policy = %{
+          "protocol" => "capture_policy.v1",
+          "batch_size" => Config.host_batch_max_events(),
+          "batch_bytes" => Config.host_batch_max_bytes(),
+          "spool_max_bytes" => Config.host_spool_max_bytes(),
+          "spool_max_age_days" => Config.host_spool_max_age_days()
+        }
+
+        {:reply, {:ok, %{"ok" => true, "capture_policy" => policy}}, socket}
+
+      {:error, _reason} ->
+        invalid_payload(socket)
     end
   end
 

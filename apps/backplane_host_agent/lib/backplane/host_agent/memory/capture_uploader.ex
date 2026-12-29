@@ -4,6 +4,7 @@ defmodule Backplane.HostAgent.Memory.CaptureUploader do
   use GenServer
 
   alias Backplane.HostAgent.{Channel, MemoryProxy, Telemetry, WireBatch}
+  alias Backplane.HostAgent.Memory.CapturePolicy
   alias Backplane.HostAgent.Memory.Spool.Turso, as: Spool
 
   @protocol "host_events.v1"
@@ -41,6 +42,7 @@ defmodule Backplane.HostAgent.Memory.CaptureUploader do
   @impl true
   def handle_info(:drain, state) do
     channel = current_channel(state.channel_provider)
+    limits = CapturePolicy.limits(state.host_id)
     started_at = System.monotonic_time()
 
     result =
@@ -50,7 +52,8 @@ defmodule Backplane.HostAgent.Memory.CaptureUploader do
         channel: channel,
         channel_module: state.channel_module,
         host_id: state.host_id,
-        max_events: state.max_events,
+        max_events: limits[:batch_size] || state.max_events,
+        batch_bytes: limits[:batch_bytes],
         max_bytes: state.max_bytes
       )
 
@@ -111,7 +114,7 @@ defmodule Backplane.HostAgent.Memory.CaptureUploader do
       events when is_list(events) ->
         payload = &wire_payload(batch_id, &1, opts.host_id)
 
-        case WireBatch.select(events, @event, payload, opts.wire_context, opts.max_bytes) do
+        case select_batch(events, payload, opts) do
           {:ok, chosen, _payload} -> upload(chosen, batch_id, opts)
           {:blocked, event, reason} -> reject_oversized(event, opts, WireBatch.reason(reason))
         end
@@ -121,6 +124,20 @@ defmodule Backplane.HostAgent.Memory.CaptureUploader do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  # A lower negotiated batch size must not dead-letter a previously accepted
+  # event. Send it alone only when it still fits the local and wire limits.
+  defp select_batch(events, payload, opts) do
+    budget = min(opts.batch_bytes || opts.max_bytes, opts.max_bytes)
+
+    case WireBatch.select(events, @event, payload, opts.wire_context, budget) do
+      {:blocked, first, :business_limit} when budget < opts.max_bytes ->
+        WireBatch.select([first], @event, payload, opts.wire_context, opts.max_bytes)
+
+      result ->
+        result
     end
   end
 
@@ -461,6 +478,7 @@ defmodule Backplane.HostAgent.Memory.CaptureUploader do
       wire_context:
         WireBatch.context(Keyword.get(opts, :channel), Keyword.get(opts, :wire_context)),
       host_id: Keyword.fetch!(opts, :host_id),
+      batch_bytes: opts[:batch_bytes],
       max_events: bounded_positive(opts[:max_events], @default_max_events, @default_max_events),
       max_bytes: bounded_positive(opts[:max_bytes], @default_max_bytes, @default_max_bytes)
     }

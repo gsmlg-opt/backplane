@@ -38,6 +38,7 @@ defmodule Backplane.HostAgent.Memory.CaptureSupervisor do
     children = [
       {Spool.Turso,
        database: Map.fetch!(opts, :db_path),
+       capture_host_id: Map.fetch!(opts, :host_id),
        name: spool_name,
        id: {Spool.Turso, spool_name},
        encryption_key_env: Map.get(opts, :encryption_key_env),

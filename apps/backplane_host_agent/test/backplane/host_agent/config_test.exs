@@ -245,6 +245,8 @@ defmodule Backplane.HostAgent.ConfigTest do
 
     assert {:ok, config} = Config.load(config_path)
 
+    assert config.capture_spool_overrides == []
+
     assert config.memory == %{
              enabled: true,
              db_path: Path.join(work_dir, "memory/host_agent_memory.db"),
@@ -405,6 +407,8 @@ defmodule Backplane.HostAgent.ConfigTest do
     """)
 
     assert {:ok, config} = Config.load(config_path)
+
+    assert config.capture_spool_overrides == [:spool_max_bytes, :spool_max_age_days]
 
     assert Map.delete(config.capture, :collectors) == %{
              enabled: true,

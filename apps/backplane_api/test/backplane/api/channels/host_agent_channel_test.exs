@@ -281,7 +281,15 @@ defmodule Backplane.Api.HostAgentChannelTest do
         "targets" => [%{"name" => "agents", "path" => "/tmp/skills"}]
       })
 
-    assert_reply(ref, :ok, %{"ok" => true})
+    assert_reply(ref, :ok, %{"ok" => true, "capture_policy" => policy})
+
+    assert policy == %{
+             "protocol" => "capture_policy.v1",
+             "batch_size" => Backplane.Memory.Config.host_batch_max_events(),
+             "batch_bytes" => Backplane.Memory.Config.host_batch_max_bytes(),
+             "spool_max_bytes" => Backplane.Memory.Config.host_spool_max_bytes(),
+             "spool_max_age_days" => Backplane.Memory.Config.host_spool_max_age_days()
+           }
 
     assert {:ok, %{config: config}} = AgentManage.get_agent(host.id)
     assert config["agent"]["machine_name"] == "channel-host"
