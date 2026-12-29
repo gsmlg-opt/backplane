@@ -248,6 +248,56 @@ defmodule Backplane.HostAgent.Memory.OutboxSyncTest do
     assert Formata.JSON.decode!(Local.get_state(store, "pull_cursor")) == cursor(200)
   end
 
+  test "stable replay repairs a missing mirror row without deleting a failed local write", %{
+    store: store,
+    sync: sync
+  } do
+    {:ok, pending} = Local.queue_remember(store, %{"content" => "local only"}, "local-only")
+    [entry] = Local.pending_outbox(store, 1)
+    :ok = Local.fail(store, entry["seq"], "invalid kind")
+    :ok = Local.put_state(store, "pull_cursor", Formata.JSON.encode!(cursor(99)))
+    next = %{"version" => 2, "xid" => 100, "id" => "restored"}
+
+    ScriptedHub.set_handler(fn
+      {:pull_memory, c, 200} when c == %{"updated_at" => "t99", "id" => "c99"} ->
+        {:ok,
+         %{"records" => [remote("restored", "missing server copy", "active")], "cursor" => next}}
+
+      call ->
+        default_handler(call)
+    end)
+
+    assert :ok = OutboxSync.sync_now(sync)
+    assert {:ok, %{"content" => "missing server copy"}} = Local.get(store, "restored")
+
+    assert {:ok, %{"content" => "local only", "sync" => "failed"}} =
+             Local.get(store, pending["local_id"])
+
+    assert %{"outbox_failed" => 1, "local_records" => 2} = Local.stats(store)
+    assert Formata.JSON.decode!(Local.get_state(store, "pull_cursor")) == next
+  end
+
+  test "a gateway downgrade resets only an unsupported stable cursor", %{store: store, sync: sync} do
+    stable = %{"version" => 2, "xid" => 123, "id" => "previous"}
+    :ok = Local.put_state(store, "pull_cursor", Formata.JSON.encode!(stable))
+
+    ScriptedHub.set_handler(fn
+      {:pull_memory, %{"version" => 2}, 200} ->
+        {:error, "invalid_cursor"}
+
+      {:pull_memory, nil, 200} ->
+        {:ok, %{"records" => [remote("retained", "cached", "active")], "cursor" => cursor(1)}}
+
+      call ->
+        default_handler(call)
+    end)
+
+    assert :ok = OutboxSync.sync_now(sync)
+    assert [{:pull_memory, ^stable, 200}, {:pull_memory, nil, 200}] = ScriptedHub.calls()
+    assert {:ok, %{"content" => "cached"}} = Local.get(store, "retained")
+    assert Formata.JSON.decode!(Local.get_state(store, "pull_cursor")) == cursor(1)
+  end
+
   test "a gateway validation error fails the entry and later entries still flush", %{
     store: store,
     sync: sync

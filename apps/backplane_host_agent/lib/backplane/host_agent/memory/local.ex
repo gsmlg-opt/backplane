@@ -128,7 +128,7 @@ defmodule Backplane.HostAgent.Memory.Local do
   @spec search(GenServer.server(), String.t(), map()) :: [map()]
   def search(store, query, filters \\ %{}) do
     terms =
-      query |> String.split() |> Enum.filter(&(String.length(&1) >= 2))
+      query |> String.split() |> Enum.filter(&(String.length(&1) >= 2)) |> Enum.take(10)
 
     {term_sql, term_params} =
       Enum.reduce(terms, {[], []}, fn term, {sqls, params} ->
@@ -144,7 +144,13 @@ defmodule Backplane.HostAgent.Memory.Local do
     limit = clamp(filters["limit"], 10, 50)
 
     where =
-      Enum.join(term_sql ++ filter_sql ++ recall_clauses(filters["include_inactive"]), " AND ")
+      Enum.join(
+        short_query_clause(query, terms) ++
+          term_sql ++
+          filter_sql ++
+          recall_clauses(filters["include_inactive"]),
+        " AND "
+      )
 
     rows =
       select_rows(
@@ -167,7 +173,10 @@ defmodule Backplane.HostAgent.Memory.Local do
   @spec recent(GenServer.server(), map()) :: [map()]
   def recent(store \\ @default_store, filters) do
     limit = clamp(filters["limit"], 20, 100)
-    {filter_sql, params} = filter_clauses(Map.take(filters, ["agent", "since"]))
+
+    {filter_sql, params} =
+      filter_clauses(Map.take(filters, ["host", "host_id", "agent", "since"]))
+
     where = Enum.join(["kind = 'worklog'", "status = 'active'" | filter_sql], " AND ")
 
     store
@@ -522,13 +531,33 @@ defmodule Backplane.HostAgent.Memory.Local do
       {"subject", "(' ' || subject_keys || ' ') LIKE ? ESCAPE '\\'",
        subject && "% " <> escape_like(subject) <> " %"},
       {"kind", "kind = ?", filters["kind"]},
+      {"host", "host_id = ?", filters["host"] || filters["host_id"]},
       {"agent", "agent_id = ?", filters["agent"]},
-      {"since", "observed_at >= ?", filters["since"]}
+      {"since", "julianday(observed_at) >= julianday(?)", time_filter(filters["since"])},
+      {"until", "julianday(observed_at) <= julianday(?)", time_filter(filters["until"])}
     ]
     |> Enum.reject(fn {_, _, v} -> is_nil(v) end)
     |> Enum.map(fn {_, sql, v} -> {sql, v} end)
     |> Enum.unzip()
   end
+
+  defp short_query_clause(query, []) do
+    if String.trim(query) == "", do: [], else: ["0 = 1"]
+  end
+
+  defp short_query_clause(_query, _terms), do: []
+
+  defp time_filter(nil), do: nil
+  defp time_filter(%DateTime{} = time), do: DateTime.to_iso8601(time)
+
+  defp time_filter(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, datetime, _} -> DateTime.to_iso8601(datetime)
+      _ -> raise ArgumentError, "invalid ISO 8601 timestamp"
+    end
+  end
+
+  defp time_filter(_), do: raise(ArgumentError, "invalid ISO 8601 timestamp")
 
   # Keep legacy snapshots available through get/sync and explicit audit searches.
   defp recall_clauses(true), do: []

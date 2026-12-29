@@ -40,6 +40,7 @@ defmodule Backplane.Memory.Record do
     field(:source_event_ids, {:array, :binary_id}, default: [])
     field(:request_key, :string)
     field(:observed_at, :utc_datetime_usec)
+    field(:sync_xid, :integer, default: 0, read_after_writes: true)
     # Vectors and their provenance are internal to semantic retrieval.
     field(:embedding, Pgvector.Ecto.Vector, load_in_query: false)
     field(:embedding_key, :string, load_in_query: false)

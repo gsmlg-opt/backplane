@@ -58,9 +58,18 @@ defmodule Backplane.HostAgent.HubProxyTest do
     assert {:ok, %{"records" => [%{"id" => "r1"}], "cursor" => %{"id" => "r1"}}} =
              HubProxy.pull_memory(nil, 200)
 
-    assert_receive {:push, "memory_pull", %{"cursor" => nil, "limit" => 200}}
+    assert_receive {:push, "memory_pull",
+                    %{"protocol" => "memory_records.v2", "cursor" => nil, "limit" => 200}}
 
     assert {:error, "invalid_cursor"} = HubProxy.pull_memory(%{"id" => "bad"}, 200)
+  end
+
+  test "stable pull opt-in retains a legacy cursor for an older gateway" do
+    cursor = %{"updated_at" => "2026-12-01T00:00:00Z", "id" => Ecto.UUID.generate()}
+    assert {:ok, _} = HubProxy.pull_memory(cursor, 50)
+
+    assert_receive {:push, "memory_pull",
+                    %{"protocol" => "memory_records.v2", "cursor" => ^cursor, "limit" => 50}}
   end
 
   test "pull_memory reports not_connected without a channel" do

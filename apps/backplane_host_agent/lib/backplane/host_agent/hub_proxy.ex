@@ -23,7 +23,11 @@ defmodule Backplane.HostAgent.HubProxy do
   @spec pull_memory(map() | nil, pos_integer()) ::
           {:ok, %{String.t() => list() | map() | nil}} | {:error, term()}
   def pull_memory(cursor, limit) when (is_map(cursor) or is_nil(cursor)) and is_integer(limit) do
-    push("memory_pull", %{"cursor" => cursor, "limit" => limit})
+    push("memory_pull", %{
+      "protocol" => "memory_records.v2",
+      "cursor" => cursor,
+      "limit" => limit
+    })
     |> normalize_pull()
   end
 

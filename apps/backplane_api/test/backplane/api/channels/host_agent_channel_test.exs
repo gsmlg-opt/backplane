@@ -1221,6 +1221,86 @@ defmodule Backplane.Api.HostAgentChannelTest do
       assert_reply(ref, :error, %{"code" => "unauthorized"})
     end
 
+    test "v2 pull replays legacy rows for its socket host and returns a stable cursor", %{
+      host: host,
+      socket: socket
+    } do
+      {:ok, mine} =
+        Backplane.Memory.Records.remember(%{
+          "content" => "legacy mirror gap",
+          "writer" => "agent",
+          "host_id" => host.id,
+          "request_key" => "legacy-gap"
+        })
+
+      {:ok, other} =
+        Backplane.Memory.Records.remember(%{
+          "content" => "other host",
+          "writer" => "agent",
+          "host_id" => "someone-else"
+        })
+
+      # Migration marks legacy rows with zero. The surrounding test sandbox is
+      # uncommitted, so actual commit ordering is covered by SyncConcurrencyTest.
+      Repo.update_all(
+        from(r in Backplane.Memory.Record, where: r.id in ^[mine.id, other.id]),
+        set: [sync_xid: 0]
+      )
+
+      old_cursor = %{"updated_at" => DateTime.to_iso8601(mine.updated_at), "id" => mine.id}
+
+      ref =
+        push(socket, "memory_pull", %{
+          "protocol" => "memory_records.v2",
+          "cursor" => old_cursor,
+          "host_id" => "someone-else"
+        })
+
+      assert_reply(ref, :ok, %{"records" => [record], "cursor" => cursor})
+      assert record["id"] == mine.id
+      assert record["request_key"] == "legacy-gap"
+      refute Map.has_key?(record, "sync_xid")
+      assert cursor == %{"version" => 2, "xid" => 0, "id" => mine.id}
+
+      ref = push(socket, "memory_pull", %{"protocol" => "memory_records.v2", "cursor" => cursor})
+      assert_reply(ref, :ok, %{"records" => [], "cursor" => ^cursor})
+    end
+
+    test "v2 pull rejects malformed transaction cursors", %{socket: socket} do
+      for bad <- [
+            %{"version" => 2, "xid" => -1, "id" => Ecto.UUID.generate()},
+            %{"version" => 2, "xid" => "10", "id" => Ecto.UUID.generate()},
+            %{"version" => 2, "xid" => 0, "id" => "invalid"},
+            %{"version" => 3, "xid" => 0, "id" => Ecto.UUID.generate()}
+          ] do
+        ref = push(socket, "memory_pull", %{"protocol" => "memory_records.v2", "cursor" => bad})
+        assert_reply(ref, :error, %{"code" => "invalid_cursor"})
+      end
+    end
+
+    test "v2 pull reports imported future transaction history without resetting it", %{
+      host: host,
+      socket: socket
+    } do
+      {:ok, record} =
+        Backplane.Memory.Records.remember(%{
+          "content" => "restored record",
+          "writer" => "user",
+          "host_id" => host.id
+        })
+
+      future = 9_223_372_036_854_775_806
+
+      Repo.update_all(
+        from(r in Backplane.Memory.Record, where: r.id == ^record.id),
+        set: [sync_xid: future]
+      )
+
+      ref = push(socket, "memory_pull", %{"protocol" => "memory_records.v2", "cursor" => nil})
+      assert_reply(ref, :error, %{"code" => "sync_history_requires_rebase", "retryable" => false})
+      assert Repo.get!(Backplane.Memory.Record, record.id).sync_xid == future
+    end
+
     test "memory_pull with malformed cursor returns invalid_cursor", %{socket: socket} do
       for bad <- [%{"updated_at" => "nope", "id" => "x"}, %{"id" => Ecto.UUID.generate()}, "str"] do
         ref = push(socket, "memory_pull", %{"cursor" => bad, "limit" => 10})

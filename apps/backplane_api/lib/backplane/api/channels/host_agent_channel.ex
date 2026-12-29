@@ -371,17 +371,20 @@ defmodule Backplane.Api.HostAgentChannel do
 
   defp handle_memory_in("memory_pull", payload, socket) when is_map(payload) do
     with true <- authorized?("host_agent.recall", host_agent_scopes()),
-         {:ok, cursor} <- parse_pull_cursor(payload["cursor"]) do
+         {:ok, mode, cursor} <- parse_memory_pull_cursor(payload) do
       limit = if is_integer(payload["limit"]), do: payload["limit"], else: 100
-      records = Records.changed_since(socket.assigns.host.id, cursor, limit)
 
-      next =
-        case List.last(records) do
-          nil -> payload["cursor"]
-          last -> %{"updated_at" => DateTime.to_iso8601(last.updated_at), "id" => last.id}
-        end
+      case memory_pull_page(socket.assigns.host.id, mode, cursor, limit, payload) do
+        {:ok, records, next} ->
+          dto_reply(%{"records" => Enum.map(records, &pull_record/1), "cursor" => next}, socket)
 
-      dto_reply(%{"records" => Enum.map(records, &pull_record/1), "cursor" => next}, socket)
+        {:error, :sync_history_requires_rebase} ->
+          {:reply, {:error, %{"code" => "sync_history_requires_rebase", "retryable" => false}},
+           socket}
+
+        {:error, :invalid_sync_cursor} ->
+          {:reply, {:error, %{"code" => "invalid_cursor", "retryable" => false}}, socket}
+      end
     else
       false -> {:reply, {:error, %{"code" => "unauthorized", "retryable" => false}}, socket}
       :error -> {:reply, {:error, %{"code" => "invalid_cursor", "retryable" => false}}, socket}
@@ -411,6 +414,36 @@ defmodule Backplane.Api.HostAgentChannel do
 
   defp handle_memory_in("memory_events", _payload, socket) do
     invalid_payload(socket)
+  end
+
+  defp memory_pull_page(host_id, :stable, cursor, limit, _payload) do
+    case Records.sync_page(host_id, cursor, limit) do
+      {:error, _} = error ->
+        error
+
+      records ->
+        last = List.last(records)
+
+        next = %{
+          "version" => 2,
+          "xid" => if(last, do: last.sync_xid, else: cursor.xid),
+          "id" => if(last, do: last.id, else: cursor.id)
+        }
+
+        {:ok, records, next}
+    end
+  end
+
+  defp memory_pull_page(host_id, :legacy, cursor, limit, payload) do
+    records = Records.changed_since(host_id, cursor, limit)
+
+    next =
+      case List.last(records) do
+        nil -> payload["cursor"]
+        last -> %{"updated_at" => DateTime.to_iso8601(last.updated_at), "id" => last.id}
+      end
+
+    {:ok, records, next}
   end
 
   defp reply_memory_tool(result, socket) do
@@ -586,6 +619,38 @@ defmodule Backplane.Api.HostAgentChannel do
 
   defp authorized?(permission, scopes),
     do: is_list(scopes) and (permission in scopes or "*" in scopes)
+
+  defp parse_memory_pull_cursor(%{"protocol" => "memory_records.v2"} = payload) do
+    case payload["cursor"] do
+      %{"version" => 2, "xid" => xid, "id" => id}
+      when is_integer(xid) and xid >= 0 and xid <= 9_223_372_036_854_775_807 ->
+        case Ecto.UUID.cast(id) do
+          {:ok, uuid} -> {:ok, :stable, %{xid: xid, id: uuid}}
+          _ -> :error
+        end
+
+      %{"version" => _} ->
+        :error
+
+      cursor ->
+        # The first pull after upgrading replays this host's records once. Old
+        # gateways ignore the protocol hint and still receive their old cursor.
+        case parse_pull_cursor(cursor) do
+          {:ok, _} ->
+            {:ok, :stable, %{xid: 0, id: "00000000-0000-0000-0000-000000000000"}}
+
+          _ ->
+            :error
+        end
+    end
+  end
+
+  defp parse_memory_pull_cursor(payload) do
+    case parse_pull_cursor(payload["cursor"]) do
+      {:ok, cursor} -> {:ok, :legacy, cursor}
+      _ -> :error
+    end
+  end
 
   defp parse_pull_cursor(nil), do: {:ok, nil}
 

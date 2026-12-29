@@ -222,6 +222,16 @@ defmodule Backplane.HostAgent.Memory.OutboxSync do
           {:error, reason} -> record_error(state, "pull", reason)
         end
 
+      {:error, "invalid_cursor"}
+      when is_map(cursor) and :erlang.map_get("version", cursor) == 2 ->
+        # A gateway downgrade can reject the newer cursor. Replaying from the
+        # beginning is idempotent and retains pending local forgets.
+        with :ok <- Local.put_state(state.store, "pull_cursor", "null") do
+          pull(state, nil)
+        else
+          {:error, reason} -> record_error(state, "pull", reason)
+        end
+
       {:error, reason} ->
         record_error(state, "pull", reason)
 

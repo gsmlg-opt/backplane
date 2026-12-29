@@ -158,6 +158,57 @@ defmodule Backplane.HostAgent.Memory.LocalTest do
     assert [%{"kind" => "worklog"}] = Local.recent(store, %{})
   end
 
+  test "single-character queries do not turn into an unfiltered offline search", %{store: store} do
+    {:ok, _} = Local.queue_remember(store, %{"content" => "alpha beta 部署完成"}, "short-query")
+    {:ok, _} = Local.queue_remember(store, %{"content" => "another note"}, "other-query")
+
+    assert [] = Local.search(store, "a")
+    assert [] = Local.search(store, "  部  ")
+    assert [%{"content" => "alpha beta 部署完成"}] = Local.search(store, "部署")
+    assert length(Local.search(store, "")) == 2
+  end
+
+  test "offline search and recent honor host and timestamp filters", %{store: store} do
+    for {id, host, at} <- [
+          {"old", "host-a", "2026-01-01T08:00:00+08:00"},
+          {"new", "host-a", "2026-02-01T00:00:00Z"},
+          {"other", "host-b", "2026-01-01T00:00:00Z"}
+        ] do
+      {:ok, _} =
+        Local.upsert_remote(
+          store,
+          remote(
+            %{
+              "id" => id,
+              "kind" => "worklog",
+              "content" => "deployment note",
+              "observed_at" => at,
+              "provenance" => %{"host" => host, "agent" => "agent"}
+            },
+            nil
+          )
+        )
+    end
+
+    assert [%{"id" => "old"}] =
+             Local.search(store, "deployment", %{
+               "host" => "host-a",
+               "until" => "2026-01-01T00:00:00Z"
+             })
+
+    assert [%{"id" => "new"}] =
+             Local.search(store, "deployment", %{
+               "host_id" => "host-a",
+               "since" => "2026-01-02T00:00:00Z"
+             })
+
+    assert [%{"id" => "other"}] = Local.recent(store, %{"host" => "host-b"})
+
+    assert_raise ArgumentError, fn ->
+      Local.search(store, "deployment", %{"until" => "yesterday"})
+    end
+  end
+
   test "complete of the remember does not resurrect a locally forgotten record", %{store: store} do
     {:ok, a} = Local.queue_remember(store, %{"content" => "zombie text"}, "k-z")
     {:ok, _} = Local.queue_forget(store, a["local_id"], "nope")

@@ -45,8 +45,9 @@ defmodule Backplane.Memory.Records do
           | {:error, :not_found | :not_active | :replacement_not_active | Ecto.Changeset.t()}
   def replace(old_id, attrs) when is_map(attrs) do
     with {:ok, uuid} <- Ecto.UUID.cast(old_id),
-         %Record{} <- repo().get(Record, uuid) do
+         %Record{} = existing <- repo().get(Record, uuid) do
       repo().transaction(fn ->
+        lock_fact_slots([existing, prepare(attrs)])
         old = Record |> where([r], r.id == ^uuid) |> lock("FOR UPDATE") |> repo().one!()
 
         with {:active, true} <- {:active, old.status == "active"},
@@ -57,6 +58,10 @@ defmodule Backplane.Memory.Records do
           {:active, false} -> repo().rollback(:not_active)
           {:error, reason} -> repo().rollback(reason)
         end
+      end)
+      |> tap(fn
+        {:ok, _} -> enqueue_embedding()
+        _ -> :ok
       end)
     else
       _ -> {:error, :not_found}
@@ -194,6 +199,50 @@ defmodule Backplane.Memory.Records do
     where(query, [r], r.updated_at > ^at or (r.updated_at == ^at and r.id > ^id))
   end
 
+  @doc """
+  Pulls committed changes below PostgreSQL's oldest active transaction. The
+  exclusive horizon keeps a delayed commit from landing behind an issued cursor.
+  A cursor starting at zero also replays legacy rows once for existing mirrors.
+  """
+  @spec sync_page(String.t(), %{xid: non_neg_integer(), id: Ecto.UUID.t()}, integer()) ::
+          [Record.t()] | {:error, :sync_history_requires_rebase | :invalid_sync_cursor}
+  def sync_page(host_id, %{xid: xid, id: id}, limit) do
+    limit = limit |> max(1) |> min(@max_changed_limit)
+
+    with :ok <- sync_history_valid?(host_id, xid) do
+      Record
+      |> where([r], r.host_id == ^host_id)
+      |> where([r], r.sync_xid > ^xid or (r.sync_xid == ^xid and r.id > ^id))
+      |> where(
+        [r],
+        fragment("? < pg_snapshot_xmin(pg_current_snapshot())::text::bigint", r.sync_xid)
+      )
+      |> order_by([r], asc: r.sync_xid, asc: r.id)
+      |> limit(^limit)
+      |> repo().all()
+    end
+  end
+
+  # A visible XID from beyond this snapshot's upper bound can only be imported
+  # history or invalid metadata. An ordinary in-flight row is invisible here.
+  # The host/XID index keeps this diagnostic bounded without privileged queries.
+  defp sync_history_valid?(host_id, cursor_xid) do
+    {latest, upper} =
+      Record
+      |> where([r], r.host_id == ^host_id)
+      |> select([r], {
+        max(r.sync_xid),
+        fragment("pg_snapshot_xmax(pg_current_snapshot())::text::bigint")
+      })
+      |> repo().one()
+
+    cond do
+      is_integer(latest) and latest >= upper -> {:error, :sync_history_requires_rebase}
+      cursor_xid >= upper -> {:error, :invalid_sync_cursor}
+      true -> :ok
+    end
+  end
+
   @doc "Serializes a record to the string-keyed map returned by the memory tools and host pull."
   @spec to_map(Record.t()) :: map()
   def to_map(%Record{} = r) do
@@ -280,6 +329,8 @@ defmodule Backplane.Memory.Records do
   defp insert(attrs) do
     result =
       repo().transaction(fn ->
+        lock_fact_slots([attrs])
+
         case %Record{} |> Record.changeset(attrs) |> repo().insert() do
           {:ok, record} ->
             supersede(record)
@@ -303,9 +354,38 @@ defmodule Backplane.Memory.Records do
     end
   end
 
-  # Best-effort: a failed enqueue never fails the write; the cron worker catches up.
-  defp enqueue_embedding do
-    if Backplane.Memory.Embedding.Client.configured?() do
+  # Lock before inserting, including the empty slot. Row locks alone cannot
+  # serialize two writers when no active fact exists yet. Replacements acquire
+  # every involved slot in stable order before locking the replaced record.
+  defp lock_fact_slots(records) do
+    records
+    |> Enum.map(&fact_slot/1)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.each(fn slot ->
+      repo().query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [slot])
+    end)
+  end
+
+  defp fact_slot(%Record{kind: kind, property: property, subject_keys: keys}),
+    do: fact_slot(%{"kind" => kind, "property" => property, "subject_keys" => keys})
+
+  defp fact_slot(%{"kind" => "fact", "property" => property, "subject_keys" => [_ | _] = keys})
+       when is_binary(property) do
+    digest = :crypto.hash(:sha256, Formata.JSON.encode!([keys, property]))
+    "memory:fact:" <> Base.encode16(digest, case: :lower)
+  end
+
+  defp fact_slot(_), do: nil
+
+  @doc """
+  Enqueue backfill after the outermost write commits. A replacement or a
+  guarded agent tool may wrap remember/1 in another transaction. The caller
+  that owns that transaction enqueues after success, and cron covers a missed enqueue.
+  """
+  def enqueue_embedding do
+    if not repo().in_transaction?() and Backplane.Memory.Embedding.Client.configured?() do
       %{}
       |> Backplane.Memory.Workers.EmbedRecordsWorker.new()
       |> Styx.insert()
