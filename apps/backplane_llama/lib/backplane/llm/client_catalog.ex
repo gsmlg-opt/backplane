@@ -2,9 +2,9 @@ defmodule Backplane.LLM.ClientCatalog do
   @moduledoc """
   Manage per-client selections of existing Backplane routes.
 
-  A manual entry never creates an alias. Its slug is already a callable model ID.
-  An imported Codex snapshot keeps its original routing identity and any explicit
-  edits separate from the provider's copy.
+  Catalog entries never create routing aliases; unprefixed model IDs resolve
+  through configured Model Aliases. An imported Codex snapshot keeps its
+  upstream descriptor and any explicit edits separate from the provider's copy.
   """
 
   alias Backplane.LLM.{CodexCatalog, CodexCatalogEntry, ModelCatalog}
@@ -68,8 +68,8 @@ defmodule Backplane.LLM.ClientCatalog do
   end
 
   @doc """
-  A copied provider snapshot must remain callable when its Codex-only alias is
-  disabled. Use the provider-qualified route and show it before saving the copy.
+  Copies of imported Codex snapshots use the provider-qualified route so the
+  copy remains callable independently of Model Aliases.
   """
   def copy_model(%{imported: true, model: model, entry: entry}),
     do: Map.put(model, "slug", entry.source_model)

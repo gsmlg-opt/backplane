@@ -142,7 +142,7 @@ defmodule Backplane.LLM.RouterModelsMetadataTest do
       assert [codex] = client_list("codex")
       assert codex == Map.put(model, "display_name", "codex")
       assert {:ok, _, "vendor/model"} = ModelResolver.resolve(:openai, "assistant")
-      assert CodexCatalog.target_for("assistant") == nil
+      assert {:error, :no_provider} = ModelResolver.resolve(:openai, "small")
       assert data_entry(listing(), "hidden/unselected")
       [entry] = CodexCatalog.list(:synapsis)
       assert {:ok, _} = CodexCatalog.toggle(entry)

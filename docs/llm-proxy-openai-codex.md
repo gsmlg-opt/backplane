@@ -172,11 +172,13 @@ from direct Codex routing. Its top-level response contains `object: "list"` and
 `data`; each model may include normalized `data[].metadata`. The [Model Catalog](llm-proxy-codex-catalog.md)
 publishes the Codex selection under both `/v1/model-catalog/codex` and
 `/v1/codex/models`. Importing a Codex provider preserves its complete
-descriptors and makes its enabled slugs routable through `POST /v1/responses`.
-Refresh Models updates the whole provider snapshot while preserving enabled
-states and local edits. Disabled or unavailable entries stay saved and are
-omitted from discovery. Operators can also add existing Responses routes
-through the form. Direct provider-scoped endpoints remain independent.
+descriptors for discovery without creating routing aliases; unprefixed slugs
+resolve through configured Model Aliases, while prefixed `provider/model` IDs
+remain directly routable. Refresh Models updates the whole provider snapshot
+while preserving enabled states and local edits. Disabled or unavailable entries
+stay saved and are omitted from discovery. Operators can also add existing
+Responses routes through the form. Direct provider-scoped endpoints remain
+independent.
 
 ## Chat Completions
 

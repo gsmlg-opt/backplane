@@ -7,10 +7,13 @@ defmodule Backplane.LLM.CodexCatalogImportTest do
   alias Backplane.LLM.{
     CodexCatalog,
     CodexCatalogEntry,
+    ModelAlias,
+    ModelCatalog,
     ModelResolver,
     Provider,
     ProviderApi,
     ProviderModel,
+    ProviderModelSurface,
     Router
   }
 
@@ -30,6 +33,10 @@ defmodule Backplane.LLM.CodexCatalogImportTest do
         do: Application.put_env(:backplane, :llm_model_discovery_http_options, previous),
         else: Application.delete_env(:backplane, :llm_model_discovery_http_options)
     end)
+
+    ModelResolver.clear_cache()
+    :ok = Backplane.Settings.set(ModelAlias.setting_key(), %{})
+    :ok = Backplane.Settings.set(ModelAlias.provider_setting_key(), [])
 
     credential = "catalog-import-#{System.unique_integer([:positive])}"
 
@@ -65,7 +72,7 @@ defmodule Backplane.LLM.CodexCatalogImportTest do
     %{provider: provider, api: api}
   end
 
-  test "imports every exact upstream descriptor and makes raw slugs routable", %{
+  test "imports every exact upstream descriptor without creating implicit routing aliases", %{
     provider: provider
   } do
     first = descriptor("gpt-catalog-a", %{"unknown_capability" => %{"nested" => [1, 2]}})
@@ -93,7 +100,16 @@ defmodule Backplane.LLM.CodexCatalogImportTest do
     end
 
     assert ProviderModel.get_by_provider_and_model(provider.id, "gpt-catalog-a")
-    assert {:ok, resolved, "gpt-catalog-a"} = ModelResolver.resolve(:openai, "gpt-catalog-a")
+    assert {:error, :no_provider} = ModelResolver.resolve(:openai, "gpt-catalog-a")
+
+    refute Enum.any?(
+             ModelCatalog.for_protocol(:openai_responses),
+             &(&1.id == "gpt-catalog-a")
+           )
+
+    assert {:ok, resolved, "gpt-catalog-a"} =
+             ModelResolver.resolve(:openai, "#{provider.name}/gpt-catalog-a")
+
     assert resolved.id == provider.id
   end
 
@@ -163,7 +179,10 @@ defmodule Backplane.LLM.CodexCatalogImportTest do
     stub_models([second])
     assert {:error, :model_unavailable} = CodexCatalog.refresh(entry.id)
     assert CodexCatalog.get(entry.id).metadata["codex_raw"] == first
-    assert CodexCatalog.target_for("gpt-catalog-a") == nil
+    assert {:error, :no_provider} = CodexCatalog.effective_entry(entry)
+
+    assert {%{"models" => [%{"slug" => "gpt-catalog-b"}]}, [{^entry, :no_provider}]} =
+             CodexCatalog.response()
   end
 
   test "a slug conflict rolls back the entire catalog batch", %{provider: provider} do
@@ -229,10 +248,9 @@ defmodule Backplane.LLM.CodexCatalogImportTest do
       })
 
     assert {:error, _} = CodexCatalog.effective_entry(legacy)
-    assert CodexCatalog.target_for("legacy-generic") == nil
   end
 
-  test "saved raw slug invokes the selected Codex provider through Responses", %{
+  test "imported catalog slugs follow ModelAlias routing through Responses", %{
     provider: provider,
     api: api
   } do
@@ -240,7 +258,7 @@ defmodule Backplane.LLM.CodexCatalogImportTest do
     stub_models([raw])
     assert {:ok, _} = CodexCatalog.import_provider(provider.id)
 
-    http_server =
+    codex_server =
       BackplaneLlama.Test.HTTPServer.open("POST", "/backend-api/codex/responses", fn conn ->
         {:ok, body, conn} = read_body(conn)
         assert Formata.JSON.decode!(body)["model"] == "gpt-catalog-a"
@@ -248,24 +266,83 @@ defmodule Backplane.LLM.CodexCatalogImportTest do
 
         conn
         |> put_resp_content_type("application/json")
-        |> send_resp(200, ~s({"id":"response-test","output":[]}))
+        |> send_resp(200, ~s({"id":"response-codex","output":[]}))
+      end)
+
+    openai_server =
+      BackplaneLlama.Test.HTTPServer.open("POST", "/v1/responses", fn conn ->
+        {:ok, body, conn} = read_body(conn)
+        assert Formata.JSON.decode!(body)["model"] == "gpt-catalog-a"
+        assert ["Bearer sk-openai-test"] = get_req_header(conn, "authorization")
+
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(200, ~s({"id":"response-openai","output":[]}))
       end)
 
     {:ok, _} =
       ProviderApi.update(api, %{
-        base_url: "http://127.0.0.1:#{http_server.port}/backend-api/codex"
+        base_url: "http://127.0.0.1:#{codex_server.port}/backend-api/codex"
       })
 
-    conn =
-      conn(
-        :post,
-        "/v1/responses",
-        Formata.JSON.encode!(%{"model" => "gpt-catalog-a", "input" => "hi"})
-      )
-      |> put_req_header("content-type", "application/json")
-      |> Router.call(Router.init([]))
+    openai_cred = "openai-platform-#{System.unique_integer([:positive])}"
+    {:ok, _} = Credentials.store(openai_cred, "sk-openai-test", "llm")
 
-    assert conn.status == 200
+    {:ok, openai_provider} =
+      Provider.create(%{
+        name: "openai-platform-#{System.unique_integer([:positive])}",
+        preset_key: "openai",
+        credential: openai_cred
+      })
+
+    {:ok, openai_api} =
+      ProviderApi.create(%{
+        provider_id: openai_provider.id,
+        api_surface: :openai,
+        base_url: "http://127.0.0.1:#{openai_server.port}/v1",
+        native_protocols: [:openai_responses]
+      })
+
+    {:ok, openai_model} =
+      ProviderModel.create(%{
+        provider_id: openai_provider.id,
+        model: "gpt-catalog-a",
+        source: :discovered
+      })
+
+    {:ok, _} =
+      ProviderModelSurface.create(%{
+        provider_model_id: openai_model.id,
+        provider_api_id: openai_api.id
+      })
+
+    unaliased_conn = post_responses("gpt-catalog-a")
+    assert unaliased_conn.status == 404
+
+    assert :ok = ModelAlias.add_provider(provider.name)
+    ModelResolver.clear_cache()
+
+    codex_conn = post_responses("gpt-catalog-a")
+    assert codex_conn.status == 200
+    assert Formata.JSON.decode!(codex_conn.resp_body)["id"] == "response-codex"
+
+    assert :ok = ModelAlias.remove_provider(provider.name)
+    assert :ok = ModelAlias.add_provider(openai_provider.name)
+    ModelResolver.clear_cache()
+
+    openai_conn = post_responses("gpt-catalog-a")
+    assert openai_conn.status == 200
+    assert Formata.JSON.decode!(openai_conn.resp_body)["id"] == "response-openai"
+  end
+
+  defp post_responses(model) do
+    conn(
+      :post,
+      "/v1/responses",
+      Formata.JSON.encode!(%{"model" => model, "input" => "hi"})
+    )
+    |> put_req_header("content-type", "application/json")
+    |> Router.call(Router.init([]))
   end
 
   defp descriptor(slug, extra \\ %{}) do

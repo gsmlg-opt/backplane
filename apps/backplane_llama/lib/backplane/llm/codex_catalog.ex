@@ -45,15 +45,6 @@ defmodule Backplane.LLM.CodexCatalog do
   @doc "Fetch an entry by id."
   def get(id), do: Repo.get_by(CodexCatalogEntry, id: id, catalog: :codex)
 
-  @doc "Only original Codex imports can introduce routing aliases."
-  def routing_aliases do
-    from(e in CodexCatalogEntry,
-      where: e.catalog == :codex and e.enabled and not is_nil(e.metadata["codex_raw"]),
-      select: %{alias: e.public_model_id}
-    )
-    |> Repo.all()
-  end
-
   @doc "List enabled Codex providers with an eligible Responses API, without fetching secrets."
   def providers do
     Provider.list()
@@ -193,24 +184,6 @@ defmodule Backplane.LLM.CodexCatalog do
   def response(catalog \\ :codex, protocol \\ :openai_responses) do
     {entries, invalid} = effective(catalog, protocol)
     {%{"models" => Enum.map(entries, & &1.descriptor)}, invalid}
-  end
-
-  @doc "Resolve an enabled public Codex id to its existing Backplane route target."
-  def target_for(public_model_id) when is_binary(public_model_id) do
-    case Repo.get_by(CodexCatalogEntry,
-           catalog: :codex,
-           public_model_id: public_model_id,
-           enabled: true
-         ) do
-      %CodexCatalogEntry{metadata: %{"codex_raw" => _}} = entry ->
-        case effective_entry(entry) do
-          {:ok, _resolved} -> entry.source_model
-          _ -> nil
-        end
-
-      _ ->
-        nil
-    end
   end
 
   def manual?(entry), do: is_map(entry.metadata["catalog_model"])

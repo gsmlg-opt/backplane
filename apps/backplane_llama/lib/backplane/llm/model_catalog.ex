@@ -3,7 +3,6 @@ defmodule Backplane.LLM.ModelCatalog do
 
   alias Backplane.LLM.{
     AutoModel,
-    CodexCatalog,
     ModelAlias,
     ModelMetadata,
     ModelResolver,
@@ -32,10 +31,8 @@ defmodule Backplane.LLM.ModelCatalog do
   def for_protocol(protocol) when protocol in [:openai_responses, :anthropic_messages] do
     surface = if protocol == :openai_responses, do: :openai, else: :anthropic
 
-    aliases = ModelAlias.list() ++ CodexCatalog.routing_aliases()
-
     for {entry, provider, model, api} <-
-          resolved_models(aliases, ModelAlias.provider_names(), [surface]),
+          resolved_models(ModelAlias.list(), ModelAlias.provider_names(), [surface]),
         protocol in api.native_protocols do
       metadata = entry["metadata"]
       name = metadata["display_name"] || model.display_name || entry["id"]

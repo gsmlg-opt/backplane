@@ -55,7 +55,7 @@ defmodule Backplane.LLM.CodexCatalogTest do
     refute Enum.any?(CodexCatalog.providers(), &(&1.id == disabled.id))
   end
 
-  test "orders saved descriptors and resolves the raw public slug", %{
+  test "orders saved descriptors without creating implicit routing aliases", %{
     provider: provider,
     api: api
   } do
@@ -68,8 +68,11 @@ defmodule Backplane.LLM.CodexCatalogTest do
     assert Enum.map(elem(CodexCatalog.response(), 0)["models"], & &1["slug"]) ==
              ["gpt-alpha", "gpt-zeta"]
 
-    assert CodexCatalog.target_for("gpt-alpha") == "#{provider.name}/gpt-alpha"
-    assert {:ok, resolved, "gpt-alpha"} = ModelResolver.resolve(:openai, "gpt-alpha")
+    assert {:error, :no_provider} = ModelResolver.resolve(:openai, "gpt-alpha")
+
+    assert {:ok, resolved, "gpt-alpha"} =
+             ModelResolver.resolve(:openai, "#{provider.name}/gpt-alpha")
+
     assert resolved.id == provider.id
   end
 
@@ -96,7 +99,8 @@ defmodule Backplane.LLM.CodexCatalogTest do
       })
 
     assert {:error, _} = CodexCatalog.toggle(legacy)
-    assert CodexCatalog.target_for("legacy") == nil
+    assert {:error, :route_unavailable} = CodexCatalog.effective_entry(legacy)
+    assert {:error, :no_provider} = ModelResolver.resolve(:openai, "legacy")
   end
 
   test "disabled provider excludes a saved entry", %{provider: provider, api: api} do
@@ -107,7 +111,6 @@ defmodule Backplane.LLM.CodexCatalogTest do
     {response, invalid} = CodexCatalog.response()
     assert response == %{"models" => []}
     assert [{%{public_model_id: "gpt-disabled"}, _reason}] = invalid
-    assert CodexCatalog.target_for("gpt-disabled") == nil
   end
 
   test "a saved slug resolves the active provider after a soft-deleted name is reused", %{
@@ -148,7 +151,6 @@ defmodule Backplane.LLM.CodexCatalogTest do
     ModelResolver.clear_cache()
     assert {:ok, effective} = CodexCatalog.effective_entry(entry)
     assert effective.provider.id == replacement.id
-    assert CodexCatalog.target_for("gpt-reused") == "#{provider.name}/gpt-reused"
     assert {%{"models" => [%{"slug" => "gpt-reused"}]}, []} = CodexCatalog.response()
   end
 
@@ -161,7 +163,6 @@ defmodule Backplane.LLM.CodexCatalogTest do
     ModelResolver.clear_cache()
 
     assert {:error, :invalid_codex_provider} = CodexCatalog.effective_entry(entry)
-    assert CodexCatalog.target_for("gpt-retired") == nil
     assert {%{"models" => []}, [{^entry, :invalid_codex_provider}]} = CodexCatalog.response()
   end
 

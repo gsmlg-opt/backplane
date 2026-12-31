@@ -2,6 +2,7 @@ defmodule Backplane.LLM.ModelResolverTest do
   use BackplaneLlama.DataCase, async: false
 
   alias Backplane.LLM.{
+    CodexCatalogEntry,
     ModelAlias,
     ModelResolver,
     Provider,
@@ -10,6 +11,7 @@ defmodule Backplane.LLM.ModelResolverTest do
     ProviderModelSurface
   }
 
+  alias Backplane.Repo
   alias Backplane.Settings.Credentials
 
   setup do
@@ -165,6 +167,47 @@ defmodule Backplane.LLM.ModelResolverTest do
 
       assert {:error, :no_provider} = ModelResolver.resolve(:openai, "coding")
     end
+
+    test "ignores published Codex catalog snapshots and follows ModelAlias provider routing" do
+      codex = create_codex_provider_model("openai-codex", "gpt-6.3-astra")
+      openai = create_provider_model("openai", :openai, "gpt-6.3-astra")
+
+      Repo.insert!(%CodexCatalogEntry{
+        catalog: :codex,
+        public_model_id: "gpt-6.3-astra",
+        source_model: "#{codex.name}/gpt-6.3-astra",
+        display_name: "GPT-6.3-Astra",
+        priority: 1,
+        metadata: %{"codex_raw" => %{"slug" => "gpt-6.3-astra"}},
+        enabled: true
+      })
+
+      ModelResolver.clear_cache()
+
+      assert {:error, :no_provider} = ModelResolver.resolve(:openai, "gpt-6.3-astra")
+
+      assert {:ok, resolved_codex, "gpt-6.3-astra"} =
+               ModelResolver.resolve(:openai, "openai-codex/gpt-6.3-astra")
+
+      assert resolved_codex.id == codex.id
+
+      assert :ok = ModelAlias.add_provider("openai-codex")
+      ModelResolver.clear_cache()
+
+      assert {:ok, resolved_first, "gpt-6.3-astra"} =
+               ModelResolver.resolve(:openai, "gpt-6.3-astra")
+
+      assert resolved_first.id == codex.id
+
+      assert :ok = ModelAlias.remove_provider("openai-codex")
+      assert :ok = ModelAlias.add_provider("openai")
+      ModelResolver.clear_cache()
+
+      assert {:ok, resolved_second, "gpt-6.3-astra"} =
+               ModelResolver.resolve(:openai, "gpt-6.3-astra")
+
+      assert resolved_second.id == openai.id
+    end
   end
 
   describe "resolve/2 - no fallback" do
@@ -215,6 +258,54 @@ defmodule Backplane.LLM.ModelResolverTest do
         provider_id: provider.id,
         model: model_id,
         source: :manual
+      })
+
+    {:ok, _surface} =
+      ProviderModelSurface.create(%{
+        provider_model_id: model.id,
+        provider_api_id: api.id,
+        enabled: true
+      })
+
+    provider
+  end
+
+  defp create_codex_provider_model(name, model_id) do
+    credential = "resolver-codex-cred-#{System.unique_integer([:positive])}"
+
+    {:ok, _} =
+      Credentials.store_device_token(
+        credential,
+        "openai_oauth",
+        %{
+          "type" => "codex_device_oauth",
+          "access_token" => "codex-access-token",
+          "refresh_token" => "codex-refresh-token",
+          "expires_at" => System.system_time(:millisecond) + 3_600_000
+        },
+        %{"account_id" => "codex-account"}
+      )
+
+    {:ok, provider} =
+      Provider.create(%{
+        name: name,
+        credential: credential,
+        preset_key: "openai-codex"
+      })
+
+    {:ok, api} =
+      ProviderApi.create(%{
+        provider_id: provider.id,
+        api_surface: :openai,
+        base_url: "https://chatgpt.com/backend-api/codex",
+        native_protocols: [:openai_responses]
+      })
+
+    {:ok, model} =
+      ProviderModel.create(%{
+        provider_id: provider.id,
+        model: model_id,
+        source: :discovered
       })
 
     {:ok, _surface} =
