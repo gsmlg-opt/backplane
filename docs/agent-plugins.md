@@ -37,7 +37,7 @@
 | Claude Code | 读取 `.claude-plugin/marketplace.json`。执行 `claude plugin marketplace add "$MARKETPLACE_URL"` 和 `claude plugin install <插件名>@backplane`。 |
 | Cursor | 读取 `.cursor-plugin/marketplace.json`。按其中的 `source` 找到插件目录，复制到 `~/.cursor/plugins/local/` 后重新加载。团队市场可将仓库镜像至支持的 Git 托管平台后使用 **Import from Repo**。 |
 | Grok Build | 读取 `.grok-plugin/marketplace.json`。执行 `grok plugin marketplace add "$MARKETPLACE_URL"`，再执行 `grok plugin install <插件名> --trust`。 |
-| agy | 读取 `.agy-plugin/marketplace.json`。插件清单位于 `.antigravity-plugin/plugin.json`。 |
+| agy | 读取 `.agy-plugin/marketplace.json`（各插件清单位于 `.antigravity-plugin/plugin.json`）。由于 `agy plugin install` 仅支持本地目录、GitHub 仓库和官方内置市场，先执行 `git clone --depth 1 "$MARKETPLACE_URL" ~/.cache/backplane-marketplace`，按 `.agy-plugin/marketplace.json` 中的 `source` 找到插件目录后执行 `agy plugin install ~/.cache/backplane-marketplace/<source>`。因市场每次更新会重建单提交仓库，后续升级请先执行 `git -C ~/.cache/backplane-marketplace fetch --depth 1 origin main && git -C ~/.cache/backplane-marketplace reset --hard origin/main`，再重新执行 `agy plugin install`。 |
 | Sigma | 读取 `.sigma-plugin/marketplace.json`。 |
 | Synapsis | 读取 `.synapsis-plugin/marketplace.json`。 |
 

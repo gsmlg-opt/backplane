@@ -52,6 +52,7 @@ defmodule Backplane.Api.PageController do
     mcp_metadata_url = join_url(base_url, "/.well-known/oauth-protected-resource/mcp")
     v1_url = join_url(base_url, "/v1")
     google_url = join_url(base_url, "/v1beta")
+    marketplace_url = join_url(base_url, "/marketplaces/backplane")
     v1_metadata_url = join_url(base_url, "/.well-known/oauth-protected-resource/v1")
     authorize_url = join_url(base_url, "/oauth/authorize")
     token_url = join_url(base_url, "/oauth/token")
@@ -281,6 +282,45 @@ defmodule Backplane.Api.PageController do
             export AGY_LLM_GATEWAY_API_KEY="<BACKPLANE_CLIENT_TOKEN>"
             agy
             """
+          },
+          %{
+            id: "agy-plugins",
+            title: dgettext("common", "Install agy plugins from the marketplace"),
+            body:
+              dgettext(
+                "common",
+                "Backplane serves a read-only Git marketplace at %{marketplace_url}. Because agy plugin install only accepts local directories, GitHub repositories, or built-in Antigravity marketplaces, clone the repository locally, inspect .agy-plugin/marketplace.json for each plugin's source directory (each package provides .antigravity-plugin/plugin.json), and install from that directory. Because each publish rebuilds a single-commit repository, refresh with git fetch and git reset --hard origin/main instead of git pull. When anonymous marketplace reads are disabled, pass a Bearer token with plugin::read via GIT_CONFIG_*.",
+                marketplace_url: marketplace_url
+              ),
+            code: """
+            # 1. Clone the read-only Backplane marketplace
+            MARKET_DIR="$HOME/.cache/backplane-marketplace"
+            git clone --depth 1 "#{marketplace_url}" "$MARKET_DIR"
+
+            # 2. List available plugins and their source paths
+            cat "$MARKET_DIR/.agy-plugin/marketplace.json"
+
+            # 3. Install a plugin from its local source directory
+            agy plugin install "$MARKET_DIR/plugins/<plugin-id>"
+
+            # Or install all plugins in the marketplace (requires jq)
+            jq -r '.plugins[].source' "$MARKET_DIR/.agy-plugin/marketplace.json" | while read -r rel; do
+              agy plugin install "$MARKET_DIR/${rel#./}"
+            done
+
+            # Update later (single-commit repo: fetch + reset, then reinstall)
+            git -C "$MARKET_DIR" fetch --depth 1 origin main
+            git -C "$MARKET_DIR" reset --hard origin/main
+            agy plugin install "$MARKET_DIR/plugins/<plugin-id>"
+
+            # If anonymous marketplace reads are disabled, send a plugin::read Bearer token:
+            (
+              export GIT_CONFIG_COUNT=1
+              export GIT_CONFIG_KEY_0="http.#{marketplace_url}.extraHeader"
+              export GIT_CONFIG_VALUE_0="Authorization: Bearer $BACKPLANE_TOKEN"
+              git clone --depth 1 "#{marketplace_url}" "$MARKET_DIR"
+            )
+            """
           }
         ],
         steps_title: dgettext("common", "Configure the Gemini Developer API"),
@@ -320,7 +360,8 @@ defmodule Backplane.Api.PageController do
           "GET /v1beta/models/:model",
           "POST /v1beta/models/:model:generateContent",
           "POST /v1beta/models/:model:streamGenerateContent?alt=sse",
-          "POST /v1beta/models/:model:countTokens"
+          "POST /v1beta/models/:model:countTokens",
+          "Git /marketplaces/backplane"
         ]
       },
       %{
@@ -367,7 +408,7 @@ defmodule Backplane.Api.PageController do
         summary:
           dgettext(
             "common",
-            "Use the configured Backplane origin for ChatGPT, Claude Code, and Codex without embedding real credentials."
+            "Use the configured Backplane origin for ChatGPT, Claude Code, Codex, and agy without embedding real credentials."
           ),
         entries: [
           %{
@@ -393,6 +434,11 @@ defmodule Backplane.Api.PageController do
           dgettext(
             "common",
             "For Codex, define a Backplane model provider and MCP server, with token values supplied through environment variables."
+          ),
+          dgettext(
+            "common",
+            "For agy plugins, clone %{marketplace_url}, locate each plugin's source directory in .agy-plugin/marketplace.json, and install it locally with agy plugin install.",
+            marketplace_url: marketplace_url
           )
         ],
         examples: [
@@ -410,9 +456,22 @@ defmodule Backplane.Api.PageController do
             title: dgettext("common", "Codex configuration"),
             code:
               "# Shell\nexport BACKPLANE_LLM_ACCESS_TOKEN=\"$LLM_ACCESS_TOKEN\"\nexport BACKPLANE_MCP_ACCESS_TOKEN=\"$MCP_ACCESS_TOKEN\"\n\n# ~/.codex/config.toml\n# Replace this placeholder with a model alias exposed by Backplane.\nmodel = \"your-backplane-model-alias\"\nmodel_provider = \"backplane\"\n\n[model_providers.backplane]\nname = \"Backplane\"\nbase_url = \"#{v1_url}\"\nenv_key = \"BACKPLANE_LLM_ACCESS_TOKEN\"\n\n[mcp_servers.backplane]\nurl = \"#{mcp_url}\"\nbearer_token_env_var = \"BACKPLANE_MCP_ACCESS_TOKEN\""
+          },
+          %{
+            title: dgettext("common", "agy plugin marketplace"),
+            code:
+              "# Clone the read-only marketplace (single-commit Git repo)\nMARKET_DIR=\"$HOME/.cache/backplane-marketplace\"\ngit clone --depth 1 \"#{marketplace_url}\" \"$MARKET_DIR\"\n\n# Inspect .agy-plugin/marketplace.json and install from the local plugin directory\ncat \"$MARKET_DIR/.agy-plugin/marketplace.json\"\nagy plugin install \"$MARKET_DIR/plugins/<plugin-id>\"\n\n# Update later with fetch + reset --hard instead of git pull\ngit -C \"$MARKET_DIR\" fetch --depth 1 origin main && git -C \"$MARKET_DIR\" reset --hard origin/main\nagy plugin install \"$MARKET_DIR/plugins/<plugin-id>\""
           }
         ],
-        routes: ["ChatGPT", "Claude Code", "Codex", "MCP /mcp", "LLM API /v1"]
+        routes: [
+          "ChatGPT",
+          "Claude Code",
+          "Codex",
+          "agy",
+          "MCP /mcp",
+          "LLM API /v1",
+          "Git /marketplaces/backplane"
+        ]
       },
       %{
         slug: "authentication",

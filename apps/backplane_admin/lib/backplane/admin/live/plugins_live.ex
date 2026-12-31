@@ -1046,7 +1046,15 @@ defmodule Backplane.Admin.PluginsLive do
           </div>
           <div>
             <dt class="font-semibold">agy</dt>
-            <dd><code class="break-words">.agy-plugin/marketplace.json</code><br />{dgettext("admin", "Each plugin manifest is .antigravity-plugin/plugin.json.")}</dd>
+            <dd>
+              <code class="break-words">.agy-plugin/marketplace.json</code><br />
+              {dgettext(
+                "admin",
+                "Clone the repository and find the plugin’s source directory in .agy-plugin/marketplace.json (each plugin manifest is .antigravity-plugin/plugin.json). Install it from that local directory; to update later, fetch and reset to origin/main before running install again."
+              )}<br />
+              <code class="break-words">git clone --depth 1 &lt;git-url&gt; ~/.cache/backplane-marketplace</code><br />
+              <code class="break-words">agy plugin install ~/.cache/backplane-marketplace/&lt;plugin-source-dir&gt;</code>
+            </dd>
           </div>
           <div>
             <dt class="font-semibold">Sigma</dt>

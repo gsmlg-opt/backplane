@@ -338,6 +338,28 @@ defmodule Backplane.Api.PageControllerTest do
     assert [snippet] == Enum.filter(Floki.find(page, "pre code"), &(Floki.text(&1) =~ "AGY_"))
   end
 
+  test "Google guide documents installing agy plugins from the read-only Git marketplace", %{
+    conn: conn
+  } do
+    page = conn |> get("/docs/google") |> html_response(200) |> Floki.parse_document!()
+    assert [guide] = Floki.find(page, "#agy-plugins")
+    text = Floki.text(guide)
+
+    for marker <- [
+          "Install agy plugins from the marketplace",
+          @base_url <> "/marketplaces/backplane",
+          ".agy-plugin/marketplace.json",
+          ".antigravity-plugin/plugin.json",
+          "git clone --depth 1",
+          "agy plugin install",
+          "git reset --hard origin/main",
+          "plugin::read",
+          "GIT_CONFIG_KEY_0"
+        ] do
+      assert text =~ marker
+    end
+  end
+
   test "agents guide has distinct ChatGPT Claude Code and Codex configurations", %{conn: conn} do
     html = conn |> get("/docs/agents") |> html_response(200)
 
@@ -348,8 +370,11 @@ defmodule Backplane.Api.PageControllerTest do
           "ChatGPT MCP configuration",
           "Claude Code configuration",
           "Codex configuration",
+          "agy plugin marketplace",
           @base_url <> "/mcp",
           @base_url <> "/v1",
+          @base_url <> "/marketplaces/backplane",
+          "agy plugin install",
           "claude mcp add --transport http",
           "ANTHROPIC_BASE_URL",
           "[model_providers.backplane]",
