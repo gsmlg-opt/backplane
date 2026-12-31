@@ -1,7 +1,7 @@
 defmodule Backplane.HostAgent.MixProject do
   use Mix.Project
 
-  @version "1.10.144"
+  @version "1.10.145"
 
   def project do
     [

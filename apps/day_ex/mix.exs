@@ -1,7 +1,7 @@
 defmodule DayEx.MixProject do
   use Mix.Project
 
-  @version "1.10.144"
+  @version "1.10.145"
   @source_url "https://github.com/gsmlg-opt/backplane"
 
   def project do
